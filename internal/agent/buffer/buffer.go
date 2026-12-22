@@ -196,9 +196,9 @@ func (b *DiskBuffer) openFile() error {
 // scan counts the records and collects the notes. It cuts the file after the last
 // write that is complete.
 //
-// Damage in the last write can mean that a crash came before it was synced. Its note
-// is left out then: if its positions were not saved, the agent reads all of it again
-// from the log, and the server recognizes what it gets twice.
+// Damage in a write can mean that a crash came before it was synced. Its note is made
+// invalid then, for later starts too: if its positions were not saved, the agent reads
+// all of it again from the log, and the server recognizes what it gets twice.
 func (b *DiskBuffer) scan() error {
 	pos, whole := b.acked, b.acked
 	count := 0 // entries since whole
@@ -220,8 +220,14 @@ func (b *DiskBuffer) scan() error {
 		pos += rec.size
 		switch {
 		case rec.note:
-			if rec.data != nil && (len(bad) == 0 || pos < b.end) {
+			switch {
+			case len(bad) == 0:
 				b.notes = append(b.notes, rec.data)
+			case rec.data != nil:
+				wrong := binary.BigEndian.AppendUint32(nil, ^crc32.ChecksumIEEE(rec.data))
+				if _, err := b.file.WriteAt(wrong, pos-rec.size+4-b.base); err != nil {
+					return fmt.Errorf("mark damaged write: %w", err)
+				}
 			}
 			for _, p := range bad {
 				b.bad[p] = true
