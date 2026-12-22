@@ -53,17 +53,21 @@ BlazeLog is a universal log analyzer built in Go that provides real-time streami
 
 ## Quick Start
 
-### Prerequisites
-
-- Go 1.27.5+ (the version in `go.mod`), a C compiler
-
-### Build
+You need Docker with Compose, `git`, `curl` and `openssl`.
 
 ```bash
-make build
+git clone https://github.com/good-yellow-bee/blazelog.git
+cd blazelog/deployments/docker
+./setup.sh                                            # random secrets, certificates
+docker compose --profile agent up -d --build --wait   # server, database, agent
+./check-install.sh                                    # a log line through the API over HTTPS
 ```
 
-Note: `blazelog-server` and `blazectl` require SQLCipher (CGO + `-tags sqlcipher`).
+Then open <https://localhost:8080>. [First Run](docs/guides/first-run.md) explains each step, the [Deployment Guide](docs/DEPLOYMENT.md) covers agents on other machines, certificates and upgrades.
+
+## Command Line Tool
+
+`make build` needs the Go version in `go.mod` and a C compiler. It creates `build/blazelog`, `build/blazelog-server` and `build/blazelog-agent`.
 
 ### Parse logs
 
@@ -90,57 +94,12 @@ blazelog tail /var/log/*.log --notify-email admin@example.com
 blazelog tail /var/log/*.log --notify-slack https://hooks.slack.com/...
 ```
 
-## Agent Installation
-
-Zero-dependency single binary. Just copy and run.
-
-```bash
-# Download
-wget https://releases.blazelog.example.com/agent/latest/linux-amd64/blazelog-agent
-chmod +x blazelog-agent
-sudo mv blazelog-agent /usr/local/bin/
-
-# Initialize
-sudo blazelog-agent init --server blazelog.example.com:9443
-
-# Install as service
-sudo blazelog-agent install-service
-sudo systemctl enable --now blazelog-agent
-```
-
-**Supported platforms:** linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64
-
 ## Configuration
 
-Server startup requires these environment variables: `BLAZELOG_MASTER_KEY`, `BLAZELOG_DB_KEY`, `BLAZELOG_JWT_SECRET`.
-On first startup (when no users exist), also set `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` (minimum 12 chars).
-If TLS is disabled for local development, set `server.allow_insecure: true` in `server.yaml`.
+The server needs `BLAZELOG_MASTER_KEY`, `BLAZELOG_DB_KEY`, `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET` and `CLICKHOUSE_PASSWORD`, and refuses weak or sample values. `setup.sh` creates them. Connections are encrypted by default.
 
-### Agent (agent.yaml)
-
-```yaml
-server:
-  address: "blazelog.example.com:9443"
-  tls:
-    cert_file: "/etc/blazelog/agent.crt"
-    key_file: "/etc/blazelog/agent.key"
-    ca_file: "/etc/blazelog/ca.crt"
-
-sources:
-  - name: "nginx-access"
-    type: "nginx"
-    path: "/var/log/nginx/access.log"
-    follow: true
-
-  - name: "magento-system"
-    type: "magento"
-    path: "/var/www/magento/var/log/system.log"
-    follow: true
-
-labels:
-  environment: "production"
-  project: "ecommerce-main"
-```
+- Docker Compose: [deployments/docker/config/](deployments/docker/config/)
+- Without Docker, and for development: [configs/](configs/)
 
 ### Alert Rules (alerts.yaml)
 
@@ -171,7 +130,7 @@ See [configs/](configs/) for full examples.
 
 - [Deployment Guide](docs/DEPLOYMENT.md)
 - [Configuration Reference](docs/CONFIGURATION.md)
-- [First Run (Multi-Server Demo)](docs/guides/first-run.md)
+- [First Run](docs/guides/first-run.md)
 
 ## CLI Management
 

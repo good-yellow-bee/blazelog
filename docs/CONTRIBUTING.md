@@ -75,7 +75,7 @@ blazelog/
 │   └── static/             # CSS, JS
 ├── configs/                # Example configs
 ├── docs/                   # Documentation
-├── deployments/            # Docker, K8s
+├── deployments/            # Docker Compose, systemd
 └── scripts/                # Helper scripts
 ```
 

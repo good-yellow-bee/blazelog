@@ -1,0 +1,25 @@
+# BlazeLog agent for development: no encryption, reads logs/dev-access.log of this checkout.
+
+server:
+  address: "127.0.0.1:9443"
+  tls:
+    enabled: false
+
+agent:
+  name: "dev"  # empty: host name
+  # project_id: ""  # ID of the project the logs belong to
+  batch_size: 100
+  flush_interval: 1s
+
+reliability:
+  # Entries wait here while the server is away
+  buffer_dir: "./data/agent-buffer"
+  buffer_max_size: "100MB"
+
+sources:
+  - name: "nginx-access"
+    type: "nginx"
+    path: "logs/dev-access.log"
+
+labels:
+  environment: "development"

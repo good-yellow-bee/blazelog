@@ -325,19 +325,6 @@ services:
       - ./certs/agent.key:/etc/blazelog/agent.key:ro
 ```
 
-### Kubernetes Secrets
-
-```bash
-# Create TLS secret for server
-kubectl create secret tls blazelog-server-tls \
-  --cert=/etc/blazelog/server.crt \
-  --key=/etc/blazelog/server.key
-
-# Create generic secret for CA
-kubectl create secret generic blazelog-ca \
-  --from-file=ca.crt=/etc/blazelog/ca/ca.crt
-```
-
 ---
 
 ## Troubleshooting

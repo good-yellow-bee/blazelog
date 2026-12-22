@@ -110,6 +110,30 @@ jobs:
         env:
           BLAZELOG_TEST_CLICKHOUSE: localhost:9000
 
+  install:
+    name: Documented Install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Follow the first-run guide from an empty folder
+        run: |
+          mkdir "$RUNNER_TEMP/install"
+          cd "$RUNNER_TEMP/install"
+          "$GITHUB_WORKSPACE/scripts/run-doc-commands.sh" "$GITHUB_WORKSPACE/docs/guides/first-run.md"
+        env:
+          # The guide clones from GitHub: take the commit under test instead
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: url.file://${{ github.workspace }}.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/good-yellow-bee/blazelog.git
+
+      - name: Check that the database is closed to the outside
+        run: ./scripts/check-database-closed.sh
+
+      - name: Show container logs
+        if: failure()
+        run: docker ps -a --format '{{.Names}}' | xargs -r -n1 docker logs --tail 50
+
   proto-lint:
     name: Proto Lint
     runs-on: ubuntu-latest

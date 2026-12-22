@@ -639,21 +639,7 @@ Small, incremental milestones that each deliver usable value.
 
 ---
 
-#### Milestone 32: Kubernetes Deployment
-**Tasks:**
-1. Create Deployment manifests (server, agent DaemonSet)
-2. Create Service manifests (ClusterIP, LoadBalancer)
-3. Create ConfigMap for configuration
-4. Create Secret templates for credentials
-5. Create PersistentVolumeClaim for SQLite/data
-6. Add Helm chart (optional packaging)
-7. Configure ClickHouse StatefulSet or external connection
-8. Add Ingress configuration for web UI
-9. Add NetworkPolicy for security
-10. Write Kubernetes deployment guide
-
-**Deliverable:** `kubectl apply` deploys full BlazeLog stack
-**Effort:** Medium
+#### Milestone 32: dropped
 
 ---
 
@@ -664,7 +650,7 @@ Small, incremental milestones that each deliver usable value.
 
 #### Milestone 33: Comprehensive Documentation
 **Tasks:**
-1. Installation guide (binary, Docker, Kubernetes, systemd)
+1. Installation guide (Docker, systemd)
 2. Configuration reference (all YAML options documented)
 3. Agent deployment guide (all platforms: Linux, macOS, Windows)
 4. Log format integration guides:
@@ -702,7 +688,7 @@ Small, incremental milestones that each deliver usable value.
 | E | 19-21 | ClickHouse storage |
 | F | 22-24 | REST API |
 | G | 25-28 | Web UI |
-| H | 29-32 | Batch + Production + Docker + K8s |
+| H | 29-32 | Batch + Production + Docker |
 | I | 33 | Documentation |
 
 **Total: 33 milestones**
@@ -975,7 +961,7 @@ rules:
 
 ### DevOps
 - **Containers:** Docker
-- **Orchestration:** Docker Compose, Kubernetes
+- **Orchestration:** Docker Compose
 - **CI/CD:** GitHub Actions
 
 ### Agent Build (Zero-Dependency)
@@ -1107,7 +1093,7 @@ GET    /api/v1/metrics                 # Prometheus metrics
 ## Open Questions
 
 1. **Additional log sources (future):**
-   - Kubernetes, Docker, CloudWatch, journald?
+   - Docker, CloudWatch, journald?
 
 2. **ClickHouse deployment:**
    - Embedded (chDB) vs external ClickHouse server?

@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/good-yellow-bee/blazelog/pkg/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -19,6 +20,8 @@ type Config struct {
 	SSHConnections []SSHConnection  `yaml:"ssh_connections"` // SSH connections for remote log collection
 	Auth           AuthConfig       `yaml:"auth"`            // Authentication configuration
 	Verbose        bool             `yaml:"-"`               // set via CLI flag
+
+	unknownKeys []string // keys of the config file that no field reads
 }
 
 // MetricsConfig contains Prometheus metrics settings.
@@ -49,9 +52,9 @@ func (m *MetricsConfig) UnmarshalYAML(value *yaml.Node) error {
 type AuthConfig struct {
 	JWTSecretEnv     string   `yaml:"jwt_secret_env"`      // Env var name for JWT secret (default: BLAZELOG_JWT_SECRET)
 	CSRFSecretEnv    string   `yaml:"csrf_secret_env"`     // Env var name for CSRF secret (optional, for web UI)
-	TrustedOrigins   []string `yaml:"trusted_origins"`     // Trusted origins for CSRF (default: localhost:8080, 127.0.0.1:8080)
+	TrustedOrigins   []string `yaml:"trusted_origins"`     // No effect, kept so that old config files are reported
 	TrustedProxies   []string `yaml:"trusted_proxies"`     // Trusted proxy IPs/CIDRs for X-Forwarded-For (empty = don't trust proxy headers)
-	UseSecureCookies bool     `yaml:"use_secure_cookies"`  // Use Secure flag for cookies (enable in production with HTTPS)
+	UseSecureCookies bool     `yaml:"use_secure_cookies"`  // Use Secure flag for cookies (always on with http_tls; set it behind an HTTPS proxy)
 	AccessTokenTTL   string   `yaml:"access_token_ttl"`    // Access token TTL (default: 15m)
 	RefreshTokenTTL  string   `yaml:"refresh_token_ttl"`   // Refresh token TTL (default: 168h / 7 days)
 	RateLimitPerIP   int      `yaml:"rate_limit_per_ip"`   // Login rate limit per IP (default: 5/15m)
@@ -73,7 +76,7 @@ type ClickHouseConfig struct {
 	FlushInterval    string         `yaml:"flush_interval"`     // Flush interval (default: 5s)
 	MaxBufferSize    int            `yaml:"max_buffer_size"`    // Max buffer size before dropping (default: 100000)
 	RetentionDays    int            `yaml:"retention_days"`     // Log retention in days (default: 30)
-	RetentionByLevel map[string]int `yaml:"retention_by_level"` // Per-level retention days (e.g., error: 90, debug: 7)
+	RetentionByLevel map[string]int `yaml:"retention_by_level"` // No effect, kept so that old config files are reported
 }
 
 // DatabaseConfig contains database settings.
@@ -143,6 +146,12 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 
+	unknown, err := config.UnknownKeys(data, &cfg)
+	if err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	cfg.unknownKeys = unknown
+
 	cfg.setDefaults()
 
 	if err := cfg.Validate(); err != nil {
@@ -150,6 +159,11 @@ func LoadConfig(path string) (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// secureCookies reports whether session cookies are limited to HTTPS.
+func (c *Config) secureCookies() bool {
+	return c.Auth.UseSecureCookies || c.Server.HTTPTLS.Enabled
 }
 
 // DefaultConfig returns a configuration with default values.
@@ -220,9 +234,6 @@ func (c *Config) setDefaults() {
 	}
 	if c.Auth.CSRFSecretEnv == "" {
 		c.Auth.CSRFSecretEnv = "BLAZELOG_CSRF_SECRET"
-	}
-	if len(c.Auth.TrustedOrigins) == 0 {
-		c.Auth.TrustedOrigins = []string{"localhost:8080", "127.0.0.1:8080"}
 	}
 	if c.Auth.AccessTokenTTL == "" {
 		c.Auth.AccessTokenTTL = "15m"
@@ -345,6 +356,25 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// WarnIgnoredSettings logs every setting in the config file that has no effect.
+func (c *Config) WarnIgnoredSettings(logger func(format string, args ...any)) {
+	for _, key := range c.unknownKeys {
+		logger("CONFIG WARNING: unknown key %s is ignored", key)
+	}
+	if len(c.SSHConnections) > 0 {
+		logger("CONFIG WARNING: ssh_connections is ignored: the server does not collect logs over SSH, use an agent")
+	}
+	if len(c.Auth.TrustedOrigins) > 0 {
+		logger("CONFIG WARNING: auth.trusted_origins is ignored: the web UI accepts only its own origin")
+	}
+	if len(c.ClickHouse.RetentionByLevel) > 0 {
+		logger("CONFIG WARNING: clickhouse.retention_by_level is ignored: retention_days applies to every level")
+	}
+	if c.ClickHouse.Password != "" && c.ClickHouse.PasswordEnv != "" {
+		logger("CONFIG WARNING: clickhouse.password is ignored: clickhouse.password_env is set")
+	}
+}
+
 // WarnSecurityIssues logs warnings for insecure configuration options.
 // Should be called during server startup after config is loaded.
 func (c *Config) WarnSecurityIssues(logger func(format string, args ...any)) {
@@ -372,7 +402,7 @@ func (c *Config) WarnSecurityIssues(logger func(format string, args ...any)) {
 	}
 
 	// Warn if secure cookies are disabled
-	if !c.Auth.UseSecureCookies {
+	if !c.secureCookies() {
 		logger("SECURITY WARNING: use_secure_cookies is disabled. Enable for production with HTTPS.")
 	}
 }
