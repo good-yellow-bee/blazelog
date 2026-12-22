@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"net"
 	"testing"
 	"time"
@@ -212,35 +214,30 @@ func TestHandler_RegisterGeneratesAgentID(t *testing.T) {
 	}
 }
 
-func TestProcessor_FormatEntry(t *testing.T) {
-	processor := NewProcessor(false, nil)
+func TestProcessor_DoesNotPrintEntriesToConsole(t *testing.T) {
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(origOut)
 
-	entry := &blazelogv1.LogEntry{
-		Timestamp: timestamppb.Now(),
-		Level:     blazelogv1.LogLevel_LOG_LEVEL_ERROR,
-		Message:   "Test error",
-		Source:    "nginx",
-	}
-
-	output := processor.formatEntry(entry, "agent-123")
-	if output == "" {
-		t.Error("expected non-empty output")
-	}
-	// Should contain the message
-	if !contains(output, "Test error") {
-		t.Errorf("output should contain message: %s", output)
-	}
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsHelper(s, substr))
-}
-
-func containsHelper(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
+	for _, verbose := range []bool{false, true} {
+		processor := NewProcessor(verbose, nil)
+		batch := &blazelogv1.LogBatch{
+			AgentId: "agent-123",
+			Entries: []*blazelogv1.LogEntry{
+				{Timestamp: timestamppb.Now(), Level: blazelogv1.LogLevel_LOG_LEVEL_DEBUG, Message: "debug secret-marker", Source: "nginx"},
+				{Timestamp: timestamppb.Now(), Level: blazelogv1.LogLevel_LOG_LEVEL_INFO, Message: "info secret-marker", Source: "nginx"},
+				{Timestamp: timestamppb.Now(), Level: blazelogv1.LogLevel_LOG_LEVEL_WARNING, Message: "warn secret-marker", Source: "nginx"},
+				{Timestamp: timestamppb.Now(), Level: blazelogv1.LogLevel_LOG_LEVEL_ERROR, Message: "error secret-marker", Source: "nginx"},
+				{Timestamp: timestamppb.Now(), Level: blazelogv1.LogLevel_LOG_LEVEL_FATAL, Message: "fatal secret-marker", Source: "nginx"},
+			},
+		}
+		if err := <-processor.ProcessBatch(batch); err != nil {
+			t.Fatalf("ProcessBatch(verbose=%v): %v", verbose, err)
 		}
 	}
-	return false
+
+	if buf.Len() > 0 {
+		t.Errorf("server printed log entries to console: %q", buf.String())
+	}
 }

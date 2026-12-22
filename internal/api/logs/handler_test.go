@@ -109,6 +109,22 @@ func (m *mockLogRepository) GetContext(ctx context.Context, filter *storage.Cont
 	return &storage.ContextResult{}, nil
 }
 
+func (m *mockLogRepository) CountByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (m *mockLogRepository) DeleteByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (m *mockLogRepository) CountByProjectText(ctx context.Context, projectID, text string) (int64, error) {
+	return 0, nil
+}
+
+func (m *mockLogRepository) DeleteByProjectText(ctx context.Context, projectID, text string) (int64, error) {
+	return 0, nil
+}
+
 // mockLogStorage implements storage.LogStorage for testing.
 type mockLogStorage struct {
 	repo *mockLogRepository

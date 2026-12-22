@@ -186,10 +186,11 @@ func (s *ClickHouseStorage) Migrate() error {
 	// Create materialized views for dashboards (Milestone 21)
 	materializedViews := []string{
 		// Hourly error counts for error rate dashboards
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_hourly_errors_mv
+		fmt.Sprintf(`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_hourly_errors_mv
 		ENGINE = SummingMergeTree()
 		PARTITION BY toYYYYMM(hour)
 		ORDER BY (agent_id, type, level, hour)
+		TTL toDate(hour) + INTERVAL %d DAY DELETE
 		AS SELECT
 			agent_id,
 			type,
@@ -198,13 +199,14 @@ func (s *ClickHouseStorage) Migrate() error {
 			count() AS count
 		FROM logs
 		WHERE level IN ('error', 'fatal', 'warning')
-		GROUP BY agent_id, type, level, hour`,
+		GROUP BY agent_id, type, level, hour`, s.config.RetentionDays),
 
 		// Daily log volume for capacity planning
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_daily_volume_mv
+		fmt.Sprintf(`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_daily_volume_mv
 		ENGINE = SummingMergeTree()
 		PARTITION BY toYYYYMM(day)
 		ORDER BY (agent_id, type, day)
+		TTL day + INTERVAL %d DAY DELETE
 		AS SELECT
 			agent_id,
 			type,
@@ -214,13 +216,14 @@ func (s *ClickHouseStorage) Migrate() error {
 			countIf(level = 'fatal') AS fatal_count,
 			countIf(level = 'warning') AS warning_count
 		FROM logs
-		GROUP BY agent_id, type, day`,
+		GROUP BY agent_id, type, day`, s.config.RetentionDays),
 
 		// HTTP status distribution for web server monitoring
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_http_stats_mv
+		fmt.Sprintf(`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_http_stats_mv
 		ENGINE = SummingMergeTree()
 		PARTITION BY toYYYYMM(hour)
 		ORDER BY (agent_id, hour, http_status)
+		TTL toDate(hour) + INTERVAL %d DAY DELETE
 		AS SELECT
 			agent_id,
 			toStartOfHour(timestamp) AS hour,
@@ -228,13 +231,17 @@ func (s *ClickHouseStorage) Migrate() error {
 			count() AS count
 		FROM logs
 		WHERE http_status > 0
-		GROUP BY agent_id, hour, http_status`,
+		GROUP BY agent_id, hour, http_status`, s.config.RetentionDays),
 	}
 
 	for _, mv := range materializedViews {
 		if _, err := s.db.ExecContext(ctx, mv); err != nil {
 			fmt.Printf("warning: failed to create materialized view: %v\n", err)
 		}
+	}
+
+	if err := s.applyRetentionTTL(ctx); err != nil {
+		return fmt.Errorf("apply retention TTL: %w", err)
 	}
 
 	return nil

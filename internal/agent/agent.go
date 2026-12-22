@@ -46,12 +46,13 @@ type Config struct {
 
 // Agent is the main BlazeLog agent with reliability features.
 type Agent struct {
-	config      *Config
-	connMgr     *ConnManager
-	heartbeater *Heartbeater
-	buffer      *buffer.DiskBuffer
-	positions   *position.Store
-	collectors  []*Collector
+	config       *Config
+	connMgr      *ConnManager
+	heartbeater  *Heartbeater
+	buffer       *buffer.DiskBuffer
+	positions    *position.Store
+	collectorsMu sync.RWMutex
+	collectors   []*Collector
 
 	entriesChan chan *models.LogEntry
 	stored      chan struct{} // signals new entries in the buffer
@@ -222,7 +223,10 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	<-ctx.Done()
 	a.logf("shutting down...")
-	for _, c := range a.collectors {
+	a.collectorsMu.RLock()
+	collectors := append([]*Collector(nil), a.collectors...)
+	a.collectorsMu.RUnlock()
+	for _, c := range collectors {
 		c.Stop()
 	}
 	<-allStored
@@ -276,11 +280,15 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 
+	a.collectorsMu.RLock()
+	activeSources := int32(len(a.collectors))
+	a.collectorsMu.RUnlock()
+
 	return &blazelogv1.AgentStatus{
 		Errors:           a.problems(),
 		EntriesProcessed: atomic.LoadUint64(&a.entriesProcessed),
 		BufferSize:       uint64(a.buffer.Len()),
-		ActiveSources:    int32(len(a.collectors)),
+		ActiveSources:    activeSources,
 		MemoryBytes:      memStats.Alloc,
 	}
 }
@@ -288,7 +296,10 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 // problems describes what went wrong since the start, for the server's log.
 func (a *Agent) problems() []string {
 	var problems []string
-	for _, c := range a.collectors {
+	a.collectorsMu.RLock()
+	collectors := append([]*Collector(nil), a.collectors...)
+	a.collectorsMu.RUnlock()
+	for _, c := range collectors {
 		if p := c.Problems(); p != "" {
 			problems = append(problems, p)
 		}
@@ -317,7 +328,9 @@ func (a *Agent) startCollectors(ctx context.Context) error {
 			return fmt.Errorf("start collector for %s: %w", src.Name, err)
 		}
 
+		a.collectorsMu.Lock()
 		a.collectors = append(a.collectors, collector)
+		a.collectorsMu.Unlock()
 		a.logf("started collector: %s (%s)", src.Name, src.Path)
 	}
 

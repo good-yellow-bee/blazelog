@@ -55,6 +55,18 @@ type LogRepository interface {
 	// DeleteBefore removes logs older than the specified time.
 	DeleteBefore(ctx context.Context, before time.Time) (int64, error)
 
+	// CountByProject returns the number of logs belonging to a project.
+	CountByProject(ctx context.Context, projectID string) (int64, error)
+
+	// DeleteByProject removes all logs belonging to a project and updates summary tables.
+	DeleteByProject(ctx context.Context, projectID string) (int64, error)
+
+	// CountByProjectText returns the number of logs in a project matching text.
+	CountByProjectText(ctx context.Context, projectID, text string) (int64, error)
+
+	// DeleteByProjectText removes logs in a project matching text and updates summary tables.
+	DeleteByProjectText(ctx context.Context, projectID, text string) (int64, error)
+
 	// GetErrorRates returns error statistics for the given filter.
 	GetErrorRates(ctx context.Context, filter *AggregationFilter) (*ErrorRateResult, error)
 

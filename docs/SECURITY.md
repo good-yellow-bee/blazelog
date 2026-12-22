@@ -135,6 +135,51 @@ export BLAZELOG_DB_KEY="<generated-key>"
 
 ---
 
+## Personal Data Masking, Retention, and Erasure
+
+### Agent Masking (Default On)
+
+Personal data and secrets are masked in `blazelog-agent` before an entry is written to the agent's disk buffer or sent over the network. Masking is **irreversible**: values replaced by placeholders cannot be brought back.
+
+**What is masked** (in `message`, `raw`, `uri`, `fields` including `stack_trace` and JSON `context`, and `labels` parsed from logs):
+
+| Placeholder | What it replaces |
+|-------------|------------------|
+| `[email]` | Email addresses (including URL-encoded `%40`) |
+| `[phone]` | International, national (PL/UK/US), labelled phone numbers and extensions, and phone-named fields |
+| `[order]` | Order/increment IDs in named fields (`order_id`, `increment_id`, `numer_zamowienia`), next to an order word, or in order URLs |
+| `[ip]` | IPv4 and IPv6 addresses |
+| `[token]` | JWTs, Bearer/Basic/Token auth values, known API key prefixes (`sk-`, `ghp_`, `xoxb-`, `AKIA...`), and 32+ char mixed alphanumeric random strings |
+| `[secret]` | Values of secret-named fields (`password`, `secret`, `token`, `api_key`, `session`, `cookie`, `phpsessid`, `frontend`, `form_key`), `Cookie`/`Set-Cookie` headers, and `user:pass@` URL credentials |
+| `[card]` | 13–19 digit card numbers (in text or Luhn-valid JSON integers) |
+| `[name]` | Full names in named fields (`firstname`, `lastname`, `customer_name`, `imie`, `nazwisko`), before `<email>`, after honorifics (`Mr`, `Pan`, `Pani`, ...), after role words (`customer`, `klient`, ...), or listed Polish/English first names followed by 1–2 capitalised words |
+| `[address]` | Street addresses (Polish `ul.`/`al.`/`os.`/`pl.` and English `Number Street`), Polish postcodes with town, UK postcodes, and address-named fields |
+| `[query]` | URL query parameter values (parameter names stay) |
+
+`[token]` and `[secret]` are kept separate. A source can explicitly disable masking (`masking: false`), and owners can add custom regex patterns under `masking.patterns`.
+
+**What is NOT masked:**
+- Leading `[request_id:<20 hex>]` tags
+- PHP/app class names (`Magento\Catalog\Model\Product::getIdentities()`), file paths, line numbers, software versions (`Apache/2.4.57`, `Shopware/6.7.17.1`), SQL error codes (`SQLSTATE[23000]`), timestamps, and stack trace structure
+- Existing placeholders (`[email]`, `[secret]`, etc.)
+- Free-text surnames alone, unlisted first names, or short numbers after `order` (e.g. `sort order 2`)
+
+### Where Data Lies and For How Long
+
+| Store | Contents | Retention & Access |
+|-------|----------|--------------------|
+| Agent disk buffer | Masked entries waiting for server acknowledgement | File mode `0600`; removed once acknowledged by the server |
+| ClickHouse (`logs` and summary views `logs_hourly_errors_mv`, `logs_daily_volume_mv`, `logs_http_stats_mv`) | Masked log entries and hourly/daily summary counts | `clickhouse.retention_days` (default **30 days**). Applied on every server start; lowering `retention_days` deletes older logs and the server logs the TTL change |
+| SQLite settings database | Users (bcrypt password hashes), projects, connections (credentials AES-256-GCM encrypted with `BLAZELOG_MASTER_KEY`), alert rules, refresh tokens | Persisted until deleted by an admin |
+| Server console | Operational messages only | Never prints log entry contents at any log level |
+
+### Admin Erasure
+
+- **Project deletion** (`DELETE /api/v1/projects/{id}` or `blazectl project delete --name <name> --clickhouse-addr <addr>`): removes the project's rows from `logs` and updates the summary tables. `blazectl` shows the log count and asks for confirmation before deleting.
+- **Per-person / text erasure** (`POST /api/v1/projects/{id}/logs/erase` or `blazectl logs erase --project <name> --text <query> --clickhouse-addr <addr>`): admin-only; previews the matching entry count within the project first, then deletes matching rows from `logs` and updates the summary tables on confirmation.
+
+---
+
 ## Security Headers
 
 All HTTP responses include:
