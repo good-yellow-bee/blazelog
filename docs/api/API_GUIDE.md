@@ -127,16 +127,16 @@ curl -X POST http://localhost:8080/api/v1/auth/logout \
 ### Query Logs
 
 ```bash
-# Basic query - last 24 hours
-curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z" \
+# Basic query - one day
+curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&end=2024-01-02T00:00:00Z" \
   -H "Authorization: Bearer TOKEN"
 
 # With filters
-curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&level=error&type=nginx&q=500" \
+curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&end=2024-01-02T00:00:00Z&level=error&type=nginx&q=500" \
   -H "Authorization: Bearer TOKEN"
 
 # Pagination
-curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&page=2&per_page=100" \
+curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&end=2024-01-02T00:00:00Z&page=2&per_page=100" \
   -H "Authorization: Bearer TOKEN"
 ```
 
@@ -158,10 +158,12 @@ curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&page=2&per_pa
 | `order` | string | Sort field (timestamp, level) |
 | `order_dir` | string | Sort direction (asc, desc) |
 
+The window from `start` to `end` is limited by `api.max_query_range` (default 7 days). Entries with equal sort values are ordered by `id`. A query that needs too much memory is answered with 400: narrow the time range or filter.
+
 ### Get Log Statistics
 
 ```bash
-curl "http://localhost:8080/api/v1/logs/stats?start=2024-01-01T00:00:00Z&interval=hour" \
+curl "http://localhost:8080/api/v1/logs/stats?start=2024-01-01T00:00:00Z&end=2024-01-02T00:00:00Z&interval=hour" \
   -H "Authorization: Bearer TOKEN"
 ```
 

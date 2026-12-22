@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +28,7 @@ type mockLogRepository struct {
 	countError    error
 	statsError    error
 	lastFilter    *storage.LogFilter
+	queryFunc     func(*storage.LogFilter) []*storage.LogRecord
 	lastAggFilter *storage.AggregationFilter
 	mu            sync.Mutex // protects lastAggFilter for concurrent Stats calls
 }
@@ -39,6 +41,9 @@ func (m *mockLogRepository) Query(ctx context.Context, filter *storage.LogFilter
 	m.lastFilter = filter
 	if m.queryError != nil {
 		return nil, m.queryError
+	}
+	if m.queryFunc != nil {
+		return &storage.LogQueryResult{Entries: m.queryFunc(filter)}, nil
 	}
 	return &storage.LogQueryResult{
 		Entries: m.entries,
@@ -305,6 +310,7 @@ func TestQuery_InvalidPagination(t *testing.T) {
 		{"invalid page", "page=abc"},
 		{"page zero", "page=0"},
 		{"negative page", "page=-1"},
+		{"page overflow", "page=9223372036854775807&per_page=100"},
 		{"per_page zero", "per_page=0"},
 		{"per_page too large", "per_page=2000"},
 		{"invalid per_page", "per_page=abc"},
@@ -1073,5 +1079,92 @@ func TestQuery_MultipleLevels(t *testing.T) {
 	}
 	if len(mockRepo.lastFilter.Levels) != 3 {
 		t.Errorf("Levels count = %d, want 3", len(mockRepo.lastFilter.Levels))
+	}
+}
+
+func TestQuery_DefaultMaxQueryRange(t *testing.T) {
+	mockStorage, _ := newMockLogStorage()
+	handler := NewHandler(mockStorage)
+
+	for hours, want := range map[int]int{26: http.StatusOK, 7 * 24: http.StatusOK, 7*24 + 1: http.StatusBadRequest} {
+		end := time.Now().UTC().Truncate(time.Second)
+		start := end.Add(-time.Duration(hours) * time.Hour)
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/logs?start="+start.Format(time.RFC3339)+"&end="+end.Format(time.RFC3339), nil)
+		rec := httptest.NewRecorder()
+
+		handler.Query(rec, req)
+
+		if rec.Code != want {
+			t.Errorf("window of %d h: status = %d, want %d", hours, rec.Code, want)
+		}
+	}
+}
+
+func TestQueryTooLarge_AnswersBadRequest(t *testing.T) {
+	mockStorage, mockRepo := newMockLogStorage()
+	mockRepo.queryError = fmt.Errorf("query: %w", storage.ErrQueryTooLarge)
+	mockRepo.statsError = mockRepo.queryError
+	handler := NewHandler(mockStorage)
+	start := url.QueryEscape(time.Now().Add(-time.Hour).Format(time.RFC3339))
+
+	for name, serve := range map[string]http.HandlerFunc{"query": handler.Query, "stats": handler.Stats} {
+		rec := httptest.NewRecorder()
+		serve(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/logs?start="+start, nil))
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want %d", name, rec.Code, http.StatusBadRequest)
+		}
+		if !strings.Contains(rec.Body.String(), "narrow the time range") {
+			t.Errorf("%s: body = %s", name, rec.Body.String())
+		}
+	}
+}
+
+func TestStream_SendsEachEntryOnce(t *testing.T) {
+	mockStorage, mockRepo := newMockLogStorage()
+	ts := time.Now().Add(-time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	polls := map[string][]*storage.LogRecord{
+		"":     {{ID: "id-1", Timestamp: ts}, {ID: "id-2", Timestamp: ts}},
+		"id-2": {{ID: "id-3", Timestamp: ts}},
+	}
+	mockRepo.queryFunc = func(filter *storage.LogFilter) []*storage.LogRecord {
+		if filter.OrderBy != "timestamp" || filter.OrderDesc {
+			t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
+		}
+		if filter.After.ID == "id-3" {
+			cancel()
+		}
+		return polls[filter.After.ID]
+	}
+	handler := NewHandlerWithStorageAndConfig(mockStorage, nil, HandlerConfig{StreamPollInterval: time.Millisecond})
+
+	rec := httptest.NewRecorder()
+	handler.Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
+
+	for _, id := range []string{"id-1", "id-2", "id-3"} {
+		if got := strings.Count(rec.Body.String(), id); got != 1 {
+			t.Errorf("entry %s was sent %d times, want 1", id, got)
+		}
+	}
+}
+
+func TestStream_StopsOnQueryTooLarge(t *testing.T) {
+	mockStorage, mockRepo := newMockLogStorage()
+	mockRepo.queryError = fmt.Errorf("query: %w", storage.ErrQueryTooLarge)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	handler := NewHandlerWithStorageAndConfig(mockStorage, nil, HandlerConfig{StreamPollInterval: time.Millisecond})
+	rec := httptest.NewRecorder()
+	handler.Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
+
+	if ctx.Err() != nil {
+		t.Fatal("stream did not stop on ErrQueryTooLarge")
+	}
+	if !strings.Contains(rec.Body.String(), "event: error") || !strings.Contains(rec.Body.String(), "narrow the time range") {
+		t.Errorf("body = %q, want error event for ErrQueryTooLarge", rec.Body.String())
 	}
 }
