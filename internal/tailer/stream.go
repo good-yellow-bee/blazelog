@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"github.com/good-yellow-bee/blazelog/internal/position"
 )
@@ -128,6 +129,18 @@ func (s *stream) add(text []byte, limit int) {
 // take returns the collected line and starts a new one.
 func (s *stream) take() (text string, cut int64) {
 	text, cut = string(s.partial), s.cut
+	if cut > 0 {
+		whole := text
+		for i := len(text) - 1; i >= 0 && i >= len(text)-utf8.UTFMax; i-- {
+			if utf8.RuneStart(text[i]) {
+				if !utf8.FullRuneInString(text[i:]) { // do not cut inside a character
+					whole = text[:i]
+				}
+				break
+			}
+		}
+		text, cut = whole, cut+int64(len(text)-len(whole))
+	}
 	if cut == 0 && len(text) > 0 && text[len(text)-1] == '\r' {
 		text = text[:len(text)-1]
 	}

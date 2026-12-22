@@ -115,7 +115,7 @@ func (s *Store) Files(source, pattern string) (files []Position, known bool) {
 }
 
 // Begin registers a source on its first start, with the positions reading starts from.
-// A path without content yet is noted by a position without File.Head.
+// Paths without a file that can be read are noted by positions without File.Head.
 func (s *Store) Begin(source, pattern string, start []Position) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
