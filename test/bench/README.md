@@ -22,7 +22,8 @@ test/bench/run.sh fast -only 'rotate|agent'  # some cases, from either part
 
 The table is printed and kept in `build/bench/<time>-<part>/report.md`, next to the agent and
 server log of each case. The Go build cache stays in the volumes `blz-bench-go-cache` and
-`blz-bench-build-cache`. `BENCH_GO_IMAGE` picks another Go image.
+`blz-bench-build-cache`. The Go version is the one of `go.mod`;
+`BENCH_GO_IMAGE` picks another image.
 
 CI should run, on every pull request:
 

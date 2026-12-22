@@ -21,16 +21,13 @@ import (
 	"github.com/good-yellow-bee/blazelog/test/bench/ledger"
 )
 
-const (
-	clickhouseUser     = "bench"
-	clickhousePassword = "bench"
-)
+const clickhouseUser = "bench"
 
 // clickhouse queries the database directly, past the server under test.
 type clickhouse struct{ host string }
 
 func (c clickhouse) query(db, sql string) (io.ReadCloser, error) {
-	q := url.Values{"user": {clickhouseUser}, "password": {clickhousePassword}, "database": {db}}
+	q := url.Values{"user": {clickhouseUser}, "password": {os.Getenv("CLICKHOUSE_PASSWORD")}, "database": {db}}
 	resp, err := http.Post("http://"+c.host+":8123/?"+q.Encode(), "text/plain", strings.NewReader(sql))
 	if err != nil {
 		return nil, err
@@ -118,7 +115,7 @@ func texts(v any, out []string) []string {
 	return out
 }
 
-// process is one run of the server or the agent, logging to a file.
+// process is one run of the server or the agent, logging to a file. Its secrets come from run.sh through the environment.
 type process struct {
 	cmd     *exec.Cmd
 	logPath string
@@ -133,14 +130,6 @@ func startProcess(dir, name, logPath string, args ...string) (*process, error) {
 	defer out.Close()
 	cmd := exec.Command(name, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, out, out
-	cmd.Env = append(os.Environ(),
-		"BLAZELOG_MASTER_KEY="+strings.Repeat("m", 32),
-		"BLAZELOG_DB_KEY="+strings.Repeat("d", 32),
-		"BLAZELOG_JWT_SECRET="+strings.Repeat("j", 32),
-		"BLAZELOG_CSRF_SECRET="+strings.Repeat("c", 32),
-		"BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD=Bench-pass-123!",
-		"CLICKHOUSE_PASSWORD="+clickhousePassword,
-	)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
