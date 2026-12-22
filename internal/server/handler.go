@@ -101,7 +101,7 @@ func (h *Handler) cleanupInactiveAgents() {
 	}
 }
 
-// Stop stops the handler's background goroutines.
+// Stop ends the open streams and the handler's background goroutines.
 func (h *Handler) Stop() {
 	h.stopOnce.Do(func() {
 		close(h.stopCh)
@@ -222,7 +222,11 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 				errCh <- err
 				return
 			}
-			recvCh <- batch
+			select {
+			case recvCh <- batch:
+			case <-stream.Context().Done():
+				return
+			}
 		}
 	}()
 
@@ -230,6 +234,9 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 		select {
 		case <-idleTimer.C:
 			return status.Error(codes.DeadlineExceeded, "stream idle timeout")
+
+		case <-h.stopCh:
+			return status.Error(codes.Unavailable, "server is shutting down")
 
 		case err := <-errCh:
 			if errors.Is(err, io.EOF) {

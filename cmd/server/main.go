@@ -195,8 +195,8 @@ func runServer(cmd *cobra.Command, args []string) error {
 		if chErr != nil {
 			return fmt.Errorf("init clickhouse: %w", chErr)
 		}
-		defer logBuffer.Close()
 		defer logStore.Close()
+		defer logBuffer.Close()
 	}
 
 	// Build server config
@@ -262,9 +262,12 @@ func runServer(cmd *cobra.Command, args []string) error {
 	log.Printf("gRPC listening on %s", cfg.Server.GRPCAddress)
 
 	errChan := make(chan error, 3)
+	grpcDone := make(chan struct{})
+	apiDone := make(chan struct{})
 
 	// Start gRPC server
 	go func() {
+		defer close(grpcDone)
 		if err := srv.Run(ctx); err != nil {
 			errChan <- fmt.Errorf("grpc server: %w", err)
 		}
@@ -272,6 +275,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	// Start HTTP API server
 	go func() {
+		defer close(apiDone)
 		if err := apiServer.Run(ctx); err != nil {
 			errChan <- fmt.Errorf("api server: %w", err)
 		}
@@ -287,23 +291,33 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 
 	// Wait for shutdown or error
+	var runErr error
 	select {
 	case <-ctx.Done():
-		// Gracefully shutdown metrics server
-		if metricsServer != nil {
-			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer shutdownCancel()
-			if err := metricsServer.Shutdown(shutdownCtx); err != nil {
-				log.Printf("metrics server shutdown error: %v", err)
-			}
-		}
-		log.Printf("server stopped")
-	case err := <-errChan:
+	case runErr = <-errChan:
 		cancel()
-		return err
 	}
 
-	return nil
+	// Entries come in over gRPC only: once it has ended, the buffer can be
+	// flushed. The stores close last, in the deferred calls.
+	<-grpcDone
+	if logBuffer != nil {
+		if err := logBuffer.Close(); err != nil {
+			log.Printf("log buffer close error: %v", err)
+		}
+	}
+	<-apiDone
+
+	if metricsServer != nil {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
+		if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+			log.Printf("metrics server shutdown error: %v", err)
+		}
+	}
+	log.Printf("server stopped")
+
+	return runErr
 }
 
 // initAPIServer initializes the HTTP API server.

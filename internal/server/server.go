@@ -14,6 +14,9 @@ import (
 	"google.golang.org/grpc/keepalive"
 )
 
+// shutdownTimeout is how long running calls may take to end at shutdown.
+const shutdownTimeout = 3 * time.Second
+
 // Config holds server configuration.
 type Config struct {
 	GRPCAddress string
@@ -129,9 +132,10 @@ func (s *Server) Run(ctx context.Context) error {
 	go func() {
 		<-ctx.Done()
 		log.Printf("shutting down gRPC server...")
-		s.grpcServer.GracefulStop()
+		s.Shutdown()
 	}()
 
+	// After Shutdown, Serve returns only when every stream has ended.
 	if err := s.grpcServer.Serve(listener); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
@@ -139,9 +143,11 @@ func (s *Server) Run(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown gracefully stops the server and cleans up resources.
+// Shutdown ends the open streams and stops the server, by force after shutdownTimeout.
 func (s *Server) Shutdown() {
 	s.handler.Stop()
+	force := time.AfterFunc(shutdownTimeout, s.grpcServer.Stop)
+	defer force.Stop()
 	s.grpcServer.GracefulStop()
 }
 
