@@ -33,7 +33,7 @@ services:
       BLAZELOG_MASTER_KEY: ${BLAZELOG_MASTER_KEY:?run ./setup.sh first}
       BLAZELOG_DB_KEY: ${BLAZELOG_DB_KEY:?run ./setup.sh first}
       BLAZELOG_JWT_SECRET: ${BLAZELOG_JWT_SECRET:?run ./setup.sh first}
-      BLAZELOG_CSRF_SECRET: ${BLAZELOG_CSRF_SECRET:?run ./setup.sh first}
+      BLAZELOG_CSRF_SECRET: ${BLAZELOG_CSRF_SECRET:-} # required unless the web UI is off
       BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD: ${BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD:-}
       BLAZELOG_WEB_UI_ENABLED: ${BLAZELOG_WEB_UI_ENABLED:-true}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run ./setup.sh first}

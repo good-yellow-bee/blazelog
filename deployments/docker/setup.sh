@@ -17,8 +17,8 @@ in_server_image() {
 
 if [ "${1:-}" = "--agent" ]; then
     AGENT=${2:-}
-    if [[ ! "$AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || [[ "$AGENT" =~ ^(ca|server)$ ]]; then
-        echo "usage: ./setup.sh --agent <name>  (letters, digits, dots and dashes; not ca or server)" >&2
+    if [[ ! "$AGENT" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || [[ "$AGENT" =~ ^(ca|server|agent)$ ]]; then
+        echo "usage: ./setup.sh --agent <name>  (letters, digits, dots and dashes; not ca, server or agent)" >&2
         exit 1
     fi
     if [ ! -f certs/ca/ca.crt ]; then
