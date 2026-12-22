@@ -55,7 +55,7 @@ func init() {
 	rootCmd.AddCommand(caCmd)
 	caCmd.AddCommand(caInitCmd)
 
-	caInitCmd.Flags().StringVarP(&caOutputDir, "output-dir", "o", "", "output directory for CA files (required)")
+	caInitCmd.Flags().StringVar(&caOutputDir, "output-dir", "", "output directory for CA files (required)")
 	caInitCmd.Flags().IntVarP(&caValidDays, "valid-days", "d", security.DefaultCAValidDays, "certificate validity in days")
 	caInitCmd.MarkFlagRequired("output-dir")
 }

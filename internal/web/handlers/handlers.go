@@ -7,6 +7,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/api/auth"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
+	"golang.org/x/time/rate"
 )
 
 type Handler struct {
@@ -15,6 +16,7 @@ type Handler struct {
 	sessions       *session.Store
 	csrfKey        string
 	lockoutTracker *auth.LockoutTracker
+	exportLimiter  *rate.Limiter
 }
 
 // HandlerConfig contains configuration for the web handler.
@@ -55,6 +57,7 @@ func NewHandlerWithConfig(cfg HandlerConfig) *Handler {
 		sessions:       cfg.Sessions,
 		csrfKey:        cfg.CSRFKey,
 		lockoutTracker: auth.NewLockoutTracker(cfg.LockoutThreshold, cfg.LockoutDuration),
+		exportLimiter:  rate.NewLimiter(rate.Every(6*time.Second), 10),
 	}
 }
 
