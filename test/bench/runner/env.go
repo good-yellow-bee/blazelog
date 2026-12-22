@@ -161,7 +161,11 @@ func (e *env) stop(p *process, sig syscall.Signal) {
 	if !p.running() {
 		check(fmt.Errorf("%s had exited before it was stopped: %s", filepath.Base(p.cmd.Path), tail(p.logPath)))
 	}
-	if !p.stop(sig) {
+	obeyed := p.stop(sig)
+	if obeyed && sig != syscall.SIGKILL && p.crashed() {
+		check(fmt.Errorf("%s crashed while stopping: %s", filepath.Base(p.cmd.Path), tail(p.logPath)))
+	}
+	if !obeyed {
 		e.notes = append(e.notes, filepath.Base(p.cmd.Path)+" ignored the stop signal for 20 s and was killed")
 	}
 }
@@ -216,11 +220,8 @@ func (e *env) result() ledger.Result {
 	rows, err := e.db.rows(e.dbName, e.background)
 	check(err)
 	res := ledger.Compare(e.caused, e.written(), rows, ledger.Options{TimeTolerance: e.tolerance, Background: e.background})
-	if res.Written == 0 {
-		check(fmt.Errorf("nothing was written, the case proves nothing"))
-	}
-	if res.Silent > 0 {
-		check(fmt.Errorf("%d of %d caused errors never reached the log (%s)", res.Silent, res.Caused, res.Example))
+	if res.Caused == 0 || res.Silent > 0 || res.Written != res.Caused {
+		check(fmt.Errorf("caused %d errors, the log holds %d, %d are missing (%s)", res.Caused, res.Written, res.Silent, res.Example))
 	}
 	return res
 }

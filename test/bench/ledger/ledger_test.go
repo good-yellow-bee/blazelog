@@ -42,6 +42,7 @@ func TestCompare(t *testing.T) {
 		{"cut text", once, []Row{{Raw: a, Message: a, Time: now}, rowB}, Options{}, Result{Caused: 2, Written: 2, Read: 2, Damaged: 1}},
 		{"wrong time", once, []Row{{Raw: a + " x", Message: a + " x", Time: now.Add(time.Hour)}, rowB}, Options{TimeTolerance: time.Second}, Result{Caused: 2, Written: 2, Read: 2, Damaged: 1}},
 		{"row without an ID", once, []Row{rowA, rowB, {Raw: "#0 trace"}}, Options{}, Result{Caused: 2, Written: 2, Read: 2, Damaged: 1}},
+		{"row with an ID nobody caused", once, []Row{rowA, rowB, {Raw: ID("t", 9)}}, Options{}, Result{Caused: 2, Written: 2, Read: 2, Damaged: 1}},
 		{"background row allowed", once, []Row{rowA, rowB, {Raw: "notice"}}, Options{Background: true}, Result{Caused: 2, Written: 2, Read: 2}},
 	}
 	for _, tt := range tests {
@@ -58,6 +59,7 @@ func TestCompare(t *testing.T) {
 func TestSameText(t *testing.T) {
 	long := strings.Repeat("a", 70_000)
 	const mark = " [cut by blazelog: 10000 bytes left out]"
+	const wrongMark = " [cut by blazelog: 7 bytes left out]"
 	entry := "[1] main.ERROR: " + ID("t", 1) + " order 1234 failed [] []"
 	message := ID("t", 1) + " order 1234 failed"
 	const json = `{"message":"Za\u017c\u00f3\u0142\u0107 \ud83d\ude00 \"a\" b\/c","trace":"#0 a\n#1 b"}`
@@ -80,6 +82,11 @@ func TestSameText(t *testing.T) {
 		{"text stored twice", "head\n#0 a", Row{Raw: "head\n#0 a\nhead\n#0 a", Message: "head"}, false},
 		{"indentation lost", "head\n  #0 a", Row{Raw: "head\n#0 a", Message: "head"}, false},
 
+		{"trace field cut after a frame", "head\n#0 a\n#1 b", Row{Raw: "head\n#0 a\n#1 b", Message: "head", Trace: "#0 a"}, false},
+		{"trace field cut inside a frame", "head\n#0 abc", Row{Raw: "head\n#0 abc", Message: "head", Trace: "#0 a"}, false},
+		{"trace field with a frame left out", "head\n#0 a\n#1 b\n#2 c", Row{Raw: "head\n#0 a\n#1 b\n#2 c", Message: "head", Trace: "#0 a\n#2 c"}, false},
+		{"trace before a quotation mark", "head {\"x\n#0 a\n#1 b\"} []", Row{Raw: "head {\"x\n#0 a\n#1 b\"} []", Message: "head", Trace: "#0 a\n#1 b"}, true},
+
 		{"whole message", entry, Row{Raw: entry, Message: message}, true},
 		{"empty message", entry, Row{Raw: entry}, false},
 		{"message of another entry", entry, Row{Raw: entry, Message: ID("t", 2) + " order 1234 failed"}, false},
@@ -87,9 +94,13 @@ func TestSameText(t *testing.T) {
 		{"message cut at a space", entry, Row{Raw: entry, Message: ID("t", 1) + " order"}, false},
 		{"message cut inside digits", entry, Row{Raw: entry, Message: ID("t", 1) + " order 12"}, false},
 		{"message stored twice", entry, Row{Raw: entry, Message: message + " " + message}, false},
+		{"message with a word left out", entry, Row{Raw: entry, Message: ID("t", 1) + " failed"}, false},
+		{"message without its start", "[1] main.ERROR: order 1234 failed [] []", Row{Raw: "[1] main.ERROR: order 1234 failed [] []", Message: "failed"}, false},
+		{"context as message", "[1] main.ERROR: order 1234 failed [] []", Row{Raw: "[1] main.ERROR: order 1234 failed [] []", Message: "[]"}, false},
 		{"unrelated message", "one two", Row{Raw: "one two", Message: "three"}, false},
 		{"words of the entry, whole at the second place", "a b c: a b", Row{Raw: "a b c: a b", Message: "a b"}, true},
 		{"message built by the parser", `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Row{Raw: `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Message: "GET /a 500"}, true},
+		{"message built by the parser, status changed", `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Row{Raw: `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Message: "GET /a 12"}, false},
 		{"message before the place in the code", "[1] boom in /a.php:3", Row{Raw: "[1] boom in /a.php:3", Message: "boom"}, true},
 		{"message from JSON", json, Row{Raw: json, Message: `Zażółć 😀 "a" b/c`, Trace: "#0 a\n#1 b"}, true},
 		{"message from JSON, cut", json, Row{Raw: json, Message: "Zażółć"}, false},
@@ -105,7 +116,8 @@ func TestSameText(t *testing.T) {
 		{"other encoding, cut", "za\xbf\xf3\xb3\xe6 end", Row{Raw: "za\uFFFD", Message: "za\uFFFD"}, false},
 
 		{"cut with a mark", long, Row{Raw: long[:60_000] + mark, Message: long[:60_000] + mark}, true},
-		{"cut with a mark, much too early", long, Row{Raw: long[:1000] + mark, Message: long[:1000] + mark}, false},
+		{"cut with a mark, wrong number", long, Row{Raw: long[:60_000] + wrongMark, Message: long[:60_000] + wrongMark}, false},
+		{"cut with a mark, much too early", long, Row{Raw: long[:1000] + " [cut by blazelog: 69000 bytes left out]", Message: long[:1000]}, false},
 		{"cut with a mark, over the limit", long, Row{Raw: long + mark, Message: long + mark}, false},
 		{"cut with a mark, other text", long, Row{Raw: "b" + long[:60_000] + mark, Message: long[:60_000] + mark}, false},
 		{"cut without a mark", long, Row{Raw: long[:60_000], Message: long[:60_000]}, false},
@@ -179,10 +191,14 @@ func TestVerdict(t *testing.T) {
 	}{
 		{"complete", Result{}, nil, "ok", false},
 		{"fails, not listed", Result{Lost: 1}, nil, "FAILED", true},
-		{"fails as listed", Result{Lost: 1}, []string{"lost"}, "known failure", false},
+		{"fails as listed", Result{Lost: 1, Read: 1}, []string{"lost"}, "known failure", false},
 		{"fails in one of the listed ways", Result{Doubled: 1}, []string{"lost", "doubled"}, "known failure", false},
 		{"fails in another way than listed", Result{Doubled: 1}, []string{"lost"}, "FAILED", true},
-		{"fails as listed and in another way", Result{Lost: 1, Damaged: 1}, []string{"lost"}, "FAILED", true},
+		{"fails as listed and in another way", Result{Lost: 1, Read: 1, Damaged: 1}, []string{"lost"}, "FAILED", true},
+		{"loses everything, listed as lost", Result{Lost: 1}, []string{"lost"}, "FAILED", true},
+		{"loses everything as listed", Result{Lost: 1}, []string{"lost-all"}, "known failure", false},
+		{"loses everything and stores something else", Result{Lost: 1, Damaged: 1}, []string{"lost-all"}, "FAILED", true},
+		{"loses less than listed", Result{Lost: 1, Read: 1}, []string{"lost-all"}, "known failure", false},
 		{"passes, but is listed", Result{}, []string{"lost"}, "PASSES, take it off the list", true},
 	}
 	for _, tt := range tests {

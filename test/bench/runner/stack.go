@@ -92,7 +92,11 @@ func (c clickhouse) rows(db string, onlyIDs bool) ([]ledger.Row, error) {
 				return nil, fmt.Errorf("fields column: %w", err)
 			}
 			row.Extra = texts(fields, nil)
-			row.Trace, _ = fields["stack_trace"].(string)
+			if trace, ok := fields["stack_trace"]; ok {
+				if row.Trace, ok = trace.(string); !ok {
+					return nil, fmt.Errorf("stack_trace is not a text: %v", trace)
+				}
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -167,6 +171,11 @@ func (p *process) stop(sig syscall.Signal) (obeyed bool) {
 		p.kill()
 		return false
 	}
+}
+
+// crashed reports an end that is neither a normal one (0) nor a refusal with an error (1).
+func (p *process) crashed() bool {
+	return !p.running() && p.cmd.ProcessState.ExitCode() != 0 && p.cmd.ProcessState.ExitCode() != 1
 }
 
 func (p *process) kill() {

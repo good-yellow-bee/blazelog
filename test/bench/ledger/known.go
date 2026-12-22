@@ -9,6 +9,8 @@ import (
 
 var allKinds = []string{"lost", "doubled", "damaged"}
 
+const lostAll = "lost-all" // nothing was read at all
+
 // LoadKnown reads a list of names expected to fail, one per line, each with the words that follow it.
 // # starts a comment.
 func LoadKnown(path string) (map[string][]string, error) {
@@ -38,7 +40,7 @@ func CheckKinds(known map[string][]string) error {
 			return fmt.Errorf("%s is listed without lost, doubled or damaged", name)
 		}
 		for _, kind := range kinds {
-			if !slices.Contains(allKinds, kind) {
+			if kind != lostAll && !slices.Contains(allKinds, kind) {
 				return fmt.Errorf("%s is listed with an unknown kind of failure: %s", name, kind)
 			}
 		}
@@ -51,7 +53,7 @@ func CheckKinds(known map[string][]string) error {
 func Verdict(res Result, expected []string) (verdict string, red bool) {
 	kinds := res.Kinds()
 	for _, kind := range kinds {
-		if !slices.Contains(expected, kind) {
+		if !slices.Contains(expected, kind) && !(kind == "lost" && slices.Contains(expected, lostAll)) {
 			return "FAILED", true
 		}
 	}

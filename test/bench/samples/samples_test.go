@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,11 @@ func TestSamples(t *testing.T) {
 	known, err := ledger.LoadKnown("known-failures.list")
 	if err != nil {
 		t.Fatal(err)
+	}
+	for name, words := range known {
+		if len(words) > 0 {
+			t.Fatalf("known-failures.list: unexpected text behind %s: %v", name, words)
+		}
 	}
 	checks := 0
 	for _, file := range files {
@@ -114,7 +120,7 @@ func checkSample(t *testing.T, name string) []checkResult {
 	compare("entries", true, len(got) == len(want.Entries), "got %d entries, want %d", len(got), len(want.Entries))
 	for _, w := range want.Entries {
 		first := lines[w.Lines[0]-1]
-		entry := find(got, first)
+		entry := take(&got, first)
 		found := entry != nil
 		if !found {
 			entry = &models.LogEntry{}
@@ -165,9 +171,11 @@ func collect(t *testing.T, typ, file string) []*models.LogEntry {
 	return entries
 }
 
-func find(entries []*models.LogEntry, first string) *models.LogEntry {
-	for _, e := range entries {
+// take returns the first entry with this first line and removes it, so that repeated lines need as many entries.
+func take(entries *[]*models.LogEntry, first string) *models.LogEntry {
+	for i, e := range *entries {
 		if head, _, _ := strings.Cut(e.Raw, "\n"); head == first {
+			*entries = slices.Delete(*entries, i, i+1)
 			return e
 		}
 	}

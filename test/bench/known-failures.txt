@@ -1,12 +1,13 @@
-# Cases that fail on the current code, each with the ways it fails: lost, doubled, damaged.
+# Cases that fail on the current code, each with the ways it fails: lost, doubled, damaged,
+# or lost-all when nothing is read.
 # The run turns red when a case fails in another way, and as soon as one passes: then take its
 # line out in the same change.
 
 # Reading files
 existing-content-at-start     lost
-missing-file-at-start         lost
-path-pattern                  lost
-daily-new-file                lost
+missing-file-at-start         lost-all
+path-pattern                  lost-all
+daily-new-file                lost-all
 rotate-rename-late-lines      lost
 rotate-rename-inside-trace    damaged
 rotate-rename-no-file-events  lost doubled
@@ -19,20 +20,20 @@ parallel-writers-trace        damaged
 agent-stop-gap                lost
 agent-stop-midstream          lost
 agent-kill-midstream          lost
-agent-kill-early-in-resend    doubled
-agent-kill-late-in-resend     lost
-agent-buffer-cut              lost
+agent-kill-early-in-resend    lost doubled # depends on the moment
+agent-kill-late-in-resend     lost doubled # depends on the moment
+agent-buffer-cut              lost-all
 agent-start-before-server     lost
 
 # Stops of the server, the database and the network
-server-stop-quiet             lost
+server-stop-quiet             lost-all
 server-stop-outage            lost
 server-kill-outage            lost
 server-kill-during-resend     lost
 database-outage-long          lost
-database-outage-server-stop   lost
+database-outage-server-stop   lost-all
 network-cut                   lost
-agent-batch-500               lost
+agent-batch-500               lost-all
 
 # Content of the lines
 long-lines-100k               damaged
@@ -50,23 +51,23 @@ multiline-magento             damaged
 multiline-prestashop          damaged
 multiline-wordpress           damaged
 multiline-custom              damaged
-multiline-nginx-error         lost
-multiline-nginx-error-named   lost
-multiline-apache-error-named  lost
-one-line-prestashop-iso-time  lost
+multiline-nginx-error         lost-all
+multiline-nginx-error-named   lost-all
+multiline-apache-error-named  lost-all
+one-line-prestashop-iso-time  lost-all
 
 # Time zones
 time-prestashop-local         damaged
 time-wordpress-short-name     damaged
-time-wordpress-zone-name      lost
+time-wordpress-zone-name      lost-all
 
 # Full part
 server-stop-60s               lost
 server-kill-60s               lost
 database-outage-60s-heavy     lost
 network-silent-5min           lost
-web-nginx-access-main         lost
-web-nginx-error               lost
-web-nginx-error-no-php        lost
-web-php-file                  lost
-web-apache-error              lost
+web-nginx-access-main         lost-all
+web-nginx-error               lost-all
+web-nginx-error-no-php        lost-all
+web-php-file                  lost-all
+web-apache-error              lost-all

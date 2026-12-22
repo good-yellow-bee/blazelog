@@ -30,7 +30,7 @@ main() {
   docker volume create blz-bench-build-cache >/dev/null
   trap cleanup EXIT
 
-  if [ "$part" = full ] || [[ " $*" == *" -only"* ]]; then # -only may pick web cases
+  if [ "$part" = full ] || [[ " $*" == *"-only"* ]]; then # -only may pick web cases
     compose --profile web up -d --quiet-pull fpm fpm-file nginx apache
   fi
   compose run --rm --quiet-pull runner ${args[@]+"${args[@]}"} "$@"

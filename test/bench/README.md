@@ -41,7 +41,8 @@ go test ./test/bench/...
 | PASSES, take it off the list | listed, but passes now | 1 |
 | BROKEN | the case itself did not work: a process crashed, a caused error never reached the log, or the count did not settle | 1 |
 
-A fix takes its cases off `known-failures.txt` in the same pull request.
+A fix takes its cases off `known-failures.txt` in the same pull request. `lost-all` in that list means
+that nothing is read today; losing only a part is then accepted as progress.
 
 ## Good to know
 

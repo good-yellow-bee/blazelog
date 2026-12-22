@@ -290,6 +290,9 @@ var cases = []testCase{
 		time.Sleep(5 * time.Second)
 		check(e.store.open())
 		if !e.server.proc.running() {
+			if e.server.proc.crashed() {
+				check(fmt.Errorf("server crashed without its database: %s", tail(e.server.logPath())))
+			}
 			check(e.server.start())
 		}
 	}},

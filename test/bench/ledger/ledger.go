@@ -69,6 +69,9 @@ func (r Result) Kinds() []string {
 			kinds = append(kinds, allKinds[i])
 		}
 	}
+	if r.Lost > 0 && r.Read == 0 {
+		kinds[0] = lostAll
+	}
 	return kinds
 }
 
@@ -123,6 +126,10 @@ func Compare(caused []Caused, written map[string]Written, rows []Row, opts Optio
 		}
 	}
 
+	known := map[string]bool{}
+	for _, c := range caused {
+		known[c.ID] = true
+	}
 	byID := map[string][]Row{}
 	for _, row := range rows {
 		found := ids(strings.Join(append([]string{row.Raw, row.Message}, row.Extra...), "\n"))
@@ -132,6 +139,10 @@ func Compare(caused []Caused, written map[string]Written, rows []Row, opts Optio
 		}
 		for _, id := range found {
 			byID[id] = append(byID[id], row)
+			if !known[id] && !opts.Background {
+				res.Damaged++
+				note("damaged", id+" was never caused")
+			}
 		}
 	}
 
@@ -179,11 +190,19 @@ func SameText(written string, row Row) bool {
 		if len(written) <= maxText || len(row.Raw) > maxText || len(kept) < maxText/2 || !strings.HasPrefix(written, kept) {
 			return false
 		}
+		var left int
+		mark := strings.TrimPrefix(row.Raw, kept)
+		if _, err := fmt.Sscanf(mark, " [cut by blazelog: %d", &left); err != nil {
+			return false
+		}
+		if off := len(written) - len(kept) - left; off < -1 || off > 1 { // the last line end may count
+			return false
+		}
 		written, row.Raw = kept, kept
 		row.Message, _ = cutMark(row.Message)
 		row.Trace, _ = cutMark(row.Trace)
 	}
-	return sameLines(written, row.Raw) && wholeMessage(written, row.Message) && inOrder(written, row.Trace)
+	return sameLines(written, row.Raw) && wholeMessage(written, row.Message) && wholeTrace(written, row.Trace)
 }
 
 const maxText = 64 * 1024 // the agent's limit for one entry
@@ -208,12 +227,15 @@ func sameLines(written, raw string) bool {
 	})
 }
 
+// messageStart matches what may stand before a whole message in its log line.
+var messageStart = regexp.MustCompile(`(^|\n|[\]:"]\s*|\*\d+ |\b(DEBUG|INFO|NOTICE|WARNING|ERROR|CRITICAL|ALERT|EMERGENCY) )$`)
+
 // messageEnd matches what may follow a whole message in its log line.
 var messageEnd = regexp.MustCompile(`^(\s*$|\s*\n|\s+[\[{]|"\s*[,}]|"? while |, (client|server|referer|upstream|request): |\s+in /| CONTEXT: )`)
 
 // wholeMessage reports whether the message belongs to the written entry and is not cut.
 func wholeMessage(written, message string) bool {
-	if strings.TrimSpace(message) == "" {
+	if !strings.ContainsFunc(message, unicode.IsLetter) {
 		return false
 	}
 	head, _, _ := strings.Cut(written, "\n")
@@ -234,52 +256,56 @@ func wholeMessage(written, message string) bool {
 			break
 		}
 		found = true
+		before := written[:from+at]
 		from += at + len(message)
-		if messageEnd.MatchString(written[from:]) {
+		if messageStart.MatchString(before) && messageEnd.MatchString(written[from:]) {
 			return true
 		}
 	}
 	return !found && composed(written, message)
 }
 
-// composed reports whether a message that is no piece of the entry is at least built from its words,
-// each used no more often than it was written. The parsers for access logs build such messages.
+var requestPattern = regexp.MustCompile(`"([A-Z]+) (\S+) HTTP/[\d.]+" (\d{3}) `)
+
+// composed reports whether the message is the one the parsers build for a line of an access log.
 func composed(written, message string) bool {
-	left := map[string]int{}
-	for _, word := range words(written) {
-		left[word]++
-	}
-	for _, word := range words(message) {
-		if left[word]--; left[word] < 0 {
-			return false
-		}
-	}
-	return true
+	m := requestPattern.FindStringSubmatch(written)
+	return m != nil && message == strings.Join(m[1:], " ")
 }
 
-func words(text string) []string {
-	return strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(`"[]{},`, r) })
-}
+var framePattern = regexp.MustCompile(`^\s*#\d+ `)
 
-// inOrder reports whether each line of the trace is part of the written entry, in the same order.
-func inOrder(written, trace string) bool {
-	rest := lines(written)
+// wholeTrace reports whether the trace is one whole piece of the written entry and does not end between
+// two frames. It may be missing: Raw holds it too.
+func wholeTrace(written, trace string) bool {
+	got := lines(trace)
+	if len(got) == 0 {
+		return true
+	}
+	if strings.HasPrefix(written, "{") {
+		written = unescape(written)
+	}
+	want := lines(written)
 	if !utf8.ValidString(written) {
-		trace = ascii(trace)
-		for i := range rest {
-			rest[i] = ascii(rest[i])
-		}
-	} else if strings.HasPrefix(written, "{") {
-		rest = lines(unescape(written))
+		want, got = lines(ascii(written)), lines(ascii(trace))
 	}
-	for _, line := range lines(trace) {
-		at := slices.IndexFunc(rest, func(w string) bool { return strings.Contains(w, strings.TrimSpace(line)) })
-		if at < 0 {
-			return false
+	for from := 0; from+len(got) <= len(want); from++ {
+		rest := want[from+len(got):]
+		if slices.EqualFunc(want[from:from+len(got)], got, sameTraceLine) && (len(rest) == 0 || !framePattern.MatchString(rest[0])) {
+			return true
 		}
-		rest = rest[at+1:]
 	}
-	return true
+	return false
+}
+
+// sameTraceLine allows the log format to go on behind a frame, after a quotation mark.
+func sameTraceLine(want, got string) bool {
+	want, got = strings.TrimSpace(want), strings.TrimSpace(got)
+	if framePattern.MatchString(want) {
+		rest, ok := strings.CutPrefix(want, got)
+		return ok && (rest == "" || rest[0] == '"')
+	}
+	return strings.Contains(want, got)
 }
 
 var escapePattern = regexp.MustCompile(`(\\u[0-9a-fA-F]{4})+|\\.`)
