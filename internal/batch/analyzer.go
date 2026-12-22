@@ -319,7 +319,11 @@ func (a *Analyzer) parseMultiLine(ctx context.Context, scanner *bufio.Scanner, p
 			continue
 		}
 
-		if p.IsStartOfEntry(line) {
+		first := ""
+		if len(currentLines) > 0 {
+			first = currentLines[0]
+		}
+		if parser.StartsEntry(p, first, line) {
 			// Process previous entry
 			processEntry()
 			if a.opts.Limit > 0 && count >= a.opts.Limit {
@@ -331,6 +335,8 @@ func (a *Analyzer) parseMultiLine(ctx context.Context, scanner *bufio.Scanner, p
 			startLineNum = lineNum
 		} else if len(currentLines) > 0 {
 			currentLines = append(currentLines, line)
+		} else {
+			parseErrors++
 		}
 	}
 

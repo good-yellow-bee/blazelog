@@ -134,7 +134,11 @@ func runParse(cmd *cobra.Command, args []string) {
 				continue
 			}
 
-			if multiParser.IsStartOfEntry(line) {
+			first := ""
+			if len(currentLines) > 0 {
+				first = currentLines[0]
+			}
+			if parser.StartsEntry(multiParser, first, line) {
 				// Process previous entry if exists
 				if len(currentLines) > 0 {
 					entry, err := multiParser.ParseMultiLine(currentLines)
@@ -159,6 +163,8 @@ func runParse(cmd *cobra.Command, args []string) {
 			} else if len(currentLines) > 0 {
 				// Continuation line (part of stack trace)
 				currentLines = append(currentLines, line)
+			} else if IsVerbose() {
+				PrintVerbose("Line %d: not part of an entry", lineNum)
 			}
 		}
 

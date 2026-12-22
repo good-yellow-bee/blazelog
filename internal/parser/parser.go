@@ -52,6 +52,26 @@ type MultiLineParser interface {
 	ParseMultiLine(lines []string) (*models.LogEntry, error)
 }
 
+// contextual is a MultiLineParser of a format in which the open entry decides, too.
+type contextual interface {
+	// startsAfter returns true if the line begins a new entry. first is the first line of the
+	// open entry, starts what the line looks like by itself.
+	startsAfter(first, line string, starts bool) bool
+}
+
+// StartsEntry returns true if the line begins a new entry after the open one, whose first line
+// is given; "" means none is open.
+func StartsEntry(p MultiLineParser, first, line string) bool {
+	starts := p.IsStartOfEntry(line)
+	if first == "" {
+		return starts
+	}
+	if c, ok := p.(contextual); ok {
+		return c.startsAfter(first, line, starts)
+	}
+	return starts
+}
+
 // StreamParser is an interface for parsers that can stream-parse from a reader.
 type StreamParser interface {
 	Parser
@@ -216,6 +236,7 @@ func ParseStreamDefault(ctx context.Context, p Parser, r io.Reader, entries chan
 type Registry struct {
 	parsers       []Parser          // in the order auto-detection tries them
 	customParsers map[string]Parser // name -> parser for custom parsers
+	customNames   []string          // in the order of registration
 }
 
 // NewRegistry creates a new parser registry.
@@ -228,6 +249,9 @@ func NewRegistry() *Registry {
 // Register adds a parser to the registry.
 func (r *Registry) Register(p Parser) {
 	if p.Type() == models.LogTypeCustom {
+		if _, exists := r.customParsers[p.Name()]; !exists {
+			r.customNames = append(r.customNames, p.Name())
+		}
 		r.customParsers[p.Name()] = p
 	} else {
 		r.parsers = append(r.parsers, p)
@@ -268,8 +292,8 @@ func (r *Registry) AutoDetect(line string) (Parser, bool) {
 		}
 	}
 	// Then try custom parsers
-	for _, p := range r.customParsers {
-		if p.CanParse(line) {
+	for _, name := range r.customNames {
+		if p := r.customParsers[name]; p.CanParse(line) {
 			return p, true
 		}
 	}
@@ -280,8 +304,8 @@ func (r *Registry) AutoDetect(line string) (Parser, bool) {
 func (r *Registry) All() []Parser {
 	result := make([]Parser, 0, len(r.parsers)+len(r.customParsers))
 	result = append(result, r.parsers...)
-	for _, p := range r.customParsers {
-		result = append(result, p)
+	for _, name := range r.customNames {
+		result = append(result, r.customParsers[name])
 	}
 	return result
 }

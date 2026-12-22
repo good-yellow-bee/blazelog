@@ -3,8 +3,10 @@ package parser
 
 import (
 	"context"
+	"net/netip"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
@@ -22,8 +24,9 @@ type NginxAccessParser struct {
 func NewNginxAccessParser(opts *Options) *NginxAccessParser {
 	return &NginxAccessParser{
 		BaseParser: NewBaseParser(opts),
+		// The size may be "-": Apache writes the same format and auto-detection tries nginx first.
 		// $remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" ...
-		regex: regexp.MustCompile(`^(\S+) - (\S.*?) \[([^\]]+)\] ` + quoted + ` (\d{3}) (\d+)(?: ` + quoted + ` ` + quoted + `( .*)?)?$`),
+		regex: regexp.MustCompile(`^(\S+) - (\S.*?) \[([^\]]+)\] ` + quoted + ` (\d{3}) (\d+|-)(?: ` + quoted + ` ` + quoted + `( .*)?)?$`),
 		// "main" ends with "$http_x_forwarded_for", timed formats with $request_time
 		extraRegex: regexp.MustCompile(`^(?: ` + quoted + `)?(?: (\d+\.\d+))?$`),
 	}
@@ -54,9 +57,11 @@ func (p *NginxAccessParser) ParseWithContext(ctx context.Context, line string) (
 	if err := setRequest(entry, m[4], m[5]); err != nil {
 		return nil, err
 	}
-	bodyBytes, err := strconv.Atoi(m[6])
-	if err != nil {
-		return nil, ErrInvalidFormat
+	bodyBytes := 0
+	if m[6] != "-" {
+		if bodyBytes, err = strconv.Atoi(m[6]); err != nil {
+			return nil, ErrInvalidFormat
+		}
 	}
 	entry.SetField("body_bytes_sent", bodyBytes)
 	entry.SetField("remote_addr", m[1])
@@ -64,7 +69,11 @@ func (p *NginxAccessParser) ParseWithContext(ctx context.Context, line string) (
 	setText(entry, "http_referer", m[7])
 	setText(entry, "http_user_agent", m[8])
 	if extra := p.extraRegex.FindStringSubmatch(m[9]); extra != nil {
-		setText(entry, "http_x_forwarded_for", extra[1])
+		// Another format may keep something else in this place.
+		client, _, _ := strings.Cut(extra[1], ",")
+		if _, err := netip.ParseAddr(client); err == nil {
+			entry.SetField("http_x_forwarded_for", extra[1])
+		}
 		if seconds, err := strconv.ParseFloat(extra[2], 64); err == nil {
 			entry.SetField("request_time", seconds)
 		}

@@ -10,8 +10,8 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
 
-// ApacheAccessParser parses Apache access logs: the common and combined formats, and
-// combined with further values at the end.
+// ApacheAccessParser parses Apache access logs: the common and combined formats, with
+// "vhost:port" in front (vhost_combined) and with further values at the end.
 type ApacheAccessParser struct {
 	*BaseParser
 	regex *regexp.Regexp
@@ -23,7 +23,7 @@ func NewApacheAccessParser(opts *Options) *ApacheAccessParser {
 		BaseParser: NewBaseParser(opts),
 		// %h %l %u %t "%r" %>s %b "%{Referer}i" "%{User-agent}i" ...
 		// Example: 127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/" "Mozilla/5.0"
-		regex: regexp.MustCompile(`^(\S+) (\S+) (\S.*?) \[([^\]]+)\] ` + quoted + ` (\d{3}) (\d+|-)(?: ` + quoted + ` ` + quoted + `(?: .*)?)?$`),
+		regex: regexp.MustCompile(`^(?:(\S+:\d+) )?([^\s-]\S*) (\S+) (\S.*?) \[([^\]]+)\] ` + quoted + ` (\d{3}) (\d+|-)(?: ` + quoted + ` ` + quoted + `(?: .*)?)?$`),
 	}
 }
 
@@ -44,26 +44,27 @@ func (p *ApacheAccessParser) ParseWithContext(ctx context.Context, line string) 
 
 	entry := models.NewLogEntry()
 	entry.Type = models.LogTypeApache
-	timestamp, err := time.Parse(accessTimeFormat, m[4])
+	timestamp, err := time.Parse(accessTimeFormat, m[5])
 	if err != nil {
 		return nil, ErrInvalidFormat
 	}
 	entry.Timestamp = timestamp
-	if err := setRequest(entry, apacheText(m[5]), m[6]); err != nil {
+	if err := setRequest(entry, apacheText(m[6]), m[7]); err != nil {
 		return nil, err
 	}
 	bytesSent := 0 // "-" means no content
-	if m[7] != "-" {
-		if bytesSent, err = strconv.Atoi(m[7]); err != nil {
+	if m[8] != "-" {
+		if bytesSent, err = strconv.Atoi(m[8]); err != nil {
 			return nil, ErrInvalidFormat
 		}
 	}
 	entry.SetField("bytes_sent", bytesSent)
-	entry.SetField("remote_host", m[1])
-	setText(entry, "ident", m[2])
-	setText(entry, "remote_user", m[3])
-	setText(entry, "http_referer", apacheText(m[8]))
-	setText(entry, "http_user_agent", apacheText(m[9]))
+	entry.SetField("remote_host", m[2])
+	setText(entry, "vhost", m[1])
+	setText(entry, "ident", m[3])
+	setText(entry, "remote_user", m[4])
+	setText(entry, "http_referer", apacheText(m[9]))
+	setText(entry, "http_user_agent", apacheText(m[10]))
 
 	p.ApplyOptions(entry, line)
 	return entry, nil
