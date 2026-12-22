@@ -27,6 +27,7 @@ jobs:
     # cgo needs a C compiler for the target, so every target builds on its own system
     runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { goos: linux, goarch: amd64, runner: ubuntu-latest }
