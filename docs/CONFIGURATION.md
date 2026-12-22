@@ -166,6 +166,14 @@ agent:
   # Agent name (defaults to hostname)
   name: "my-server"
 
+  # File with the agent's key, from "blazectl agent create".
+  # Without it, the variable BLAZELOG_AGENT_KEY is used.
+  key_file: "/etc/blazelog/certs/blazelog-key"
+
+  # ID of the project of all sources that name none.
+  # Not needed when the agent has one project.
+  # project_id: ""
+
   # Entries per batch
   batch_size: 100  # default
 
@@ -190,6 +198,7 @@ sources:
     type: "prestashop"
     path: "/var/www/prestashop/var/logs/*.log"
     start_at: "end"  # first start only: "end" (default) or "beginning"
+    # project_id: ""  # ID of this source's project, when the agent has several
 
 # Labels for categorization
 labels:

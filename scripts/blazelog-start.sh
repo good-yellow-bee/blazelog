@@ -71,6 +71,13 @@ if ! kill -0 $(cat .blazelog-server.pid) 2>/dev/null; then
 fi
 
 if [ "$START_AGENT" = "true" ]; then
+    # Register the agent once, in a project named dev
+    if [ "$AGENT_CONFIG" = "configs/agent-local.yaml" ] && [ ! -s data/agent-key ]; then
+        blazectl() { ./build/blazectl "$@" --db data/blazelog.db; }
+        blazectl project show --name dev > /dev/null 2>&1 || blazectl project create --name dev > /dev/null
+        (umask 077 && blazectl agent create --name dev --project dev > data/agent-key)
+    fi
+
     # Start agent
     echo "Starting agent..."
     nohup ./build/blazelog-agent -c "$AGENT_CONFIG" > logs/agent.log 2>&1 &

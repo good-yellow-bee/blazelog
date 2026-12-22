@@ -65,7 +65,8 @@ Collection of LogEntries for efficient streaming:
 | Field | Type | Description |
 |-------|------|-------------|
 | entries | repeated LogEntry | Array of log entries |
-| agent_id | string | Sending agent ID |
+| agent_id | string | Sending agent ID, informational |
+| project_id | string | Project of all entries in the batch, see [Projects](#projects) |
 | sequence | uint64 | Sequence number for ordering/dedup |
 
 ### AgentInfo
@@ -212,12 +213,20 @@ Commands sent via HeartbeatResponse or StreamResponse:
 
 ## Security
 
-mTLS will be added in Milestone 15:
+- Every call carries the agent's key as metadata: `authorization: Bearer <key>`. Without a valid key it ends with `UNAUTHENTICATED`.
+- The key needs TLS. Client certificates (mTLS) can be required in addition.
+- The key decides which agent is speaking; `agent_id` in a message does not.
+- Key and projects are checked for every batch, so a change works on an open stream too.
 
-- Mutual TLS authentication
-- Certificate-based agent identity
-- Encrypted transport
-- Certificate rotation support
+### Projects
+
+`LogSource.project_id` and `LogBatch.project_id` name the project. Empty means the agent's only project. The server never stores a batch in a project the agent does not have:
+
+| When | Answer |
+|------|--------|
+| `Register` | Success; `refused_sources` names each source whose project is refused, and why |
+| `StreamLogs` | `StreamResponse` with `error` and `retry = true`: the agent keeps the batch and sends it again later |
+| Key unknown or agent removed, any call | `UNAUTHENTICATED`; the agent keeps its entries and connects again |
 
 ## Proto Files
 

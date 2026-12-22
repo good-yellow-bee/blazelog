@@ -4,7 +4,7 @@ From an empty folder to a log line in BlazeLog, encrypted all the way. About ten
 
 You need Linux or macOS with Docker (Compose 2.20 or newer), `git`, `curl` and `openssl`, about 4 GB of free memory, and the free ports 8080 (API and web UI) and 9443 (agents).
 
-CI runs the commands of steps 1 to 4 exactly as written here.
+CI runs the commands of steps 1 to 5 exactly as written here.
 
 ## 1. Get the code
 
@@ -36,12 +36,21 @@ Keep a safe copy of `.env` and `certs/`. Without `BLAZELOG_MASTER_KEY` stored SS
 ## 3. Start
 
 ```bash
+docker compose up -d --build --wait
+```
+
+This starts the server and its ClickHouse database, which can't be reached from outside.
+
+## 4. Add the agent on this machine
+
+```bash
+./setup.sh --agent-key agent my-shop
 docker compose --profile agent up -d --build --wait
 ```
 
-This starts the server, its ClickHouse database and an agent. The database can't be reached from outside. Without `--profile agent` only the server and the database start.
+The first command creates the project `my-shop` and an agent named `agent`, and writes the agent's key to `certs/agent/blazelog-key`. An agent authenticates with its key and can store logs only in its projects. The second command starts it.
 
-## 4. See the first log line
+## 5. See the first log line
 
 ```bash
 ./check-install.sh
@@ -53,7 +62,7 @@ The script adds a line to `logs/access.log`, signs in to the API over HTTPS and 
 OK: the log line "GET /install-check-3f1c9a7be204" came back from https://localhost:8080
 ```
 
-## 5. Open the web UI
+## 6. Open the web UI
 
 Open <https://localhost:8080>. The browser warns about the certificate, because it does not know your CA. Import `certs/ca/ca.crt` into the browser or the system to stop the warning, or [use a certificate of a public CA](../DEPLOYMENT.md#certificates).
 
@@ -71,9 +80,9 @@ docker compose exec server /blazelog user passwd --username admin
 
 `check-install.sh` signs in with the password from `.env`, so it stops working after that. Remove the `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` line from `.env`, it is no longer needed.
 
-## 6. Collect real logs
+## 7. Collect real logs
 
-- Logs on this machine: set `BLAZELOG_LOG_DIR=/var/log/nginx` in `.env`, list the files in `config/agent.yaml` and run the command of step 3 again.
+- Logs on this machine: set `BLAZELOG_LOG_DIR=/var/log/nginx` in `.env`, list the files in `config/agent.yaml` and run the last command of step 4 again.
 - Logs on other machines: [add an agent](../DEPLOYMENT.md#agents-on-other-machines).
 
 An agent reads what is written after it starts, not the older lines. Each file must exist and be readable by the agent, which runs as user 1000 in Docker.
@@ -89,6 +98,8 @@ docker compose --profile agent logs server agent
 |---------|------------|
 | `run ./setup.sh first` | `.env` is missing a secret: run step 2 |
 | `check secrets: BLAZELOG_... is too short` or `is a sample value` | Replace the value in `.env`, see [Secrets](../DEPLOYMENT.md#secrets) |
+| `the agent has no key` or `read agent key` from the agent | Run the first command of step 4 |
+| `unknown agent key` from the agent | Its key was renewed or the agent removed, see [Agents](../DEPLOYMENT.md#agents) |
 | `port is already allocated` | Set `BLAZELOG_HTTP_PORT` or `BLAZELOG_GRPC_PORT` in `.env` |
 | `file does not exist` from the agent | Create the log file or fix its path in `config/agent.yaml` |
 | `x509: certificate is valid for ..., not ...` | Delete `server.*` and `web.*` in `certs/server/`, then run `./setup.sh` with the right name and start again |
