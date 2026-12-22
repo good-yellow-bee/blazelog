@@ -150,7 +150,7 @@ func TestCollector(t *testing.T) {
 		Path:   logFile,
 		Follow: false,
 	}
-	collector, err := NewCollector(src, map[string]string{"test": "true"})
+	collector, err := NewCollector(src, map[string]string{"test": "true"}, nil)
 	if err != nil {
 		t.Fatalf("NewCollector: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestCollectorUnknownParser(t *testing.T) {
 		Type: "nonexistent-parser-type",
 		Path: "/tmp/test.log",
 	}
-	_, err := NewCollector(src, nil)
+	_, err := NewCollector(src, nil, nil)
 	if err == nil {
 		t.Fatal("expected error for unknown parser type")
 	}
