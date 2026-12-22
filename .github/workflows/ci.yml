@@ -134,6 +134,10 @@ jobs:
       - name: Run gosec
         run: make gosec
 
+  scan:
+    name: Scan
+    uses: ./.github/workflows/scan.yml
+
   e2e:
     name: E2E Tests
     runs-on: ubuntu-latest
