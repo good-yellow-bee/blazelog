@@ -96,17 +96,16 @@ func (r *reader) open(fromEnd bool) error {
 	}
 
 	defer r.updateFiles()
-	if r.opts.Positions == nil {
-		r.since = time.Now()
-		r.begin(files, fromEnd)
-		return nil
-	}
-	saved, known := r.opts.Positions.Files(r.opts.Source, r.mt.key())
-	if known {
-		return r.resume(saved, files)
+	if r.opts.Positions != nil {
+		if saved, known := r.opts.Positions.Files(r.opts.Source, r.mt.key()); known {
+			return r.resume(saved, files)
+		}
 	}
 	r.since = time.Now()
 	r.begin(files, fromEnd)
+	if r.opts.Positions == nil {
+		return nil
+	}
 	start := []position.Position{}
 	for _, s := range r.streams {
 		if s.read > 0 {
@@ -192,7 +191,7 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 		if newest[p.Path].File == p.File && p.Gone.IsZero() {
 			r.report(p.Path, fmt.Errorf("the file read before is gone, lines added to it after byte %d may be missing", p.Offset))
 		}
-		r.replaced = append(r.replaced, &replacedContent{path: p.Path, mark: *p, since: time.Now()})
+		r.replaced = append(r.replaced, &replacedContent{mark: *p, since: time.Now()})
 		if !r.hasCopy(candidates, p) {
 			gone = append(gone, p.File)
 		}
@@ -445,15 +444,11 @@ func (r *reader) discover() {
 func (r *reader) follow(s *stream) bool {
 	info, err := os.Stat(s.at)
 	if err != nil || !os.SameFile(info, s.info) {
-		found := listFiles(filepath.Dir(r.target(s.path)), func(string) bool { return true })
-		i := 0
-		for i < len(found) && !os.SameFile(found[i].info, s.info) {
-			i++
-		}
-		if i == len(found) {
+		found := r.onDisk(s)
+		if found == nil {
 			return false
 		}
-		s.at, info = found[i].at, found[i].info
+		s.at, info = found.at, found.info
 	}
 	r.reopen(s, info)
 	return true
@@ -622,7 +617,7 @@ func (r *reader) adopt(found file) {
 // A content of one line is too little to tell: it is taken for a new one.
 func (r *reader) returned(s *stream) bool {
 	for _, o := range r.streams {
-		if o.orphan && o.path == s.path && o.read > int64(len(o.head)) && holds(s.f, o) && !r.onDisk(o) {
+		if o.orphan && o.path == s.path && o.read > int64(len(o.head)) && holds(s.f, o) && r.onDisk(o) == nil {
 			o.close()
 			o.moveTo(s)
 			return true
@@ -643,22 +638,26 @@ func (r *reader) returned(s *stream) bool {
 	return false
 }
 
-// onDisk reports whether the file of s still has a name in the directory of its log.
-func (r *reader) onDisk(s *stream) bool {
+// onDisk finds the file of s in the directory of its log, or returns nil.
+func (r *reader) onDisk(s *stream) *file {
 	files := listFiles(filepath.Dir(r.target(s.path)), func(string) bool { return true })
-	return slices.ContainsFunc(files, func(f file) bool { return os.SameFile(f.info, s.info) })
+	for i := range files {
+		if os.SameFile(files[i].info, s.info) {
+			return &files[i]
+		}
+	}
+	return nil
 }
 
 // continued returns the replaced content that goes on in the file of s, if it does.
 func (r *reader) continued(s *stream) *stream {
 	for i, c := range r.replaced {
-		if !isRotated(r.target(c.path), s.at) || s.info.Size() <= c.mark.Offset || !hasContent(s.f, &c.mark) {
+		if !isRotated(r.target(c.mark.Path), s.at) || s.info.Size() <= c.mark.Offset || !hasContent(s.f, &c.mark) {
 			continue
 		}
 		old := c.waiting
 		if old == nil {
-			old = &stream{path: c.path, id: c.mark.File, hasID: true}
-			old.f = s.f
+			old = &stream{path: c.mark.Path, f: s.f, id: c.mark.File, hasID: true}
 			if err := old.skipTo(c.mark.Offset); err != nil {
 				return nil
 			}
@@ -688,7 +687,7 @@ func (r *reader) giveUpReplaced() bool {
 // unsure means that s may be a copy that is not finished yet.
 func (r *reader) originalOf(s *stream) (original position.Position, unsure bool) {
 	for _, c := range r.replaced {
-		if isRotated(r.target(c.path), s.at) && hasHead(s.f, &c.mark) && (s.info.Size() <= c.mark.Offset || hasContent(s.f, &c.mark)) {
+		if isRotated(r.target(c.mark.Path), s.at) && hasHead(s.f, &c.mark) && (s.info.Size() <= c.mark.Offset || hasContent(s.f, &c.mark)) {
 			return c.mark, false
 		}
 	}
@@ -856,8 +855,8 @@ func (r *reader) replace(s *stream) bool {
 		}
 		if c == nil {
 			mark := s.mark()
-			mark.File = s.id
-			r.replaced = append(r.replaced, &replacedContent{path: s.path, mark: mark, waiting: s, since: time.Now()})
+			mark.File, mark.Path = s.id, s.path
+			r.replaced = append(r.replaced, &replacedContent{mark: mark, waiting: s, since: time.Now()})
 		}
 	}
 	s.close()
