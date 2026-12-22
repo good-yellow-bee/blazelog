@@ -38,17 +38,20 @@ func collect(t *testing.T, logType, content string) ([]*models.LogEntry, *Collec
 	return entries, c
 }
 
-func TestTraceBelongsToItsEntry(t *testing.T) {
-	t.Parallel()
+// The registry is not safe for writes while other tests read it.
+func init() {
 	custom, err := parser.NewCustomParser(&parser.CustomParserConfig{
 		Name: "joiner-custom", Pattern: `^(?P<timestamp>\S+) (?P<level>\w+) (?P<message>.*)$`,
 		StartPattern: `^\d{4}-`, LevelField: "level", MessageField: "message",
 	}, nil)
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	parser.Register(custom)
+}
 
+func TestTraceBelongsToItsEntry(t *testing.T) {
+	t.Parallel()
 	for logType, start := range map[string]string{
 		"magento":       "[2026-01-02T03:04:05.000000+00:00] main.CRITICAL: ",
 		"prestashop":    "[2026-01-02 03:04:05] request.CRITICAL: ",
