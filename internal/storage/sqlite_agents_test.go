@@ -45,7 +45,7 @@ func TestAgentRepo(t *testing.T) {
 	projects("a", "b")
 
 	var stored string
-	if err := store.DB().QueryRow("SELECT key_hash FROM agents").Scan(&stored); err != nil || stored == key || stored != models.HashAgentKey(key) {
+	if err := store.DB().QueryRowContext(ctx, "SELECT key_hash FROM agents").Scan(&stored); err != nil || stored == key || stored != models.HashAgentKey(key) {
 		t.Errorf("stored key %q, %v, want its hash", stored, err)
 	}
 
@@ -126,7 +126,7 @@ func TestMigrate_AddsAgentsToADatabaseWithData(t *testing.T) {
 	if err := old.Projects().AddUser(ctx, "a", "u", models.RoleViewer); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := old.DB().Exec("SELECT 1 FROM agents"); err == nil {
+	if _, err := old.DB().ExecContext(ctx, "SELECT 1 FROM agents"); err == nil {
 		t.Fatal("the old database has the new table already")
 	}
 	old.Close()

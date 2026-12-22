@@ -86,9 +86,9 @@ type ConnManager struct {
 }
 
 // NewConnManager creates a new connection manager.
-func NewConnManager(config ConnManagerConfig) *ConnManager {
+func NewConnManager(config *ConnManagerConfig) *ConnManager {
 	cm := &ConnManager{
-		config: config,
+		config: *config,
 		backoff: NewBackoffWithConfig(
 			config.InitialBackoff,
 			config.MaxBackoff,

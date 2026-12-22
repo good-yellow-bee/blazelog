@@ -181,7 +181,7 @@ func TestConnManagerReconnect(t *testing.T) {
 		MaxBackoff:     500 * time.Millisecond,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 	cm.SetVerbose(true)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -226,7 +226,7 @@ func TestConnManagerRetry(t *testing.T) {
 		MaxRetries:     3,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -287,7 +287,7 @@ func TestHeartbeatMissedCount(t *testing.T) {
 		MaxBackoff:     500 * time.Millisecond,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -347,7 +347,7 @@ func TestStreamDisconnectTriggersBuffer(t *testing.T) {
 		MaxBackoff:     500 * time.Millisecond,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

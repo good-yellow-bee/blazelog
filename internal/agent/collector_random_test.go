@@ -146,7 +146,7 @@ func (s *shop) start() {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	c, err := NewCollector(s.src, nil, store)
+	c, err := NewCollector(&s.src, nil, store)
 	if err != nil {
 		s.t.Fatal(err)
 	}

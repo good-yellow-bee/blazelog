@@ -48,7 +48,7 @@ type Collector struct {
 
 // NewCollector creates a new collector for the given source. With positions, reading goes
 // on where the committed entries end; without (nil), it always starts anew.
-func NewCollector(source SourceConfig, labels map[string]string, positions *position.Store) (*Collector, error) {
+func NewCollector(source *SourceConfig, labels map[string]string, positions *position.Store) (*Collector, error) {
 	// Find parser by type name
 	p, ok := parser.DefaultRegistry.GetByName(source.Type)
 	if !ok {
@@ -73,7 +73,7 @@ func NewCollector(source SourceConfig, labels map[string]string, positions *posi
 	}
 
 	return &Collector{
-		source:  source,
+		source:  *source,
 		tailer:  t,
 		joiner:  newJoiner(p),
 		entries: make(chan *models.LogEntry, 100),

@@ -191,9 +191,9 @@ nc -zv server-host 9443
 sudo iptables -L | grep 9443
 ```
 
-**Check 3: TLS/mTLS configuration**
+**Check 3: TLS configuration**
 ```bash
-# Verify certificates exist
+# Verify certificates exist (agent.crt and agent.key only if the server asks for them)
 ls -la /etc/blazelog/agent.crt
 ls -la /etc/blazelog/agent.key
 ls -la /etc/blazelog/ca.crt
@@ -216,6 +216,39 @@ server:
     key_file: "/etc/blazelog/agent.key"
     ca_file: "/etc/blazelog/ca.crt"
 ```
+
+### Agent Key Refused
+
+**Symptom:** "unknown agent key" or "the agent sent no key" in both logs
+
+Every agent authenticates with a key of its own, see [Agents](DEPLOYMENT.md#agents). The
+entries wait in the agent's disk buffer until the key is right; nothing is lost.
+
+- `agent.key_file` in agent.yaml must name the file with the key, readable for the user the
+  agent runs as. Without `key_file` the agent takes the variable `BLAZELOG_AGENT_KEY`
+- `blazectl agent list` on the server shows whether the agent is still registered
+- The key is shown only once. If it is lost, make a new one: `blazectl agent renew-key --name shop1`
+- If the agent was removed, register it again with its old ID (`blazectl agent create --id ...`),
+  so that entries sent again are recognized
+
+A corrected file is read at the next attempt, without a restart.
+
+### Entries of a Project Are Not Stored
+
+**Symptom:** "is not one of the projects of agent", "has no project" or "project_id is
+required for each source" in both logs, `blazelog_grpc_project_refusals_total` grows
+
+The agent's other projects go on; the entries of this one wait in its disk buffer.
+
+- `project_id` in agent.yaml is the project's ID, not its name. `blazectl agent list` shows both.
+  After correcting it, restart the agent
+- If the project is right but not the agent's, give the agent all its projects:
+  `blazectl agent set-projects --name shop1 --project shop-a --project shop-b`. No restart needed
+
+**Symptom:** "one agent can serve 90" when the agent starts
+
+Each project has a connection stream of its own, and their number is limited. Split the
+sources between two agents, each with its own key and `buffer_dir`.
 
 ### Certificate Errors
 
@@ -315,6 +348,7 @@ reads them from the log file again.
 
 - Two servers write to the same table, see [One Server per Table](DEPLOYMENT.md#one-server-per-table)
 - "cannot see running inserts" in the server's log: give its ClickHouse user the right named there
+- The agent was registered again without its old ID (`blazectl agent create --id ...`)
 - Two agents read the same file. Each has its own ID, so these are different entries
 
 ---

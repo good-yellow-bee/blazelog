@@ -91,11 +91,9 @@ func (r *sqliteAgentRepo) getOne(ctx context.Context, where, arg string) (*model
 }
 
 func (r *sqliteAgentRepo) query(ctx context.Context, where string, args ...any) ([]*models.Agent, error) {
-	rows, err := r.db.QueryContext(ctx, `
-		SELECT a.id, a.name, a.key_hash, a.created_at, a.updated_at, ap.project_id
-		FROM agents a LEFT JOIN agent_projects ap ON ap.agent_id = a.id
-		`+where+`
-		ORDER BY a.name, ap.project_id`, args...)
+	const selectAgents = `SELECT a.id, a.name, a.key_hash, a.created_at, a.updated_at, ap.project_id
+		FROM agents a LEFT JOIN agent_projects ap ON ap.agent_id = a.id `
+	rows, err := r.db.QueryContext(ctx, selectAgents+where+" ORDER BY a.name, ap.project_id", args...) //nolint:gosec // G202: where is one of the constants above
 	if err != nil {
 		return nil, fmt.Errorf("query agents: %w", err)
 	}

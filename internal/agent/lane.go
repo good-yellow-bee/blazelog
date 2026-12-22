@@ -18,6 +18,10 @@ import (
 // laneDirPrefix starts the name of a project's folder in the buffer directory.
 const laneDirPrefix = "project-"
 
+// maxLanes keeps the streams of an agent, one per lane, under the 100 a server takes on
+// one connection, with room for the other calls. A stream over that would wait forever.
+const maxLanes = 90
+
 // lane carries the entries of one project from its sources over a disk buffer of
 // its own to the server, so a project the server refuses does not hold up others.
 type lane struct {
@@ -72,8 +76,8 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 		return lanes, err
 	}
 	known := map[string]bool{cfg.ProjectID: true}
-	for _, src := range cfg.Sources {
-		project := cfg.projectOf(src)
+	for i := range cfg.Sources {
+		project := cfg.projectOf(&cfg.Sources[i])
 		if known[project] {
 			continue
 		}
@@ -87,6 +91,7 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 	if err != nil {
 		return lanes, fmt.Errorf("read buffer directory: %w", err)
 	}
+	leftOver := 0
 	for _, dir := range dirs {
 		name, isLane := strings.CutPrefix(dir.Name(), laneDirPrefix)
 		if !isLane || !dir.IsDir() {
@@ -97,8 +102,8 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 			return lanes, fmt.Errorf("folder %s in the buffer directory: %w", dir.Name(), err)
 		}
 		used := false
-		for _, src := range cfg.Sources {
-			used = used || cfg.projectOf(src) == project
+		for i := range cfg.Sources {
+			used = used || cfg.projectOf(&cfg.Sources[i]) == project
 		}
 		if used {
 			continue
@@ -112,7 +117,12 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 			lanes = lanes[:len(lanes)-1]
 			continue
 		}
+		leftOver++
 		log.Printf("[agent] %d entries of %s, which no source names any more, still wait on disk", l.buffer.Len(), l)
+	}
+	if len(lanes) > maxLanes {
+		return lanes, fmt.Errorf("%d projects in this agent, %d of them only with entries still on disk: one agent can serve %d, move some sources to another agent",
+			len(lanes), leftOver, maxLanes)
 	}
 	return lanes, nil
 }
@@ -124,7 +134,7 @@ func closeLanes(lanes []*lane) {
 }
 
 // projectOf returns the project the entries of a source belong to.
-func (c *Config) projectOf(src SourceConfig) string {
+func (c *Config) projectOf(src *SourceConfig) string {
 	if src.ProjectID != "" {
 		return src.ProjectID
 	}

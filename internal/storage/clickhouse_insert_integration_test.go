@@ -101,6 +101,38 @@ func TestInsertBatch_StoresRepeatedEntriesOnce(t *testing.T) {
 	}
 }
 
+func TestInsertBatch_AgentsDoNotShareEntryIDs(t *testing.T) {
+	store := openEmptyDatabase(t)
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	first := recordsAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Second, 100)
+	second := make([]*LogRecord, len(first))
+	for i, record := range first {
+		other := *record
+		other.AgentID = "b"
+		second[i] = &other
+	}
+	for _, batch := range [][]*LogRecord{
+		first[:50], // stored before the other agent's
+		second,     // some IDs in the table
+		append(append([]*LogRecord{}, first...), second...), // both in one batch, partly repeated
+	} {
+		if err := store.Logs().InsertBatch(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var a, b int
+	if err := store.db.QueryRow("SELECT toInt64(countIf(agent_id = 'a')), toInt64(countIf(agent_id = 'b')) FROM logs").Scan(&a, &b); err != nil {
+		t.Fatal(err)
+	}
+	if a != 100 || b != 100 {
+		t.Errorf("%d entries of agent a, %d of agent b, want 100 of each", a, b)
+	}
+}
+
 func TestInsertBatch_WaitsForAnInsertLeftRunning(t *testing.T) {
 	store := openEmptyDatabase(t)
 	if err := store.Migrate(); err != nil {

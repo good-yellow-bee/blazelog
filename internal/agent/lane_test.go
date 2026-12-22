@@ -124,6 +124,25 @@ func TestAgent_EntriesOfARemovedSourceKeepTheirProject(t *testing.T) {
 	}
 }
 
+func TestNew_RefusesMoreProjectsThanAServerTakesStreams(t *testing.T) {
+	a := newTestAgent(t, "127.0.0.1:1")
+	a.cfg.ProjectID = "project-0"
+	a.cfg.Sources[0].ProjectID = ""
+	for i := 1; i < maxLanes; i++ {
+		a.cfg.Sources = append(a.cfg.Sources, SourceConfig{Name: fmt.Sprint(i), Type: "magento", Path: a.log, ProjectID: fmt.Sprintf("project-%d", i)})
+	}
+	agent, err := New(&a.cfg)
+	if err != nil {
+		t.Fatalf("%d projects: %v", maxLanes, err)
+	}
+	closeLanes(agent.lanes)
+
+	a.cfg.Sources = append(a.cfg.Sources, SourceConfig{Name: "last", Type: "magento", Path: a.log, ProjectID: "one-too-many"})
+	if _, err := New(&a.cfg); err == nil || !strings.Contains(err.Error(), "91 projects") {
+		t.Errorf("%d projects: %v, want an error with the number", maxLanes+1, err)
+	}
+}
+
 func TestAgent_ReadsACorrectedKeyWithoutRestart(t *testing.T) {
 	server := newStoreServer()
 	server.key = "right"

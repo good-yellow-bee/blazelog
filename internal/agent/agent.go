@@ -125,8 +125,8 @@ func New(cfg *Config) (*Agent, error) {
 	}
 
 	projects := make(map[string]string, len(cfg.Sources))
-	for _, src := range cfg.Sources {
-		projects[src.Name] = cfg.projectOf(src)
+	for i := range cfg.Sources {
+		projects[cfg.Sources[i].Name] = cfg.projectOf(&cfg.Sources[i])
 	}
 	return &Agent{
 		config:    cfg,
@@ -176,7 +176,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		allStored.Go(func() { a.storeCollected(ctx, l) })
 	}
 
-	a.connMgr = NewConnManager(ConnManagerConfig{
+	a.connMgr = NewConnManager(&ConnManagerConfig{
 		ServerAddress:  a.config.ServerAddress,
 		TLS:            a.config.TLS,
 		Key:            a.config.Key,
@@ -252,7 +252,8 @@ func (a *Agent) buildAgentInfo() *blazelogv1.AgentInfo {
 	hostname, _ := os.Hostname()
 
 	sources := make([]*blazelogv1.LogSource, len(a.config.Sources))
-	for i, src := range a.config.Sources {
+	for i := range a.config.Sources {
+		src := &a.config.Sources[i]
 		sources[i] = &blazelogv1.LogSource{
 			Name:      src.Name,
 			Path:      src.Path,
@@ -318,7 +319,8 @@ func (a *Agent) problems() []string {
 
 // startCollectors creates and starts all log collectors.
 func (a *Agent) startCollectors(ctx context.Context) error {
-	for _, src := range a.config.Sources {
+	for i := range a.config.Sources {
+		src := &a.config.Sources[i]
 		collector, err := NewCollector(src, a.config.Labels, a.positions)
 		if err != nil {
 			return fmt.Errorf("create collector for %s: %w", src.Name, err)

@@ -23,7 +23,7 @@ func collect(t *testing.T, logType, content string) ([]*models.LogEntry, *Collec
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewCollector(SourceConfig{Name: "shop", Type: logType, Path: path}, nil, nil)
+	c, err := NewCollector(&SourceConfig{Name: "shop", Type: logType, Path: path}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestLongTextIsCutAtACharacter(t *testing.T) {
 func TestLastEntryArrivesWhileFollowing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c, err := NewCollector(SourceConfig{Name: "shop", Type: "magento", Path: filepath.Join(dir, "*.log"), Follow: true}, nil, nil)
+	c, err := NewCollector(&SourceConfig{Name: "shop", Type: "magento", Path: filepath.Join(dir, "*.log"), Follow: true}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
