@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -495,7 +494,7 @@ func resolveConnection(ctx context.Context, repo storage.ConnectionRepository, n
 
 // promptPasswordOptional prompts for a password, allowing empty input.
 func promptPasswordOptional() (string, error) {
-	fd := syscall.Stdin
+	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
 		passwordBytes, err := term.ReadPassword(fd)
 		fmt.Println()
