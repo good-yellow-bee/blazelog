@@ -24,6 +24,14 @@ main() {
   BENCH_OUT=$(cd ../.. && pwd)/build/bench/$(date +%Y%m%d-%H%M%S)-$part
   export BENCH_OUT
   mkdir -p "$BENCH_OUT"
+  : "${BENCH_GO_IMAGE:=golang:$(awk '$1 == "go" {print $2}' ../../go.mod)}"
+  export BENCH_GO_IMAGE
+  local name
+  for name in BLAZELOG_MASTER_KEY BLAZELOG_DB_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD; do
+    export "$name=$(openssl rand -base64 32)"
+  done
+  BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD="$(openssl rand -base64 24)Aa1!" # every kind of character the server asks for
+  export BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD
   echo "report and logs: $BENCH_OUT"
 
   docker volume create blz-bench-go-cache >/dev/null # kept between runs

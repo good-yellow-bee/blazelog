@@ -40,6 +40,16 @@ php-8.4-error-log/level
 php-8.4-error-log/time
 php-fpm-8.4-output/entries
 php-fpm-8.4-output/level
+prestashop-1.7.8.11-exception/entries
+prestashop-1.7.8.11-exception/level
+prestashop-1.7.8.11-exception/time
+prestashop-1.7.8.11-prod/origin
+prestashop-1.7.8.11-prod/time
+prestashop-8.0.5-exception/entries
+prestashop-8.0.5-exception/level
+prestashop-8.0.5-exception/time
+prestashop-8.0.5-prod/origin
+prestashop-8.0.5-prod/time
 prestashop-8.2.9-exception/entries
 prestashop-8.2.9-exception/level
 prestashop-8.2.9-exception/time
@@ -51,6 +61,7 @@ prestashop-9.2.2-exception/time
 prestashop-9.2.2-prod/entries
 prestashop-9.2.2-prod/level
 prestashop-9.2.2-prod/time
+shopware-6.6.10.34-prod/origin
 shopware-6.7.17.1-prod/origin
 woocommerce-11.4.1-fatal/entries
 woocommerce-11.4.1-fatal/level
