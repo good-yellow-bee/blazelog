@@ -178,6 +178,45 @@ func TestClickHouseStorage_Query_FullPagesDuringInserts_Integration(t *testing.T
 	}
 }
 
+func TestClickHouseStorage_Query_FilterRunsOnce_Integration(t *testing.T) {
+	store, cleanup := setupClickHouseTest(t)
+	defer cleanup()
+
+	insertAt(t, store, slices.Repeat([]time.Time{time.Now().Add(-time.Minute)}, 500)...)
+
+	// Like now(), rand() differs from one query to the next.
+	result, err := store.Logs().Query(context.Background(), &LogFilter{FilterSQL: "rand(message) % 2 = 0", Limit: 100})
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(result.Entries) != 100 {
+		t.Errorf("got %d entries, want a full page of 100", len(result.Entries))
+	}
+}
+
+func TestClickHouseStorage_Query_SameKeyInOtherProject_Integration(t *testing.T) {
+	store, cleanup := setupClickHouseTest(t)
+	defer cleanup()
+
+	id, ts := uuid.NewString(), time.Now().Add(-time.Minute)
+	if err := store.Logs().InsertBatch(context.Background(), []*LogRecord{
+		{ID: id, Timestamp: ts, ProjectID: "shop-a", Message: "a"},
+		{ID: id, Timestamp: ts, ProjectID: "shop-b", Message: "b"},
+	}); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	for project, message := range map[string]string{"shop-a": "a", "shop-b": "b"} {
+		result, err := store.Logs().Query(context.Background(), &LogFilter{ProjectID: project, Offset: -1})
+		if err != nil {
+			t.Fatalf("query: %v", err)
+		}
+		if len(result.Entries) != 1 || result.Entries[0].Message != message {
+			t.Errorf("%s: got %d entries, want only its own", project, len(result.Entries))
+		}
+	}
+}
+
 func TestClickHouseStorage_Query_AfterContinuesInsideMillisecond_Integration(t *testing.T) {
 	store, cleanup := setupClickHouseTest(t)
 	defer cleanup()

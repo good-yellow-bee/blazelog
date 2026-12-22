@@ -120,12 +120,11 @@ func TestBuildConditions(t *testing.T) {
 	bind := func(c clause) string {
 		return fmt.Sprintf(strings.ReplaceAll(c.sql(""), "?", "%v"), c.args...)
 	}
-	if got, want := bind(prewhere), fmt.Sprintf("timestamp >= %v AND timestamp <= %v", start, start.Add(time.Hour)); !strings.Contains(got, want) {
+	if got, want := bind(prewhere), fmt.Sprintf("timestamp >= %v AND timestamp <= %v AND (project_id IN (shop-a, shop-b) OR project_id = '')", start, start.Add(time.Hour)); !strings.Contains(got, want) {
 		t.Errorf("prewhere = %q, want %q", got, want)
 	}
 	for _, want := range []string{
-		"shop-a, shop-b",
-		" AND (timestamp, id) > (fromUnixTimestamp64Milli(toInt64(1700000000123)), toUUID(00000000-0000-0000-0000-000000000000))",
+		"(timestamp, id) > (fromUnixTimestamp64Milli(toInt64(1700000000123)), toUUID(00000000-0000-0000-0000-000000000000))",
 		" AND (level = error OR level = fatal)",
 	} {
 		if got := bind(where); !strings.Contains(got, want) {

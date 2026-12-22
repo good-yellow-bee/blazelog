@@ -427,7 +427,7 @@ type recordKey struct {
 // These are two queries: a subquery may see newer rows than the query around it, which would shorten the page.
 func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where clause, order string, limit, offset int) ([]*LogRecord, bool, error) {
 	query := fmt.Sprintf("SELECT timestamp, id FROM logs%s%s ORDER BY %s LIMIT %d OFFSET %d",
-		prewhere.sql("PREWHERE"), where.sql("WHERE"), order, limit+1, offset)
+		prewhere.sql("PREWHERE"), where.sql("WHERE"), order, limit+1, max(offset, 0))
 
 	var keys []recordKey
 	var tuples []string
@@ -452,10 +452,12 @@ func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where claus
 		keys, tuples = keys[:limit], tuples[:limit]
 	}
 
+	// Only the project and time range apply again: a filter with now() could drop rows it has just selected.
+	prewhere.add("(timestamp, id) IN (" + strings.Join(tuples, ",") + ")")
 	records, err := r.queryRecords(ctx, `SELECT id, project_id, timestamp, level, message, source, type, raw,
 		agent_id, file_path, line_number, fields, labels,
 		http_status, http_method, uri
-		FROM logs PREWHERE (timestamp, id) IN (`+strings.Join(tuples, ",")+")"+where.sql("WHERE"), where.args)
+		FROM logs`+prewhere.sql("PREWHERE"), prewhere.args)
 	if err != nil {
 		return nil, false, fmt.Errorf("load rows: %w", err)
 	}
@@ -552,13 +554,13 @@ func (r *clickhouseLogRepo) buildConditions(filter *LogFilter) (prewhere, where 
 		prewhere.add("timestamp <= ?", filter.EndTime)
 	}
 
-	// Build WHERE clause
 	// Project filter (always applied for RBAC)
 	projectCondition, projectArgs := r.buildProjectFilter(filter)
 	if projectCondition != "" {
-		where.add(projectCondition, projectArgs...)
+		prewhere.add(projectCondition, projectArgs...)
 	}
 
+	// Build WHERE clause
 	if filter.After != nil {
 		where.add("(timestamp, id) > "+positionParam, positionArgs(*filter.After)...)
 	}
@@ -912,7 +914,7 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 		var prewhere, where clause
 		prewhere.add("timestamp >= "+millisParam, from.UnixMilli())
 		prewhere.add("timestamp <= "+millisParam, to.UnixMilli())
-		where.add("project_id = ?", filter.ProjectID)
+		prewhere.add("project_id = ?", filter.ProjectID)
 		where.add("agent_id = ?", filter.AgentID)
 		where.add("(timestamp, id) "+comparison+" "+positionParam, positionArgs(cursor)...)
 		return r.queryPage(ctx, prewhere, where, order, limit, 0)
