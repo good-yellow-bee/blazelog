@@ -78,10 +78,11 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	sources := make([]agent.SourceConfig, len(cfg.Sources))
 	for i, src := range cfg.Sources {
 		sources[i] = agent.SourceConfig{
-			Name:   src.Name,
-			Type:   src.Type,
-			Path:   src.Path,
-			Follow: src.Follow,
+			Name:    src.Name,
+			Type:    src.Type,
+			Path:    src.Path,
+			Follow:  src.Follow,
+			StartAt: src.StartAt,
 		}
 	}
 

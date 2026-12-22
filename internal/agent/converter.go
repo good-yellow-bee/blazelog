@@ -29,30 +29,30 @@ func ToProtoLogEntry(entry *models.LogEntry) *blazelogv1.LogEntry {
 	protoEntry := &blazelogv1.LogEntry{
 		Timestamp:  timestamppb.New(timestamp),
 		Level:      ToProtoLogLevel(entry.Level),
-		Message:    limitText(entry.Message, maxMessageBytes),
-		Source:     limitText(entry.Source, maxMessageBytes),
+		Message:    fitText(entry.Message, maxMessageBytes),
+		Source:     fitText(entry.Source, maxMessageBytes),
 		Type:       ToProtoLogType(entry.Type),
-		Raw:        limitText(entry.Raw, maxRawBytes),
+		Raw:        fitText(entry.Raw, maxRawBytes),
 		LineNumber: entry.LineNumber,
-		FilePath:   limitText(entry.FilePath, maxMessageBytes),
+		FilePath:   fitText(entry.FilePath, maxMessageBytes),
 	}
 
 	if len(entry.Labels) > 0 {
 		protoEntry.Labels = make(map[string]string, len(entry.Labels))
 		for k, v := range entry.Labels {
-			protoEntry.Labels[limitText(k, maxMessageBytes)] = limitText(v, maxMessageBytes)
+			protoEntry.Labels[fitText(k, maxMessageBytes)] = fitText(v, maxMessageBytes)
 		}
 	}
 
 	if len(entry.Fields) > 0 {
 		protoEntry.Fields = &structpb.Struct{Fields: make(map[string]*structpb.Value, len(entry.Fields))}
 		for k, v := range entry.Fields {
-			value, err := structpb.NewValue(limitValue(v))
+			value, err := structpb.NewValue(fitValue(v))
 			if err != nil {
 				log.Printf("[agent] warning: left out field %q of an entry from %s: %v", k, entry.Source, err)
 				continue
 			}
-			protoEntry.Fields.Fields[limitText(k, maxMessageBytes)] = value
+			protoEntry.Fields.Fields[fitText(k, maxMessageBytes)] = value
 		}
 		if size := proto.Size(protoEntry.Fields); size > maxFieldsBytes {
 			log.Printf("[agent] warning: left out the fields of an entry from %s, %d bytes are over the limit of %d", entry.Source, size, maxFieldsBytes)
@@ -71,9 +71,9 @@ const (
 	maxFieldsBytes  = 1024 * 1024
 )
 
-// limitText makes text fit for protobuf, which takes only valid UTF-8, and cuts it
+// fitText makes text fit for protobuf, which takes only valid UTF-8, and cuts it
 // at a character to at most limit bytes.
-func limitText(text string, limit int) string {
+func fitText(text string, limit int) string {
 	text = strings.ToValidUTF8(text, "\uFFFD")
 	if len(text) <= limit {
 		return text
@@ -84,21 +84,21 @@ func limitText(text string, limit int) string {
 	return text[:limit]
 }
 
-// limitValue applies limitText to all texts in a field value.
-func limitValue(value interface{}) interface{} {
+// fitValue applies fitText to all texts in a field value.
+func fitValue(value interface{}) interface{} {
 	switch v := value.(type) {
 	case string:
-		return limitText(v, maxMessageBytes)
+		return fitText(v, maxMessageBytes)
 	case []interface{}:
 		out := make([]interface{}, len(v))
 		for i := range v {
-			out[i] = limitValue(v[i])
+			out[i] = fitValue(v[i])
 		}
 		return out
 	case map[string]interface{}:
 		out := make(map[string]interface{}, len(v))
 		for k := range v {
-			out[limitText(k, maxMessageBytes)] = limitValue(v[k])
+			out[fitText(k, maxMessageBytes)] = fitValue(v[k])
 		}
 		return out
 	default:

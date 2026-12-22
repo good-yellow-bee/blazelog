@@ -219,7 +219,11 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 
 	if h.logStorage != nil {
 		result, err := h.logStorage.Logs().Query(ctx, filter)
-		if err == nil && result != nil {
+		if err != nil {
+			queryError(w, err)
+			return
+		}
+		if result != nil {
 			response.Total = result.Total
 			response.TotalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
 			response.Items = make([]*LogItem, len(result.Entries))
@@ -267,8 +271,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 
 	anchor, err := h.logStorage.Logs().GetByID(ctx, id)
 	if err != nil {
-		log.Printf("get log by id error: %v", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		queryError(w, err)
 		return
 	}
 	if anchor == nil {
@@ -301,8 +304,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 		AfterCursor:  afterCursor,
 	})
 	if err != nil {
-		log.Printf("get context error: %v", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		queryError(w, err)
 		return
 	}
 	if result == nil || result.Target == nil {
@@ -370,6 +372,15 @@ func parseIntDefault(s string, def int) int {
 		return def
 	}
 	return v
+}
+
+func queryError(w http.ResponseWriter, err error) {
+	log.Printf("log query error: %v", err)
+	if errors.Is(err, storage.ErrQueryTooLarge) {
+		http.Error(w, "query needs too much memory, choose a shorter time range", http.StatusBadRequest)
+		return
+	}
+	http.Error(w, "internal server error", http.StatusInternalServerError)
 }
 
 func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
@@ -462,7 +473,11 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 	var entries []*storage.LogRecord
 	if h.logStorage != nil {
 		result, err := h.logStorage.Logs().Query(ctx, filter)
-		if err == nil && result != nil {
+		if err != nil {
+			queryError(w, err)
+			return
+		}
+		if result != nil {
 			entries = result.Entries
 		}
 	}
@@ -632,8 +647,8 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	// Track last timestamp
-	lastTimestamp := startTime
+	// Position of the last sent entry
+	position := storage.LogPosition{Timestamp: startTime}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -660,7 +675,8 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 
 			// Query new logs
 			filter := *baseFilter
-			filter.StartTime = lastTimestamp
+			filter.StartTime = position.Timestamp
+			filter.After = &position
 			filter.EndTime = time.Now()
 
 			result, err := h.logStorage.Logs().Query(ctx, &filter)
@@ -671,9 +687,7 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 
 			// Send new logs
 			for _, entry := range result.Entries {
-				if !entry.Timestamp.After(lastTimestamp) {
-					continue
-				}
+				position = storage.LogPosition{Timestamp: entry.Timestamp, ID: entry.ID}
 
 				item := recordToLogItem(entry)
 				data, err := json.Marshal(item)
@@ -683,10 +697,6 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				}
 				fmt.Fprintf(w, "event: log\ndata: %s\n\n", data)
 				flusher.Flush()
-
-				if entry.Timestamp.After(lastTimestamp) {
-					lastTimestamp = entry.Timestamp
-				}
 			}
 
 			// Heartbeat

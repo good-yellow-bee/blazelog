@@ -297,13 +297,18 @@ func (a *Agent) problems() []string {
 	if n := atomic.LoadUint64(&a.entriesRefused); n > 0 {
 		problems = append(problems, fmt.Sprintf("%d entries refused by the server", n))
 	}
+	for _, c := range a.collectors {
+		if p := c.Problems(); p != "" {
+			problems = append(problems, p)
+		}
+	}
 	return problems
 }
 
 // startCollectors creates and starts all log collectors.
 func (a *Agent) startCollectors(ctx context.Context) error {
 	for _, src := range a.config.Sources {
-		collector, err := NewCollector(src, a.config.Labels)
+		collector, err := NewCollector(src, a.config.Labels, a.positions)
 		if err != nil {
 			return fmt.Errorf("create collector for %s: %w", src.Name, err)
 		}

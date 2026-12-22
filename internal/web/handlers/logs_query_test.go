@@ -1,0 +1,83 @@
+package handlers
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/good-yellow-bee/blazelog/internal/storage"
+	"github.com/good-yellow-bee/blazelog/internal/web/session"
+)
+
+type queryLogStorage struct {
+	mockLogStorage
+	mockLogRepo
+	query func(*storage.LogFilter) []*storage.LogRecord
+	err   error
+}
+
+func (m *queryLogStorage) Logs() storage.LogRepository { return m }
+
+func (m *queryLogStorage) Query(_ context.Context, filter *storage.LogFilter) (*storage.LogQueryResult, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return &storage.LogQueryResult{Entries: m.query(filter)}, nil
+}
+
+func logsRequest(ctx context.Context, path string) *http.Request {
+	start := url.QueryEscape(time.Now().Add(-time.Hour).Format(time.RFC3339))
+	ctx = context.WithValue(ctx, SessionContextKey, &session.Session{Username: "test", Role: "admin"})
+	return httptest.NewRequestWithContext(ctx, "GET", path+"?start="+start, nil)
+}
+
+func TestLogs_QueryErrorIsReported(t *testing.T) {
+	for _, tt := range []struct {
+		err  error
+		want int
+	}{
+		{storage.ErrQueryTooLarge, http.StatusBadRequest},
+		{errors.New("connection refused"), http.StatusInternalServerError},
+	} {
+		h := NewHandler(nil, &queryLogStorage{err: tt.err}, nil, "csrf")
+		for name, serve := range map[string]http.HandlerFunc{"data": h.GetLogsData, "export": h.ExportLogs} {
+			rec := httptest.NewRecorder()
+			serve(rec, logsRequest(context.Background(), "/logs/"+name))
+			if rec.Code != tt.want {
+				t.Errorf("%s with %q: status = %d, want %d", name, tt.err, rec.Code, tt.want)
+			}
+		}
+	}
+}
+
+func TestStreamLogs_SendsEachEntryOnce(t *testing.T) {
+	ts := time.Now().Add(-time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	store := &queryLogStorage{query: func(filter *storage.LogFilter) []*storage.LogRecord {
+		if filter.OrderBy != "timestamp" || filter.OrderDesc {
+			t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
+		}
+		if filter.After.ID == "id-2" {
+			cancel()
+			return nil
+		}
+		return []*storage.LogRecord{{ID: "id-1", Timestamp: ts}, {ID: "id-2", Timestamp: ts}}
+	}}
+	h := NewHandler(nil, store, nil, "csrf")
+
+	rec := httptest.NewRecorder()
+	h.StreamLogs(rec, logsRequest(ctx, "/logs/stream"))
+
+	for _, id := range []string{"id-1", "id-2"} {
+		if got := strings.Count(rec.Body.String(), id); got != 1 {
+			t.Errorf("entry %s was sent %d times, want 1", id, got)
+		}
+	}
+}
