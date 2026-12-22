@@ -167,9 +167,16 @@ func sortEntries(cfg *Config, bufCfg buffer.Config, lanes []*lane) ([]*lane, err
 		if err != nil {
 			return lanes, fmt.Errorf("sort the waiting entries of %s: %w", l, err)
 		}
-	}
-	if err := writeSynced(ownFile, cfg.ProjectID+"\n"); err != nil {
-		return lanes, fmt.Errorf("save the project of the buffer: %w", err)
+		if l != own {
+			continue
+		}
+		// Now, before entries of other lanes come in, and after the moved ones are gone for good.
+		if err := own.buffer.Sync(); err != nil {
+			return lanes, err
+		}
+		if err := writeSynced(ownFile, cfg.ProjectID+"\n"); err != nil {
+			return lanes, fmt.Errorf("save the project of the buffer: %w", err)
+		}
 	}
 
 	used := 0

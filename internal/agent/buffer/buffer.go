@@ -504,6 +504,19 @@ func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 	return batch, nil
 }
 
+// Sync makes sure that acknowledged entries do not come back after a power failure.
+func (b *DiskBuffer) Sync() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return ErrBufferClosed
+	}
+	if err := b.file.Sync(); err != nil {
+		return fmt.Errorf("sync buffer: %w", err)
+	}
+	return nil
+}
+
 // Rewind makes Next start again at the first entry that is not acknowledged.
 func (b *DiskBuffer) Rewind() {
 	b.mu.Lock()

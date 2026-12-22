@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -276,4 +277,48 @@ func (s *storeServer) checkKey(ctx context.Context) error {
 		return status.Error(codes.Unauthenticated, "unknown agent key")
 	}
 	return nil
+}
+
+func TestSortEntries_StoppedHalfwayKeepsProjects(t *testing.T) {
+	a := newTestAgent(t, "127.0.0.1:1")
+	a.cfg.ProjectID = "shop-a"
+	bufCfg := buffer.Config{Dir: a.cfg.BufferDir}
+	start := func() []*lane {
+		t.Helper()
+		agent, err := New(&a.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return agent.lanes
+	}
+	closeLanes(start())
+	for _, project := range []string{"shop-b", "shop-c"} {
+		l, err := openLane(project, filepath.Join(bufCfg.Dir, laneFolder(project)), bufCfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.buffer.Write([][]byte{[]byte("\x22\x04gone")}, nil); err != nil { // source "gone"
+			t.Fatal(err)
+		}
+		l.buffer.Close()
+	}
+
+	a.cfg.ProjectID = "shop-b"
+	lanes, err := openLanes(&a.cfg, bufCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lanes[2].buffer.Close() // shop-c, after shop-b's entry has moved to the agent's own buffer
+	if lanes, err = sortEntries(&a.cfg, bufCfg, lanes); err == nil {
+		t.Fatal("sorted with a closed buffer")
+	}
+	closeLanes(lanes)
+
+	lanes = start()
+	defer closeLanes(lanes)
+	for _, l := range lanes {
+		if l.project != "shop-b" && l.project != "shop-c" || l.buffer.Len() != 1 {
+			t.Errorf("%d entries of %s, want one of shop-b and one of shop-c", l.buffer.Len(), l)
+		}
+	}
 }
