@@ -72,6 +72,8 @@ func TestAccessLogs(t *testing.T) {
 			map[string]any{"request_time": 0.25}},
 		{"nginx with other values", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" rt=0.1 uct="-"`, "GET /a 200", models.LevelInfo,
 			map[string]any{"request_time": nil, "http_x_forwarded_for": nil}},
+		{"nginx main, forwarded with ports", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" "unknown, [2001:db8::1]:49152"`, "GET /a 200", models.LevelInfo,
+			map[string]any{"http_x_forwarded_for": "unknown, [2001:db8::1]:49152"}},
 		{"nginx with another quoted value", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" "shop.example.com"`, "GET /a 200", models.LevelInfo,
 			map[string]any{"http_x_forwarded_for": nil}},
 		{"nginx without a size", "nginx", head + `"GET /a HTTP/1.1" 304 - "-" "curl/8"`, "GET /a 304", models.LevelInfo,
@@ -90,8 +92,10 @@ func TestAccessLogs(t *testing.T) {
 		{"apache broken request", "apache", head + `"GARBAGE" 400 527 "-" "-"`, "GARBAGE 400", models.LevelWarning, nil},
 		{"apache with virtual host", "apache", "shop.example.com:80 " + head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8"`, "GET /a 200", models.LevelInfo,
 			map[string]any{"vhost": "shop.example.com:80", "remote_host": "192.0.2.1", "ident": nil, "remote_user": nil}},
-		{"apache IPv6 client and user with space", "apache", `2001:db8::1 - jan nowak [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5`, "GET /a 200", models.LevelInfo,
-			map[string]any{"vhost": nil, "remote_host": "2001:db8::1", "remote_user": "jan nowak"}},
+		{"apache IPv6 client and user with space", "apache", `2001:db8::1 ident jan nowak [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5`, "GET /a 200", models.LevelInfo,
+			map[string]any{"vhost": nil, "remote_host": "2001:db8::1", "ident": "ident", "remote_user": "jan nowak"}},
+		{"apache without client address", "apache", `- - - [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5 "-" "curl/8"`, "GET /a 200", models.LevelInfo,
+			map[string]any{"remote_host": "-", "vhost": nil}},
 		{"apache with byte counts", "apache", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" 120 340`, "GET /a 200", models.LevelInfo, nil},
 	}
 	for _, tt := range tests {
@@ -174,6 +178,7 @@ func TestStartsEntryDependsOnOpenEntry(t *testing.T) {
 		{"after a line nobody knows", "nginx apache auto", json, json, true},
 		{"after an error entry", "nginx auto", nginxError, "#0 {main}", false},
 		{"access entry with an unknown end", "nginx auto", nginxError, access + ` 0.3 "-" "curl"`, true},
+		{"after an access line nobody reads", "nginx auto", access + ` 0.3 "-" "curl"`, json, true},
 		{"nothing open", "nginx auto", "", json, false},
 		{"message without PHP in front", "wordpress auto", "[22-Dec-2026 10:00:00 UTC] PHP Warning:  x", "[22-Dec-2026 10:00:05 UTC] Payment failed", true},
 		{"trace of a line no parser reads", "auto", "[22-Dec-2026 10:00:05 UTC] Payment failed", "#0 {main}", false},
@@ -184,6 +189,20 @@ func TestStartsEntryDependsOnOpenEntry(t *testing.T) {
 				t.Errorf("%s, %s: starts = %v", typ, tt.name, got)
 			}
 		}
+	}
+}
+
+func TestAutoStartPatternOfCustomParserLeavesOtherTracesWhole(t *testing.T) {
+	custom, err := NewCustomParser(&CustomParserConfig{Name: "app", Pattern: "^APP (?P<message>.*)$", StartPattern: `^\S`, MessageField: "message"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &autoParser{parsers: []Parser{NewMagentoParser(nil), custom}}
+	if StartsEntry(p, "[2026-12-22T10:00:00.1+00:00] main.CRITICAL: boom", "#0 {main}") {
+		t.Error("a line of a Magento trace starts an entry")
+	}
+	if !StartsEntry(p, "[2026-12-22T10:00:00.1+00:00] main.CRITICAL: boom", "APP x") {
+		t.Error("an entry of the custom format does not start")
 	}
 }
 

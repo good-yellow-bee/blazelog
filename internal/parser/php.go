@@ -26,7 +26,7 @@ var (
 	fpmCaller = regexp.MustCompile(`^(?:pid \d+, )?\S+\(\), line \d+: +`)
 	// fpmStart matches what a PHP-FPM worker writes, which has no time. Only its known texts
 	// count, so a line of a message such as "ERROR: x" does not split it.
-	fpmStart = regexp.MustCompile(`^(?:DEBUG|NOTICE|WARNING|ERROR|ALERT): (?:\S+\(\), line \d+: +)?(?:PHP message: |Access to the script |\[pool |failed to |unable to )`)
+	fpmStart = regexp.MustCompile(`^(?:DEBUG|NOTICE|WARNING|ERROR|ALERT): (?:(?:pid \d+, )?\S+\(\), line \d+: +)?(?:PHP message: |Access to the script |\[pool |failed to |unable to )`)
 	fpmPool  = regexp.MustCompile(`^\[pool ([^\]]+)\] (.*)$`)
 	fpmChild = regexp.MustCompile(`^child \d+ said into std(?:out|err): "(.*?)"?$`)
 	// fpmWorker matches a line of a worker that PHP-FPM wrapped (decorate_workers_output = yes).
@@ -141,7 +141,7 @@ func (p *phpParser) continuesMessage(first, line string) bool {
 		return false
 	}
 	at, err := time.Parse(phpTimeFormat, next[1])
-	return err == nil && at.Sub(began) < 2*time.Second
+	return err == nil && at.Sub(began).Abs() < 2*time.Second
 }
 
 // ParseMultiLine parses the lines of one entry.

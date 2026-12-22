@@ -58,7 +58,8 @@ func (p *autoParser) CanParse(line string) bool {
 func (p *autoParser) IsStartOfEntry(line string) bool {
 	for _, member := range p.parsers {
 		if multi, ok := member.(MultiLineParser); ok {
-			if multi.IsStartOfEntry(line) {
+			// A start pattern of the user may fit the lines of other formats.
+			if multi.IsStartOfEntry(line) && (member.Type() != models.LogTypeCustom || member.CanParse(line)) {
 				return true
 			}
 		} else if member.CanParse(line) {
@@ -78,7 +79,7 @@ func (p *autoParser) startsAfter(first, line string, starts bool) bool {
 			return starts
 		}
 	}
-	return starts || !p.IsStartOfEntry(first)
+	return starts || !p.IsStartOfEntry(first) || accessStart.MatchString(first)
 }
 
 // ParseMultiLine parses the lines of one entry.

@@ -16,6 +16,7 @@ func NewMagentoParser(opts *Options) *MagentoParser {
 		BaseParser: NewBaseParser(opts),
 		name:       "magento",
 		logType:    models.LogTypeMagento,
+		utc:        true,
 		addContext: addMagentoContext,
 	}}
 }

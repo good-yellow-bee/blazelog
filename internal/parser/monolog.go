@@ -19,7 +19,7 @@ var (
 	// [2024-01-24 10:00:00] channel.LEVEL: message {context} [extra], Monolog 1
 	// [2024-01-24T10:00:00.000000+00:00] channel.LEVEL: ..., Monolog 2 and 3
 	monologRegex = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)?)\] ([\w.-]+)\.(\w+): (.*)$`)
-	monologStart = regexp.MustCompile(`^(?:\[\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|\{"message":")`)
+	monologStart = regexp.MustCompile(`^(?:\[\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|\{"message":".*"level_name":)`)
 )
 
 // monologParser reads logs written by the Monolog library, as text or as JSON lines.
@@ -27,6 +27,8 @@ type monologParser struct {
 	*BaseParser
 	name    string
 	logType models.LogType
+	// utc is set for a program that writes UTC without saying so.
+	utc bool
 	// addContext stores what a platform keeps in the context.
 	addContext func(entry *models.LogEntry, context map[string]interface{})
 }
@@ -74,6 +76,7 @@ func (p *monologParser) ParseMultiLine(lines []string) (*models.LogEntry, error)
 
 func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 	var record monologRecord
+	var stray []string // lines after a JSON line
 	var timestamp time.Time
 	var err error
 	if strings.HasPrefix(lines[0], "{") {
@@ -81,6 +84,7 @@ func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 			return nil, ErrInvalidFormat
 		}
 		timestamp, err = p.jsonTime(record.Datetime)
+		stray = lines[1:]
 	} else {
 		m := monologRegex.FindStringSubmatch(lines[0])
 		if m == nil {
@@ -115,7 +119,7 @@ func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 	}
 	var trace []string
 	entry.Message, trace = splitTrace(strings.TrimSpace(record.Message), exception != nil)
-	setTrace(entry, trace)
+	setTrace(entry, append(trace, stray...))
 	if notEmpty(record.Extra) {
 		entry.SetField("extra", record.Extra)
 	}
@@ -134,6 +138,9 @@ func (p *monologParser) parseTime(s string) (time.Time, error) {
 	s = strings.Replace(s, " ", "T", 1)
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t, nil
+	}
+	if p.utc {
+		return p.parseZoned(monologTimeFormat, s, "UTC")
 	}
 	return p.parseLocal(monologTimeFormat, s)
 }
@@ -185,7 +192,7 @@ const maxContextTries = 100
 
 var (
 	// jsonStart matches where a JSON object or array can begin after a space.
-	jsonStart = regexp.MustCompile(` (?:\{["}]|\[[\]\[{"\d-])`)
+	jsonStart = regexp.MustCompile(` (?:\{["}]|\[[\]\[{"\d\-tfn])`)
 	// lineBreaks puts back the codes that Monolog replaces by real line breaks in its JSON.
 	lineBreaks = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 )
@@ -307,7 +314,7 @@ func (p *monologParser) Type() models.LogType { return p.logType }
 // CanParse returns true if the line looks like a line written by Monolog.
 func (p *monologParser) CanParse(line string) bool {
 	if strings.HasPrefix(line, "{") {
-		return monologStart.MatchString(line) && strings.Contains(line, `"level_name":`)
+		return monologStart.MatchString(line)
 	}
 	return monologRegex.MatchString(line)
 }
