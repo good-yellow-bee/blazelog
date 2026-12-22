@@ -153,7 +153,7 @@ func (b *DiskBuffer) open() error {
 	case n < headerSize && string(header[:min(n, len(magic))]) == magic[:min(n, len(magic))]:
 		// New, or a crash came while it was created.
 		return b.reset()
-	case string(header[:len(magic)]) != magic && firstLength > 0 && firstLength <= maxRecordSize:
+	case string(header[1:len(magic)]) != magic[1:] && firstLength > 0 && firstLength <= maxRecordSize:
 		return b.convert()
 	case n < headerSize:
 		b.damaged++
@@ -196,9 +196,9 @@ func (b *DiskBuffer) openFile() error {
 // scan counts the records and collects the notes. It cuts the file after the last
 // write that is complete.
 //
-// Damage in the last write means that the crash came before it was synced: its
-// positions were not saved, so it is cut and read again from the log. Earlier writes
-// were synced, there only the damaged records are lost.
+// Damage in the last write can mean that a crash came before it was synced. Its note
+// is left out then: if its positions were not saved, the agent reads all of it again
+// from the log, and the server recognizes what it gets twice.
 func (b *DiskBuffer) scan() error {
 	pos, whole := b.acked, b.acked
 	count := 0 // entries since whole
@@ -218,18 +218,15 @@ func (b *DiskBuffer) scan() error {
 			bad = append(bad, pos)
 		}
 		pos += rec.size
-		if rec.note && pos == b.end && len(bad) > 0 {
-			break
-		}
 		switch {
 		case rec.note:
+			if rec.data != nil && (len(bad) == 0 || pos < b.end) {
+				b.notes = append(b.notes, rec.data)
+			}
 			for _, p := range bad {
 				b.bad[p] = true
 			}
 			bad = nil
-			if rec.data != nil {
-				b.notes = append(b.notes, rec.data)
-			}
 			b.count += count
 			whole, count = pos, 0
 		case rec.data != nil:

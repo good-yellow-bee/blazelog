@@ -190,11 +190,14 @@ func TestDiskBuffer_KeepsNotesWithTheirEntries(t *testing.T) {
 }
 
 // A power failure can leave any page of an unsynced write out, not only the last.
-func TestDiskBuffer_CutsADamagedLastWrite(t *testing.T) {
+func TestDiskBuffer_DamagedLastWriteIsReadAgain(t *testing.T) {
 	first := size(numbered(10, 11)[0])
-	for name, fromEnd := range map[string]int64{
-		"entry": recordHeaderSize + int64(len("last")) + first/2,
-		"note":  2,
+	for name, tt := range map[string]struct {
+		fromEnd int64
+		left    int
+	}{
+		"entry": {recordHeaderSize + int64(len("last")) + first/2, 19},
+		"note":  {2, 20},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := open(t, Config{Dir: t.TempDir()})
@@ -203,16 +206,16 @@ func TestDiskBuffer_CutsADamagedLastWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := b.file.WriteAt([]byte{0}, b.end-fromEnd); err != nil {
+			if _, err := b.file.WriteAt([]byte{0}, b.end-tt.fromEnd); err != nil {
 				t.Fatal(err)
 			}
 			b = reopen(t, b)
 			if got := string(bytes.Join(b.Notes(), []byte(","))); got != "first" || b.Damaged() != 1 {
 				t.Errorf("notes %q, %d damaged", got, b.Damaged())
 			}
-			expect(t, b, 0, 10)
-			if b.Len() != 10 {
-				t.Errorf("Len %d, want 10", b.Len())
+			expect(t, b, 0, tt.left)
+			if b.Len() != tt.left {
+				t.Errorf("Len %d, want %d", b.Len(), tt.left)
 			}
 		})
 	}
@@ -245,12 +248,12 @@ func TestDiskBuffer_DamagedRecordsDoNotFillIt(t *testing.T) {
 }
 
 func TestDiskBuffer_DamagedHeaderKeepsEntries(t *testing.T) {
-	for name, offset := range map[string]int64{"format": 2, "position": 15} {
+	for name, offset := range map[string]int64{"first byte": 0, "format": 2, "position": 15} {
 		t.Run(name, func(t *testing.T) {
 			b := open(t, Config{Dir: t.TempDir()})
 			write(t, b, 0, 4)
 			ack(t, b, expect(t, b, 0, 2))
-			if _, err := b.file.WriteAt([]byte{0xff}, offset); err != nil {
+			if _, err := b.file.WriteAt([]byte{0}, offset); err != nil {
 				t.Fatal(err)
 			}
 			expect(t, reopen(t, b), 0, 4)
