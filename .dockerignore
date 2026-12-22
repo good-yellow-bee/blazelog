@@ -10,10 +10,15 @@ dist/
 .tools/
 
 # Local secrets
-.env*
-*.env
+**/.env*
+**/*.env
 **/*.pem
 **/*.key
+**/*.crt
+**/*.p12
+**/*.pfx
+configs/agent-inpost.yaml
+configs/server-dev.yaml
 
 # IDE
 .idea/

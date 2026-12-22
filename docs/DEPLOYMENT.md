@@ -194,7 +194,6 @@ deployments/docker/
 ├── docker-compose.prod.yml  # Production overrides
 ├── Dockerfile.server        # Server image (distroless)
 ├── Dockerfile.agent         # Agent image (Alpine)
-├── .dockerignore
 └── .env.example             # Environment template
 ```
 

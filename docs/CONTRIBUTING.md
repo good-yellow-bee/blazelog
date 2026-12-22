@@ -370,7 +370,7 @@ go test -v ./internal/parser/...
 Test component interactions (requires ClickHouse):
 
 ```bash
-go test -v -tags=integration ./...
+BLAZELOG_TEST_CLICKHOUSE=localhost:9000 make test-integration
 ```
 
 ### Benchmarks

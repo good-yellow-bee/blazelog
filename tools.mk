@@ -1,4 +1,4 @@
-# Pinned build tools. The Makefile and the CI workflows take every version from here.
+# Pinned versions of every tool that make installs, for local builds and CI.
 # Go itself is pinned by the go directive in go.mod; the Dockerfiles must match it (make check-versions).
 
 # These two ship with libraries in go.mod, so they always match them.
