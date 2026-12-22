@@ -62,6 +62,7 @@ func TestCheckSecrets_RefusesBadValues(t *testing.T) {
 		{"escaped shell command", "$$(openssl rand -base64 32)", "holds a shell command"},
 		{"variable with braces", "${SOME_SECRET_FROM_ANOTHER_PLACE_X}", "holds a shell command"},
 		{"variable name", "$SOME_SECRET_FROM_ANOTHER_PLACE_XY", "holds a shell command"},
+		{"repeated word", strings.Repeat("password", 5), "is not random"},
 		{"placeholder", "<your-secret-value-goes-here-please>", "is a sample value"},
 		{"sample", "ChangeMeNow123!", "is a sample value"},
 		{"long sample", "please-change-me-to-a-long-random-value", "is a sample value"},

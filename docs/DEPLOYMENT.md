@@ -46,7 +46,15 @@ Make a value yourself with `openssl rand -base64 32` and put the **result** in `
 - With your own CA: give them `certs/ca/ca.crt`, for example `curl --cacert ca.crt`, or add it to the system certificates of the machine or container.
 - With a public CA: replace `web.crt` (full chain) and `web.key`, make the key readable for user 65532 (`sudo chown 65532 certs/server/web.key`), then `docker compose restart server`. Clients need no extra setup. Leave `server.*` as they are.
 
-Server and agent certificates are valid for one year. To renew the server's, delete `server.*` and `web.*` in `certs/server/`, run `./setup.sh` with the same names again and restart the server. Agents keep working, because the CA stays the same.
+`check-install.sh` trusts only your own CA, so it does not work with a public certificate.
+
+Certificates from `setup.sh` are valid for one year. To renew one, delete its files, run `./setup.sh` again with the same names and restart. The CA stays the same, so everything else keeps working.
+
+| Certificate | Delete |
+|-------------|--------|
+| Server | `server.*` in `certs/server/`, and `web.*` unless it is from a public CA |
+| Agent on this machine | `agent.*` in `certs/agent/` |
+| Agent on another machine | `certs/<name>/`, then `./setup.sh --agent <name>` and copy the folder again |
 
 ## Agents on other machines
 
@@ -91,7 +99,7 @@ server:
     enabled: false
 ```
 
-In `config/agent.yaml` set `server.tls.enabled: false`. The API and web UI are then at `http://localhost:8080`, and the server logs a warning at every start.
+In `config/agent.yaml` set `server.tls.enabled: false`. In `.env` set `BLAZELOG_HTTP_PORT=127.0.0.1:8080` and `BLAZELOG_GRPC_PORT=127.0.0.1:9443`, so that other machines cannot connect. The API and web UI are then at `http://localhost:8080`, and the server logs a warning at every start.
 
 ## Settings and data
 
@@ -125,12 +133,13 @@ Keep copies of `.env`, `certs/` and the two data volumes:
 ```sh
 docker compose stop
 for volume in blazelog-data blazelog-clickhouse-data; do
-  docker run --rm -v "$volume:/from:ro" -v "$PWD:/to" alpine tar -czf "/to/$volume.tar.gz" -C /from .
+  docker run --rm -v "$volume:/from:ro" -v "$HOME:/to" alpine \
+    sh -c "umask 077 && tar -czf /to/$volume.tar.gz -C /from ."
 done
 docker compose start
 ```
 
-The copies are not encrypted: store them on an encrypted disk, readable only by their owner. To restore, unpack each file into an empty volume of the same name while BlazeLog is stopped. Stored SSH credentials need the same `BLAZELOG_MASTER_KEY`.
+The archives are in your home folder and not encrypted: store them on an encrypted disk, readable only by their owner. To restore, unpack each file into an empty volume of the same name while BlazeLog is stopped. Stored SSH credentials need the same `BLAZELOG_MASTER_KEY`.
 
 ---
 
@@ -147,22 +156,30 @@ Add `--profile agent` if you use the agent on this machine. Make a [backup](#bac
 
 This version refuses weak secrets and unencrypted connections. Before you upgrade:
 
-1. **Stop the old containers** with the old files, before `git pull`: `docker compose --profile dev --profile prod down`. Never add `-v`, it deletes the data. The volumes keep their names and are used again. Compose warns that they were created for project `docker`; that is expected.
-2. **Check `.env`.** Look for `$(openssl`, `ChangeMe`, `devpassword` and short or empty values. Older instructions could leave the text of a command as the secret. Treat such an install as open to strangers: replace the values and change all user passwords.
+1. **Stop the old containers**, still with the old files: `docker compose --profile dev --profile prod down`. Never add `-v`, it deletes the data.
+2. **Back up** `.env` and the volumes, with the loop from [Backup](#backup). If you used certificates, copy them out of their old volume:
 
-   | You change | Effect |
-   |------------|--------|
-   | `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET` | Everybody signs in again |
-   | `CLICKHOUSE_PASSWORD` | None, server and database both read it from `.env` |
-   | `BLAZELOG_DB_KEY` | None in this version |
-   | `BLAZELOG_MASTER_KEY` | Stored SSH credentials can't be read any more: enter them again |
-   | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Does not change an existing account. If `admin` still has this password, change it (step 5), then remove the line |
+   ```sh
+   mkdir -p certs/server certs/ca
+   docker run --rm -v blazelog-certs:/from:ro -v "$PWD/certs:/to" alpine cp -r /from/. /to/server/
+   ```
 
-3. **Run `./setup.sh`** with the names your clients and agents use. It adds the missing secrets, keeps the existing ones and creates certificates. If you already have a CA and certificates, put them in `certs/ca/` and `certs/server/` under the names listed in [Certificates](#certificates) first.
-4. **Move your own changes** from `config/server-prod.yaml` or `config/server-dev.yaml` to `config/server.yaml`. The files `docker-compose.prod.yml` and `docker-compose.override.yml` are gone. ClickHouse, metrics and logs of the containers need no extra file.
-5. **Start**: `docker compose up -d --build --wait`. Change an old admin password with `docker compose exec server /blazelog user passwd --username admin`.
-6. **Change every client** of the API from `http://` to `https://` and let it trust the certificate, see [Certificates](#certificates).
-7. **Give every agent** a certificate, see [Agents on other machines](#agents-on-other-machines). An agent without `server.tls` settings no longer starts.
+   Move `ca.key` to `certs/ca/` and put a copy of `ca.crt` there, so that your agents stay connected. `setup.sh` refuses to run when `ca.crt` is there without `ca.key`.
+3. **Get the new version.** Copy your edited files in `config/` to another folder first, then `git checkout -- config && git pull`. `config/server.yaml` replaces `server-prod.yaml` and `server-dev.yaml`: repeat your changes there. `docker-compose.prod.yml` and `docker-compose.override.yml` are gone, no extra file is needed.
+4. **Check `.env`.** Look for `$(openssl`, `ChangeMe`, `devpassword` and short or empty values. Older instructions could leave the text of a command as the secret. Treat such an install as open to strangers: replace the values and change all user passwords.
+
+   | Variable | What to do, and the effect |
+   |----------|----------------------------|
+   | `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET` | Delete a bad line, step 5 makes a new value. Everybody signs in again |
+   | `CLICKHOUSE_PASSWORD` | Delete a bad line. No other effect, server and database both read it from `.env` |
+   | `BLAZELOG_DB_KEY` | Delete a bad line. No other effect in this version |
+   | `BLAZELOG_MASTER_KEY` | Delete a bad line. Stored SSH credentials can't be read any more: enter them again |
+   | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Delete the line, it is not used once `admin` exists. The account keeps its password: change it in step 6 |
+
+5. **Run `./setup.sh`** with the names your clients and agents use. It adds the missing secrets and certificates and keeps the existing ones.
+6. **Start**: `docker compose up -d --build --wait`. Compose may warn that the volumes were created for another project; they are the right ones. If `admin` still had a password from the old instructions, change it: `docker compose exec server /blazelog user passwd --username admin`.
+7. **Change every client** of the API from `http://` to `https://` and let it trust the certificate, see [Certificates](#certificates).
+8. **Give every agent** a certificate, see [Agents on other machines](#agents-on-other-machines). An agent without `server.tls` settings no longer starts.
 
 Also changed:
 
@@ -170,6 +187,7 @@ Also changed:
 - `server.grpc_address` from the config file is used. It used to be ignored in favour of `:9443`; check that yours is right.
 - ClickHouse (9000, 8123) is no longer published, and metrics (9090) answer on the server machine only.
 - `reliability.buffer_max_size` of the agent must be a valid size such as `500MB`.
+- With your own `COMPOSE_PROJECT_NAME` the volumes now carry that name. Rename or copy the `blazelog-*` volumes.
 - If a proxy in front of BlazeLog ends HTTPS, let it connect to `https://` too, or set `allow_insecure: true` with `http_tls` off, `use_secure_cookies: true` and a port that only the proxy can reach.
 
 ---

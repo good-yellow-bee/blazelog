@@ -39,19 +39,40 @@ if [ "${1:-}" = "--agent" ]; then
     exit 0
 fi
 
+for host in "$@"; do
+    if [[ ! "$host" =~ ^[A-Za-z0-9:][A-Za-z0-9.:-]*$ ]] || [[ "$host" == *://* ]]; then
+        echo "not a host name or IP address: $host" >&2
+        exit 1
+    fi
+done
+
+if [ ! -f certs/ca/ca.key ]; then
+    for file in certs/ca/ca.crt certs/server/ca.crt; do
+        if [ -f "$file" ]; then
+            echo "$file exists, but certs/ca/ca.key is missing: a new CA would lock out every agent." >&2
+            echo "Put ca.crt and ca.key of your CA in certs/ca/, or delete certs/ to start with a new CA." >&2
+            exit 1
+        fi
+    done
+fi
+
 # 1. Secrets
 umask 077
-new_env=false
-if [ ! -f .env ]; then
-    new_env=true
-    echo "# Secrets of this BlazeLog install. Keep a safe copy, never commit this file." > .env
-elif [ -n "$(tail -c 1 .env)" ]; then
-    echo >> .env
+new_env=true
+env_file=$(mktemp .env.XXXXXX) # replaces .env only when it is complete
+trap 'rm -f "$env_file"' EXIT
+echo "# Secrets of this BlazeLog install. Keep a safe copy, never commit this file." > "$env_file"
+if [ -f .env ]; then
+    new_env=false
+    cat .env > "$env_file"
+    [ -z "$(tail -c 1 .env)" ] || echo >> "$env_file"
 fi
 
 add_secret() { # name, bytes
-    if ! grep -q "^$1=." .env; then
-        echo "$1=$(openssl rand -base64 "$2")" >> .env
+    local value
+    if ! grep -Eq "^(export )?$1=[\"']?[^\"']" "$env_file"; then
+        value=$(openssl rand -base64 "$2")
+        echo "$1=$value" >> "$env_file"
         echo ".env: added $1"
     fi
 }
@@ -63,11 +84,13 @@ add_secret CLICKHOUSE_PASSWORD 24
 if $new_env; then
     add_secret BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD 24
 fi
+mv "$env_file" .env
 
 # 2. Certificates
 umask 022
 mkdir -p certs/server certs/agent logs
 touch logs/access.log
+chmod 644 config/server.yaml config/agent.yaml # read by the users of the images
 HOSTS=$(IFS=,; echo "$*")
 if [ -f certs/server/server.key ]; then
     echo "certs/server: kept (to issue new certificates, delete server.* and web.* there and run this again)"

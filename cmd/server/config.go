@@ -154,7 +154,7 @@ func LoadConfig(path string) (*Config, error) {
 	cfg.setDefaults()
 
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("validate config: %w", err)
+		return nil, fmt.Errorf("validate config: %w%s", err, config.UnknownKeysHint(cfg.unknownKeys))
 	}
 
 	return &cfg, nil
@@ -380,6 +380,10 @@ func (c *Config) WarnSecurityIssues(logger func(format string, args ...any)) {
 	// Warn about plaintext ClickHouse password
 	if c.ClickHouse.Password != "" && c.ClickHouse.PasswordEnv == "" {
 		logger("SECURITY WARNING: clickhouse.password is set in plaintext in config file. Use clickhouse.password_env instead.")
+	}
+
+	if c.ClickHouse.Enabled && c.ClickHouse.Password == "" && c.ClickHouse.PasswordEnv == "" {
+		logger("SECURITY WARNING: ClickHouse is used without a password. Set clickhouse.password_env.")
 	}
 
 	// Warn about plaintext SSH passwords

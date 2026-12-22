@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -41,7 +42,9 @@ func serverCommand(t *testing.T, grpc, http string, extra ...string) *exec.Cmd {
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-c", path}, extra...)...)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-c", path}, extra...)...)
 	cmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
 	return cmd
 }

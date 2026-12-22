@@ -13,7 +13,12 @@ setting() { # name, default
 
 port=$(setting BLAZELOG_HTTP_PORT 8080)
 url="https://localhost:${port##*:}"
-log_file="$(setting BLAZELOG_LOG_DIR ./logs)/access.log"
+log_dir=$(setting BLAZELOG_LOG_DIR ./logs)
+if [ "$log_dir" != ./logs ]; then
+    echo "this check writes test lines, so it runs only while the agent reads ./logs, not $log_dir" >&2
+    exit 1
+fi
+log_file=logs/access.log
 password=$(setting BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD "")
 marker="install-check-$(openssl rand -hex 6)"
 start=$(date -u +%Y-%m-%dT%H:%M:%SZ)

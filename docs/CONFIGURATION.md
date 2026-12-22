@@ -184,12 +184,6 @@ sources:
     path: "/var/log/nginx/error.log"
     follow: true
 
-  # Application logs with glob patterns
-  - name: "app-logs"
-    type: "auto"
-    path: "/var/log/app/*.log"
-    follow: true
-
 # Labels for categorization
 labels:
   environment: "production"

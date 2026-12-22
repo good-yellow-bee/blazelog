@@ -124,6 +124,7 @@ jobs:
           mkdir "$RUNNER_TEMP/install"
           cd "$RUNNER_TEMP/install"
           "$GITHUB_WORKSPACE/scripts/run-doc-commands.sh" "$GITHUB_WORKSPACE/docs/guides/first-run.md"
+          test "$(git -C blazelog rev-parse HEAD)" = "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
         env:
           # The guide clones from GitHub: take the commit under test instead
           GIT_CONFIG_COUNT: 1

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Check that the ClickHouse of a running Docker install answers only inside its own network.
+# Check that the ClickHouse of a running Docker install has no published port
+# and does not answer containers in other networks.
 # Usage: check-database-closed.sh [compose project name]
 
 set -euo pipefail
@@ -14,9 +15,12 @@ published=$(docker port "$container")
 address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
 image=$(docker inspect -f '{{.Config.Image}}' "$container")
 
-# Succeeds if the port accepts a connection from a container in the given network
+# Succeeds if the port accepts a connection from a container in the given network, stops if Docker fails
 reach() { # network, port
-    docker run --rm --network "$1" --entrypoint bash "$image" -c "timeout 3 bash -c '</dev/tcp/$address/$2'" 2>/dev/null
+    local result
+    result=$(docker run --rm --network "$1" --entrypoint bash "$image" -c \
+        "timeout 3 bash -c '</dev/tcp/$address/$2' 2>/dev/null && echo open || echo closed") || exit 1
+    [ "$result" = open ]
 }
 
 for port in 9000 8123; do
@@ -28,4 +32,4 @@ for port in 9000 8123; do
         fi
     done
 done
-echo "ClickHouse answers only in the network $project-database"
+echo "ClickHouse has no published port and answers only in the network $project-database"
