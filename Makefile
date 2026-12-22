@@ -119,7 +119,7 @@ vulncheck: $(GOVULNCHECK)
 
 ## secret-scan: Search the git history for secrets
 secret-scan: $(GITLEAKS)
-	$(GITLEAKS) detect --source . --config .gitleaks.toml --verbose
+	$(GITLEAKS) detect --source . --config .gitleaks.toml --verbose --redact=100
 
 ## fmt: Format code
 fmt:
