@@ -86,7 +86,8 @@ data/*.db-journal
 .history
 
 # Local/machine-specific configs
-configs/agent-inpost.yaml
+configs/agent-*.yaml
+!configs/agent-local.yaml
 configs/server-dev.yaml
 
 # Built binaries (root level only)
