@@ -62,8 +62,13 @@ func (c clickhouse) count(db string) (int, error) {
 	return n, err
 }
 
-func (c clickhouse) rows(db string) ([]ledger.Row, error) {
-	body, err := c.query(db, "SELECT raw, message, fields, toUnixTimestamp64Milli(timestamp) AS ms FROM logs FORMAT JSONEachRow SETTINGS output_format_json_quote_64bit_integers = 0")
+// rows returns the stored entries, with onlyIDs without those nobody caused.
+func (c clickhouse) rows(db string, onlyIDs bool) ([]ledger.Row, error) {
+	where := ""
+	if onlyIDs {
+		where = "WHERE position(raw, 'BLZ-') + position(message, 'BLZ-') + position(fields, 'BLZ-') > 0 "
+	}
+	body, err := c.query(db, "SELECT raw, message, fields, toUnixTimestamp64Milli(timestamp) AS ms FROM logs "+where+"FORMAT JSONEachRow SETTINGS output_format_json_quote_64bit_integers = 0")
 	if err != nil {
 		return nil, err
 	}
@@ -82,11 +87,16 @@ func (c clickhouse) rows(db string) ([]ledger.Row, error) {
 		}
 		row := ledger.Row{Raw: r.Raw, Message: r.Message, Time: time.UnixMilli(r.MS)}
 		if r.Fields != "" {
-			var fields any
+			var fields map[string]any
 			if err := json.Unmarshal([]byte(r.Fields), &fields); err != nil {
 				return nil, fmt.Errorf("fields column: %w", err)
 			}
 			row.Extra = texts(fields, nil)
+			if trace, ok := fields["stack_trace"]; ok {
+				if row.Trace, ok = trace.(string); !ok {
+					return nil, fmt.Errorf("stack_trace is not a text: %v", trace)
+				}
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -110,8 +120,9 @@ func texts(v any, out []string) []string {
 
 // process is one run of the server or the agent, logging to a file.
 type process struct {
-	cmd  *exec.Cmd
-	done chan struct{}
+	cmd     *exec.Cmd
+	logPath string
+	done    chan struct{}
 }
 
 func startProcess(dir, name, logPath string, args ...string) (*process, error) {
@@ -133,7 +144,7 @@ func startProcess(dir, name, logPath string, args ...string) (*process, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	p := &process{cmd: cmd, done: make(chan struct{})}
+	p := &process{cmd: cmd, logPath: logPath, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait() // the exit code is read from ProcessState
 		close(p.done)
@@ -150,18 +161,26 @@ func (p *process) running() bool {
 	}
 }
 
-// stop signals the process and waits; one that ignores SIGTERM is killed, as a service manager does.
-func (p *process) stop(sig syscall.Signal) {
-	if !p.running() {
-		return
-	}
+// stop signals the process and waits; one that ignores the signal is killed, as a service manager does.
+func (p *process) stop(sig syscall.Signal) (obeyed bool) {
 	_ = p.cmd.Process.Signal(sig) // it may exit in between
 	select {
 	case <-p.done:
+		return true
 	case <-time.After(20 * time.Second):
-		_ = p.cmd.Process.Kill()
-		<-p.done
+		p.kill()
+		return false
 	}
+}
+
+// crashed reports an end that is neither a normal one (0) nor a refusal with an error (1).
+func (p *process) crashed() bool {
+	return !p.running() && p.cmd.ProcessState.ExitCode() != 0 && p.cmd.ProcessState.ExitCode() != 1
+}
+
+func (p *process) kill() {
+	_ = p.cmd.Process.Kill() // it may have exited
+	<-p.done
 }
 
 type server struct {
@@ -250,7 +269,7 @@ func (a *agent) start() error {
 	}
 	cfg += a.parsers + "sources:\n"
 	for i, s := range a.sources {
-		cfg += fmt.Sprintf("  - {name: s%d, type: %q, path: %q, start_at: %q, timezone: %q}\n", i, s.typ, s.path, a.startAt, a.timezone)
+		cfg += fmt.Sprintf("  - {name: s%d, type: %q, path: %q, follow: true, start_at: %q, timezone: %q}\n", i, s.typ, s.path, a.startAt, a.timezone)
 	}
 	path := filepath.Join(a.dir, "agent.yaml")
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {

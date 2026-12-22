@@ -53,7 +53,7 @@ func (p *wooParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
 	entry.Level = psrLevel(m[2])
 	entry.SetField("woocommerce_level", m[2])
 
-	text, contextText, _ := strings.Cut(strings.Join(append([]string{m[3]}, lines[1:]...), "\n"), " CONTEXT: ")
+	text, contextText := splitWooText(strings.Join(append([]string{m[3]}, lines[1:]...), "\n"))
 	message := strings.Split(text, "\n")
 	entry.Message = message[0]
 	setTrace(entry, message[1:])
@@ -66,10 +66,36 @@ func (p *wooParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
 	return entry, nil
 }
 
+// splitWooText splits "message CONTEXT: {json}". The same word may be part of the message.
+func splitWooText(text string) (message, contextText string) {
+	const mark = " CONTEXT: "
+	broken := -1
+	for at := strings.Index(text, mark); at >= 0; {
+		rest := text[at+len(mark):]
+		if strings.HasPrefix(rest, "{") {
+			if json.Valid([]byte(rest)) {
+				return text[:at], rest
+			}
+			if broken < 0 {
+				broken = at
+			}
+		}
+		next := strings.Index(rest, mark)
+		if next < 0 {
+			break
+		}
+		at += len(mark) + next
+	}
+	if broken >= 0 {
+		return text[:broken], text[broken+len(mark):]
+	}
+	return text, ""
+}
+
 func addWooContext(entry *models.LogEntry, text string) {
 	var details map[string]interface{}
 	if json.Unmarshal([]byte(text), &details) != nil {
-		// WooCommerce removes backslashes from its JSON, which can break it.
+		// The agent cuts very long entries, which breaks their JSON.
 		entry.SetField("context_text", text)
 		return
 	}
@@ -80,7 +106,7 @@ func addWooContext(entry *models.LogEntry, text string) {
 	var frames []string
 	if backtrace, ok := details["backtrace"].([]interface{}); ok {
 		for _, frame := range backtrace {
-			if s, ok := frame.(string); ok {
+			if s, ok := frame.(string); ok && s != "" { // WooCommerce 8 begins with an empty one
 				frames = append(frames, s)
 			}
 		}

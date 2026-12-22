@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // the zone cases must not depend on the machine
@@ -45,7 +44,7 @@ var cases = []testCase{
 	{"missing-file-at-start", false, func(e *env) {
 		w := e.file("magento")
 		e.source("magento", e.path("late.log"))
-		e.mayExit = true
+		e.mayMiss(e.path("late.log"))
 		e.up()
 		w.burst(100)
 		e.writer("late.log").burst(100)
@@ -53,14 +52,14 @@ var cases = []testCase{
 	{"path-pattern", false, func(e *env) {
 		w := e.writer("x.log")
 		e.source("magento", e.path("*.log"))
-		e.mayExit = true
+		e.mayMiss(e.path("*.log"))
 		e.up()
 		w.burst(100)
 	}},
 	{"daily-new-file", false, func(e *env) {
 		w := e.writer("prod-2026-01-01.log")
 		e.source("magento", e.path("prod-*.log"))
-		e.mayExit = true
+		e.mayMiss(e.path("prod-*.log"))
 		e.up()
 		w.burst(100)
 		e.writer("prod-2026-01-02.log").burst(100)
@@ -183,7 +182,7 @@ var cases = []testCase{
 		e.up()
 		w.burst(200)
 		e.waitStored(200)
-		e.agent.proc.stop(syscall.SIGTERM)
+		e.stop(e.agent.proc, syscall.SIGTERM)
 		w.burst(300)
 		e.startAgent()
 		w.burst(200)
@@ -195,7 +194,7 @@ var cases = []testCase{
 		for range 60 {
 			w.pace(50, 1300)
 			time.Sleep(50 * time.Millisecond)
-			e.agent.proc.stop(syscall.SIGTERM)
+			e.stop(e.agent.proc, syscall.SIGTERM)
 			e.startAgent()
 		}
 	}},
@@ -205,7 +204,7 @@ var cases = []testCase{
 		e.up()
 		w.burst(250)
 		e.waitStored(200)
-		e.agent.proc.stop(syscall.SIGKILL)
+		e.stop(e.agent.proc, syscall.SIGKILL)
 		e.agent.flush = ""
 		e.startAgent()
 	}},
@@ -218,7 +217,7 @@ var cases = []testCase{
 		time.Sleep(500 * time.Millisecond)
 		w.burst(50)
 		time.Sleep(2500 * time.Millisecond)
-		e.agent.proc.stop(syscall.SIGKILL)
+		e.stop(e.agent.proc, syscall.SIGKILL)
 		info, err := os.Stat(e.agent.bufferPath())
 		check(err)
 		if info.Size() < 1000 {
@@ -256,7 +255,7 @@ var cases = []testCase{
 		e.network.limit(3 << 20)
 		e.waitStored(1000)
 		time.Sleep(2 * time.Second)
-		e.server.proc.stop(syscall.SIGKILL)
+		e.stop(e.server.proc, syscall.SIGKILL)
 		e.network.cut()
 		check(e.network.open())
 		e.server.flush = "1s"
@@ -286,11 +285,14 @@ var cases = []testCase{
 		e.store.cut()
 		w.burst(500)
 		time.Sleep(3 * time.Second)
-		e.server.proc.stop(syscall.SIGTERM)
+		e.stop(e.server.proc, syscall.SIGTERM)
 		check(e.server.launch()) // it may refuse to run without its database
 		time.Sleep(5 * time.Second)
 		check(e.store.open())
 		if !e.server.proc.running() {
+			if e.server.proc.crashed() {
+				check(fmt.Errorf("server crashed without its database: %s", tail(e.server.logPath())))
+			}
 			check(e.server.start())
 		}
 	}},
@@ -324,7 +326,7 @@ var cases = []testCase{
 		time.Sleep(500 * time.Millisecond)
 		w.burst(300)
 		time.Sleep(2 * time.Second)
-		e.agent.proc.stop(syscall.SIGTERM)
+		e.stop(e.agent.proc, syscall.SIGTERM)
 		check(e.network.open())
 		e.startAgent()
 	}},
@@ -381,7 +383,7 @@ var cases = []testCase{
 	}},
 	{"unreadable-lines", false, func(e *env) {
 		w := e.file("magento")
-		e.tolerance = time.Minute // such a line has no time of its own
+		w.age, e.tolerance = 0, time.Minute // such a line has no time of its own
 		e.up()
 		for range 50 {
 			w.format = func(id string, _ time.Time) string { return "PHP Warning: " + id + " something" }
@@ -528,7 +530,7 @@ func (e *env) traces() *writer {
 	return w
 }
 
-// slow writes 5 entries, each in two parts with a pause; it splits inside the given line.
+// slow writes 5 entries, each in two parts with a pause; it splits in the middle of the given line.
 func (w *writer) slow(line int) {
 	for range 5 {
 		text := w.entry()
@@ -536,25 +538,33 @@ func (w *writer) slow(line int) {
 		for range line - 1 {
 			cut += strings.Index(text[cut:], "\n") + 1
 		}
-		w.raw(text[:cut+20])
+		cut += strings.Index(text[cut:], "\n") / 2
+		w.raw(text[:cut])
 		time.Sleep(2 * time.Second)
-		w.raw(text[cut+20:])
+		w.raw(text[cut:])
 	}
 }
 
 func (w *writer) parallel(writers, each int) {
-	var wg sync.WaitGroup
+	broken := make(chan any)
 	for range writers {
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer func() { broken <- recover() }()
 			for range each {
 				w.raw(w.entry())
 				time.Sleep(10 * time.Millisecond)
 			}
 		}()
 	}
-	wg.Wait()
+	var first any
+	for range writers {
+		if p := <-broken; first == nil {
+			first = p
+		}
+	}
+	if first != nil {
+		panic(first)
+	}
 }
 
 // killDuringResend kills the agent after it sent about 500 of n buffered entries.
@@ -572,7 +582,7 @@ func (e *env) killDuringResend(n int) {
 	e.network.limit(1 << 20)
 	e.waitStored(200)
 	time.Sleep(2 * time.Second)
-	e.agent.proc.stop(syscall.SIGKILL)
+	e.stop(e.agent.proc, syscall.SIGKILL)
 	e.network.cut()
 	check(e.network.open())
 	e.startAgent()
@@ -586,7 +596,7 @@ func (e *env) serverStop(sig syscall.Signal, before, during int) {
 	w.burst(before)
 	e.waitStored(before / 1000 * 1000)
 	time.Sleep(2500 * time.Millisecond)
-	e.server.proc.stop(sig)
+	e.stop(e.server.proc, sig)
 	w.burst(during)
 	time.Sleep(5 * time.Second)
 	e.server.flush = "1s"
@@ -606,7 +616,7 @@ func (e *env) outage(sig syscall.Signal) {
 	e.up()
 	stop := w.background(200)
 	time.Sleep(13 * time.Second) // between two flushes, which come every 5 s
-	e.server.proc.stop(sig)
+	e.stop(e.server.proc, sig)
 	time.Sleep(60 * time.Second)
 	check(e.server.start())
 	time.Sleep(45 * time.Second)

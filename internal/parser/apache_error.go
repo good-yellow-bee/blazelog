@@ -30,7 +30,7 @@ func NewApacheErrorParser(opts *Options) *ApacheErrorParser {
 		BaseParser: NewBaseParser(opts),
 		// [timestamp] [module:level] [pid pid:tid tid] file.c(line): (code)reason: [client ip:port] message
 		// Example: [Sat Oct 10 14:32:52.123456 2020] [core:error] [pid 12345:tid 123456789] [client 192.168.1.1:56789] AH00124: Request exceeded the limit
-		regex24: regexp.MustCompile(`^\[([^\]]+)\] \[([^:\]]*):([^\]]+)\] \[pid (\d+)(?::tid (\d+))?\](?: (\S+\(\d+\):))?(?: (\(\d+\)[^\[]*?:))?(?: \[client ([^\]]+)\])? (.+)$`),
+		regex24: regexp.MustCompile(`^\[([^\]]+)\] \[([^:\]]*):([^\]]+)\] \[pid (\d+)(?::tid (\d+))?\](?: (\S+\(\d+\):))?(?:(?: (\((?:EAI |OS )?\w+\)[^\[]*:))? \[client ([^\]]+)\])? (.+)$`),
 		// [timestamp] [level] [client ip] message
 		// Example: [Sat Oct 10 14:32:52 2020] [error] [client 192.168.1.1] File does not exist: /var/www/html/missing.html
 		regex22:    regexp.MustCompile(`^\[([^\]]+)\] \[(\w+)\](?: \[client ([^\]]+)\])? (.+)$`),
@@ -53,8 +53,10 @@ func (p *ApacheErrorParser) ParseWithContext(ctx context.Context, line string) (
 	entry.Type = models.LogTypeApache
 
 	var timestamp, level, client, message string
+	hasPort := false // only 2.4 writes the port of the client
 	if m := p.regex24.FindStringSubmatch(line); m != nil {
 		timestamp, level, client, message = m[1], m[3], m[8], m[9]
+		hasPort = true
 		for _, prefix := range []string{m[7], m[6]} {
 			if prefix != "" {
 				message = prefix + " " + message
@@ -80,7 +82,6 @@ func (p *ApacheErrorParser) ParseWithContext(ctx context.Context, line string) (
 	level = strings.ToLower(level)
 	entry.Level = apacheLevelToLogLevel(level)
 	entry.SetField("apache_level", level)
-	_, hasPort := entry.GetField("module") // 2.2 writes neither
 	setApacheClient(entry, client, hasPort)
 
 	// Apache writes an entry on one line, with codes for its line breaks.

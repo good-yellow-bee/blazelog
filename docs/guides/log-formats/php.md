@@ -17,10 +17,17 @@ Stack trace:
 **PHP-FPM log**, also with the output of its workers (`catch_workers_output = yes`):
 ```
 [15-Jan-2026 10:30:00] NOTICE: fpm is running, pid 1
-[15-Jan-2026 10:30:00] WARNING: [pool www] child 7 said into stderr: "NOTICE: PHP message: PHP Warning:  text"
+[15-Jan-2026 10:30:00] WARNING: [pool www] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught Exception: text in /var/www/a.php:3"
+[15-Jan-2026 10:30:00] WARNING: [pool www] child 7 said into stderr: "Stack trace:"
+[15-Jan-2026 10:30:00] WARNING: [pool www] child 7 said into stderr: "#0 {main}"
 ```
 
-**PHP-FPM in a container**, whose output is saved to a file:
+PHP-FPM wraps each line of a message by itself (`decorate_workers_output = yes`, the default). The
+lines after a PHP message become its `stack_trace`, as long as they come from the same worker within
+a second and don't look like a new record. Plain text that a program writes to stderr right after a
+PHP message can't be told apart and joins it too.
+
+**PHP-FPM in a container** (`decorate_workers_output = no`), whose output is saved to a file:
 ```
 NOTICE: PHP message: PHP Warning:  text in /var/www/a.php on line 5
 192.0.2.10 -  15/Jan/2026:10:30:00 +0000 "GET /index.php" 200
@@ -30,7 +37,7 @@ NOTICE: PHP message: PHP Warning:  text in /var/www/a.php on line 5
 
 - The error log names its zone, and that zone counts.
 - The PHP-FPM log names none: set `timezone` of the source, else it is read as UTC.
-- PHP-FPM messages in a container have no time at all: they get the time of reading.
+- Messages of PHP-FPM workers without the wrapping have no time at all: they get the time of reading.
 
 ---
 

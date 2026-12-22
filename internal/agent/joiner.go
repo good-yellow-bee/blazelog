@@ -37,7 +37,6 @@ type openEntry struct {
 	last  tailer.Line
 }
 
-// joined is a complete entry.
 type joined struct {
 	entry    *models.LogEntry
 	unparsed bool
@@ -58,12 +57,18 @@ func (j *joiner) add(line *tailer.Line) []joined {
 
 	open := j.open[id] // always nil when each line is an entry
 	text := validText(line.Text)
-	starts := text != "" && j.multi != nil && j.multi.IsStartOfEntry(text)
+	first := ""
+	if open != nil {
+		first = open.lines[0]
+	}
+	starts := text != "" && j.multi != nil && parser.StartsEntry(j.multi, first, text)
 	if open == nil && !starts {
 		if text == "" {
 			return nil
 		}
-		return []joined{j.entry(&openEntry{lines: []string{text}, bytes: len(text), cut: line.Cut, last: *line})}
+		single := &openEntry{}
+		single.add(text, line)
+		return []joined{j.entry(single)}
 	}
 
 	var done []joined
@@ -97,7 +102,6 @@ func (j *joiner) close(id position.FileID) []joined {
 	return []joined{j.entry(open)}
 }
 
-// closeAll returns the entries that are still open.
 func (j *joiner) closeAll() []joined {
 	done := make([]joined, 0, len(j.open))
 	for id := range j.open {

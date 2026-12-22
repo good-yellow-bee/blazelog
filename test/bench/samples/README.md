@@ -7,7 +7,7 @@ own collector. All of them come from throwaway shops and test containers with in
   `192.0.2.10`, start-up lines without a date, most debug lines and what a CGI script wrote by itself were left out.
 - `<sample>.json`: what the agent should make of it. `lines` are the first and last line of an entry,
   `time` is in UTC, `class`, `file` and `line` belong to the outer exception. `zone` is the zone of a
-  shop whose log names none; it becomes the `timezone` of the source.
+  shop whose log names none, given to the agent as `timezone`.
 - `known-failures.list`: checks that fail today, as `<sample>/<check>`. A check that starts to pass
   must be taken off.
 
@@ -22,7 +22,10 @@ own collector. All of them come from throwaway shops and test containers with in
 
 The Magento samples were written by Magento's own logger classes, without a shop.
 
-## Capture again
+## Capture
+
+These scripts made the Magento, nginx and Apache 2.4.57 samples. The other samples were copied by
+hand from throwaway containers; `shop.sh` captures the older shop versions the same way.
 
 ```bash
 test/bench/samples/capture/magento.sh /tmp/capture/magento

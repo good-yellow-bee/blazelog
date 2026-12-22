@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -50,7 +51,7 @@ func main() {
 		log.Fatal(err)
 	}
 	all := append(cases, webCases...)
-	if err := checkNames(all, known); err != nil {
+	if err := errors.Join(checkNames(all, known), ledger.CheckKinds(known)); err != nil {
 		log.Fatal(err)
 	}
 	var selected []testCase
@@ -98,7 +99,7 @@ func main() {
 }
 
 // checkNames refuses repeated cases and list entries without a case.
-func checkNames(all []testCase, known map[string]bool) error {
+func checkNames(all []testCase, known map[string][]string) error {
 	names := map[string]bool{}
 	for _, c := range all {
 		if names[c.name] {
@@ -114,17 +115,10 @@ func checkNames(all []testCase, known map[string]bool) error {
 	return nil
 }
 
-func runCase(index int, c testCase, db clickhouse, work, out string, known bool) (o outcome) {
+func runCase(index int, c testCase, db clickhouse, work, out string, known []string) (o outcome) {
 	o.name = c.name
 	var e *env
 	defer func() {
-		if e != nil {
-			e.close()
-			if err := e.keepLogs(out); err != nil {
-				log.Printf("%s: %v", c.name, err)
-			}
-			o.note = strings.Join(append(e.notes, o.note), "; ")
-		}
 		if p := recover(); p != nil {
 			f, ok := p.(failure)
 			if !ok {
@@ -132,21 +126,19 @@ func runCase(index int, c testCase, db clickhouse, work, out string, known bool)
 			}
 			o.red, o.verdict, o.note = true, "BROKEN", f.err.Error()
 		}
+		if e != nil {
+			e.close()
+			if err := e.keepLogs(out); err != nil {
+				log.Printf("%s: %v", c.name, err)
+			}
+			o.note = strings.Join(append(e.notes, o.note), "; ")
+		}
 	}()
 	e = newEnv(index, c.name, db, work)
 	c.run(e)
 	o.res = e.result()
 	o.note = o.res.Example
-	switch ok := o.res.OK(); {
-	case ok && known:
-		o.red, o.verdict = true, "PASSES, take it off the list"
-	case ok:
-		o.verdict = "ok"
-	case known:
-		o.verdict = "known failure"
-	default:
-		o.red, o.verdict = true, "FAILED"
-	}
+	o.verdict, o.red = ledger.Verdict(o.res, known)
 	return o
 }
 

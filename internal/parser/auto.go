@@ -56,7 +56,29 @@ func (p *autoParser) CanParse(line string) bool {
 
 // IsStartOfEntry returns true if the line begins an entry of any format.
 func (p *autoParser) IsStartOfEntry(line string) bool {
-	return p.CanParse(line)
+	for _, member := range p.parsers {
+		if multi, ok := member.(MultiLineParser); ok {
+			if multi.IsStartOfEntry(line) {
+				return true
+			}
+		} else if member.CanParse(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// startsAfter asks the parser of the open entry.
+func (p *autoParser) startsAfter(first, line string, starts bool) bool {
+	for _, member := range p.parsers {
+		if member.CanParse(first) {
+			if c, ok := member.(contextual); ok {
+				return c.startsAfter(first, line, starts)
+			}
+			return starts
+		}
+	}
+	return starts || !p.IsStartOfEntry(first)
 }
 
 // ParseMultiLine parses the lines of one entry.

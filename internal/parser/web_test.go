@@ -72,6 +72,10 @@ func TestAccessLogs(t *testing.T) {
 			map[string]any{"request_time": 0.25}},
 		{"nginx with other values", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" rt=0.1 uct="-"`, "GET /a 200", models.LevelInfo,
 			map[string]any{"request_time": nil, "http_x_forwarded_for": nil}},
+		{"nginx with another quoted value", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" "shop.example.com"`, "GET /a 200", models.LevelInfo,
+			map[string]any{"http_x_forwarded_for": nil}},
+		{"nginx without a size", "nginx", head + `"GET /a HTTP/1.1" 304 - "-" "curl/8"`, "GET /a 304", models.LevelInfo,
+			map[string]any{"body_bytes_sent": 0}},
 		{"nginx broken request", "nginx", head + `"\x16\x03\x01 a b" 400 157 "-" "-" "-"`, `\x16\x03\x01 a b 400`, models.LevelWarning,
 			map[string]any{"request": `\x16\x03\x01 a b`, "method": nil}},
 		{"nginx empty request", "nginx", head + `"" 400 0 "-" "-"`, "- 400", models.LevelWarning, nil},
@@ -84,6 +88,10 @@ func TestAccessLogs(t *testing.T) {
 		{"apache letters as codes", "apache", head + `"GET /a HTTP/1.1" 200 5 "-" "za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87"`, "GET /a 200", models.LevelInfo,
 			map[string]any{"http_user_agent": "zażółć"}},
 		{"apache broken request", "apache", head + `"GARBAGE" 400 527 "-" "-"`, "GARBAGE 400", models.LevelWarning, nil},
+		{"apache with virtual host", "apache", "shop.example.com:80 " + head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8"`, "GET /a 200", models.LevelInfo,
+			map[string]any{"vhost": "shop.example.com:80", "remote_host": "192.0.2.1", "ident": nil, "remote_user": nil}},
+		{"apache IPv6 client and user with space", "apache", `2001:db8::1 - jan nowak [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5`, "GET /a 200", models.LevelInfo,
+			map[string]any{"vhost": nil, "remote_host": "2001:db8::1", "remote_user": "jan nowak"}},
 		{"apache with byte counts", "apache", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" 120 340`, "GET /a 200", models.LevelInfo, nil},
 	}
 	for _, tt := range tests {
@@ -126,6 +134,10 @@ func TestErrorLogs(t *testing.T) {
 			"(13)Permission denied: AH00035: access denied", "", map[string]any{"client_ip": "192.0.2.1"}},
 		{"apache with source file", "apache-error", "[Tue Dec 22 20:50:04 2026] [authz_core:error] [pid 18:tid 19] mod_authz_core.c(815): [client 192.0.2.1:5] AH01626: granted",
 			"mod_authz_core.c(815): AH01626: granted", "", map[string]any{"client_ip": "192.0.2.1"}},
+		{"apache with resolver error", "apache-error", "[Tue Dec 22 20:50:04 2026] [proxy:error] [pid 18:tid 19] (EAI 2)Name or service not known: more: [client 192.0.2.1:5] AH00898: x",
+			"(EAI 2)Name or service not known: more: AH00898: x", "", map[string]any{"client_ip": "192.0.2.1"}},
+		{"apache reason without client", "apache-error", "[Tue Dec 22 20:50:04 2026] [proxy:error] [pid 18:tid 19] (111)Connection refused: AH00957: x",
+			"(111)Connection refused: AH00957: x", "", map[string]any{"client_ip": nil}},
 		{"apache 2.2", "apache-error", "[Tue Dec 22 20:50:04 2026] [error] [client 2001:db8::1] boom", "boom", "", map[string]any{"client_ip": "2001:db8::1", "client_port": nil}},
 		{"apache control code stays", "apache-error", apache + `a\x1b[31mb`, `a\x1b[31mb`, "", nil},
 		{"apache error log as apache", "apache", apache + "boom", "boom", "", nil},
@@ -150,10 +162,50 @@ func TestErrorLogs(t *testing.T) {
 	}
 }
 
-func TestStrayLineKeepsAccessEntry(t *testing.T) {
-	entry := parseEntry(t, mustNew(t, "nginx", nil), `192.0.2.1 - - [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 500 5`+"\nstray")
-	if entry.Message != "GET /a 500" || entry.GetFieldString("stack_trace") != "stray" {
-		t.Errorf("got %q, trace %q", entry.Message, entry.GetFieldString("stack_trace"))
+func TestStartsEntryDependsOnOpenEntry(t *testing.T) {
+	const access = `192.0.2.1 - - [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5`
+	const nginxError = "2026/12/22 20:50:04 [error] 24#24: *1 boom"
+	const json = `{"status":500}`
+	tests := []struct {
+		name, types, first, line string
+		starts                   bool
+	}{
+		{"after an access entry", "nginx apache auto", access, json, true},
+		{"after a line nobody knows", "nginx apache auto", json, json, true},
+		{"after an error entry", "nginx auto", nginxError, "#0 {main}", false},
+		{"access entry with an unknown end", "nginx auto", nginxError, access + ` 0.3 "-" "curl"`, true},
+		{"nothing open", "nginx auto", "", json, false},
+		{"message without PHP in front", "wordpress auto", "[22-Dec-2026 10:00:00 UTC] PHP Warning:  x", "[22-Dec-2026 10:00:05 UTC] Payment failed", true},
+		{"trace of a line no parser reads", "auto", "[22-Dec-2026 10:00:05 UTC] Payment failed", "#0 {main}", false},
+	}
+	for _, tt := range tests {
+		for _, typ := range strings.Fields(tt.types) {
+			if got := StartsEntry(mustNew(t, typ, nil).(MultiLineParser), tt.first, tt.line); got != tt.starts {
+				t.Errorf("%s, %s: starts = %v", typ, tt.name, got)
+			}
+		}
+	}
+}
+
+func TestCustomParsersKeepTheirOrderAndNames(t *testing.T) {
+	registry := NewRegistry()
+	config := func(name string) CustomParserConfig {
+		return CustomParserConfig{Name: name, Pattern: "^(?P<message>.*)$", MessageField: "message"}
+	}
+	if err := RegisterCustomParsers(registry, []CustomParserConfig{config("z"), config("a"), config("m")}); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		names := ""
+		for _, p := range registry.All() {
+			names += p.Name()
+		}
+		if first, _ := registry.AutoDetect("x"); names != "zam" || first.Name() != "z" {
+			t.Fatalf("order %s, first %s", names, first.Name())
+		}
+	}
+	if err := RegisterCustomParsers(registry, []CustomParserConfig{config("auto")}); err == nil {
+		t.Error("the name auto is taken by detection")
 	}
 }
 

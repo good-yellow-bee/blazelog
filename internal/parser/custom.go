@@ -104,7 +104,6 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 	return p, nil
 }
 
-// withOptions returns a copy of the parser with other options.
 func (p *CustomParser) withOptions(opts *Options) *CustomParser {
 	c := *p
 	c.BaseParser = NewBaseParser(opts)

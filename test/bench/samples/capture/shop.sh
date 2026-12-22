@@ -63,10 +63,10 @@ prestashop() { # image tag
 }
 
 shopware() {
-  # The image is shared with other work: used as it is, never built or pulled here.
+  # SHOPWARE_IMAGE: a local image with an installed-on-start Shopware 6.6.10.34; it is not pulled or built here.
   run --pull never -e APP_ENV=prod -e APP_URL=http://localhost:8000 -e APP_SECRET=throwaway-0123456789abcdef0123456789abcdef \
     -e INSTANCE_ID=throwaway -e DATABASE_URL=mysql://root:throwaway@db:3306/shop -e MAILER_DSN=null://null \
-    -e SHOPWARE_HTTP_CACHE_ENABLED=0 -e SHOPWARE_DISABLE_UPDATE_CHECK=1 shopagent-shopware:6.6.10.34
+    -e SHOPWARE_HTTP_CACHE_ENABLED=0 -e SHOPWARE_DISABLE_UPDATE_CHECK=1 "${SHOPWARE_IMAGE:?}"
   wait_for 300 inside curl -sf -o /dev/null http://localhost:8000/
   sql() { docker exec "$name-db" mariadb -uroot -pthrowaway shop -e "$1"; }
   sql 'RENAME TABLE category_translation TO category_translation_away'

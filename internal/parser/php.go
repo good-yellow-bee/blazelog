@@ -22,12 +22,18 @@ var (
 	phpColon  = regexp.MustCompile(` in (\S+\.php):(\d+)`)
 
 	fpmLevel = regexp.MustCompile(`^(DEBUG|NOTICE|WARNING|ERROR|ALERT): (.*)$`)
-	// fpmStart matches PHP-FPM output without a time, as it is in a container. Only texts that
-	// PHP-FPM writes count, so a line of a message such as "ERROR: x" does not split it.
-	fpmStart  = regexp.MustCompile(`^(?:DEBUG|NOTICE|WARNING|ERROR|ALERT): (?:PHP message: |\[pool |fpm is |ready to |systemd |using inherited |configuration file |failed |unable |Terminating|Finishing|Reloading|exiting)`)
-	fpmPool   = regexp.MustCompile(`^\[pool ([^\]]+)\] (.*)$`)
-	fpmChild  = regexp.MustCompile(`^child \d+ said into std(?:out|err): "(.*?)"?$`)
-	fpmAccess = regexp.MustCompile(`^(\S+) - (\S*) (\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}) "(\S+) ([^"]*)" (\d{3})(?: .*)?$`)
+	// fpmCaller is what log_level = debug puts before a text: "pid 8, fpm_init(), line 83: "
+	fpmCaller = regexp.MustCompile(`^(?:pid \d+, )?\S+\(\), line \d+: +`)
+	// fpmStart matches what a PHP-FPM worker writes, which has no time. Only its known texts
+	// count, so a line of a message such as "ERROR: x" does not split it.
+	fpmStart = regexp.MustCompile(`^(?:DEBUG|NOTICE|WARNING|ERROR|ALERT): (?:\S+\(\), line \d+: +)?(?:PHP message: |Access to the script |\[pool |failed to |unable to )`)
+	fpmPool  = regexp.MustCompile(`^\[pool ([^\]]+)\] (.*)$`)
+	fpmChild = regexp.MustCompile(`^child \d+ said into std(?:out|err): "(.*?)"?$`)
+	// fpmWorker matches a line of a worker that PHP-FPM wrapped (decorate_workers_output = yes).
+	fpmWorker = regexp.MustCompile(`^\[([^\]]+)\] WARNING: (?:pid \d+, \S+\(\), line \d+: )?(\[pool [^\]]+\] child \d+) said into stderr: "(.*?)"?$`)
+	// recordStart matches the first line of a record that a program writes to stderr by itself.
+	recordStart = regexp.MustCompile(`^(?:\[\d|\{")`)
+	fpmAccess   = regexp.MustCompile(`^(\S+) - (\S*) (\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}) "(\S+) ([^"]*)" (\d{3})(?: .*)?$`)
 )
 
 // zones caches loaded time zones; names that do not exist are not kept, so it stays small.
@@ -115,6 +121,29 @@ func (p *phpParser) ParseWithContext(_ context.Context, line string) (*models.Lo
 	return p.ParseMultiLine([]string{line})
 }
 
+// startsAfter keeps the lines of one PHP message together, which PHP-FPM wraps one by one.
+func (p *phpParser) startsAfter(first, line string, starts bool) bool {
+	return starts && !p.continuesMessage(first, line)
+}
+
+// continuesMessage returns true for a line of the same worker at the same moment that is no
+// record of its own.
+func (p *phpParser) continuesMessage(first, line string) bool {
+	open, next := fpmWorker.FindStringSubmatch(first), fpmWorker.FindStringSubmatch(line)
+	if open == nil || next == nil || open[2] != next[2] || !strings.Contains(open[3], "PHP message: ") {
+		return false
+	}
+	if fpmStart.MatchString(next[3]) || recordStart.MatchString(next[3]) {
+		return false
+	}
+	began, err := time.Parse(phpTimeFormat, open[1])
+	if err != nil {
+		return false
+	}
+	at, err := time.Parse(phpTimeFormat, next[1])
+	return err == nil && at.Sub(began) < 2*time.Second
+}
+
 // ParseMultiLine parses the lines of one entry.
 func (p *phpParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
 	if len(lines) == 0 || lines[0] == "" {
@@ -141,8 +170,18 @@ func (p *phpParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
 			return nil, err
 		}
 	}
-	setPHPLocation(entry, lines)
-	setTrace(entry, lines[1:])
+	trace := make([]string, 0, len(lines))
+	for _, line := range lines[1:] {
+		if m := fpmWorker.FindStringSubmatch(line); m != nil {
+			line = m[3]
+		}
+		trace = append(trace, line)
+	}
+	for len(trace) > 0 && trace[len(trace)-1] == "" {
+		trace = trace[:len(trace)-1]
+	}
+	setPHPLocation(entry, append([]string{entry.Message}, trace...))
+	setTrace(entry, trace)
 
 	p.ApplyOptions(entry, strings.Join(lines, "\n"))
 	return entry, nil
@@ -152,7 +191,7 @@ func (p *phpParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
 func setPHPMessage(entry *models.LogEntry, text string) {
 	takeLevel := func() {
 		if m := fpmLevel.FindStringSubmatch(text); m != nil {
-			entry.Level, text = fpmLevelToLogLevel(m[1]), m[2]
+			entry.Level, text = fpmLevelToLogLevel(m[1]), fpmCaller.ReplaceAllString(m[2], "")
 		}
 	}
 	takeLevel()

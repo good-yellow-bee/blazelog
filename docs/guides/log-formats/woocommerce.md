@@ -50,7 +50,7 @@ The log names its time zone, so `timezone` is not needed.
 |-------|------|-------------|
 | `woocommerce_level` | string | Original level |
 | `context` | object | The JSON after `CONTEXT:` |
-| `context_text` | string | The same as text, if it is not valid JSON (WooCommerce removes backslashes) |
+| `context_text` | string | The same as text, if it is not valid JSON, as in an entry cut for its length |
 | `php_file`, `php_line` | string | Place of the error, if the message names one |
 | `stack_trace` | string | Further lines of the message, else the backtrace from the context |
 

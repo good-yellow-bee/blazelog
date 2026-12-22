@@ -114,6 +114,7 @@ sources:
 | Field | Type | Description |
 |-------|------|-------------|
 | `remote_host` | string | Client IP address |
+| `vhost` | string | `host:port` in front of the line (Debian's `other_vhosts_access.log`) |
 | `ident` | string | RFC 1413 identity (usually "-") |
 | `remote_user` | string | Authenticated user |
 | `method` | string | HTTP method |

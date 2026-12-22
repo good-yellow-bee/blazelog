@@ -1,0 +1,31 @@
+[22-Dec-2026 22:18:57] NOTICE: fpm is running, pid 9
+[22-Dec-2026 22:18:57] NOTICE: ready to handle connections
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "NOTICE: PHP message: PHP Warning:  something odd in /cap/www/w.php on line 7"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught RuntimeException: Zażółć gęślą jaźń in /cap/www/w.php:2"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "Stack trace:"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "#0 /cap/www/w.php(4): deep('Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 g\xC4\x99\xC5...')"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "#1 {main}"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "  thrown in /cap/www/w.php on line 2"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught RuntimeException: first line"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "second line"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "fourth line in /cap/www/w.php:2"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "Stack trace:"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "#0 /cap/www/w.php(5): deep('first line\nseco...')"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "#1 {main}"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "  thrown in /cap/www/w.php on line 2"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "NOTICE: PHP message: custom message"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught RuntimeException: a "quoted" text in /cap/www/w.php:2"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "Stack trace:"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "#0 /cap/www/w.php(6): deep('a "quoted" text')"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "#1 {main}"
+[22-Dec-2026 22:18:58] WARNING: [pool www] child 11 said into stderr: "  thrown in /cap/www/w.php on line 2"
+[22-Dec-2026 22:19:01] WARNING: [pool www] child 11 said into stderr: "one"
+[22-Dec-2026 22:19:01] WARNING: [pool www] child 11 said into stderr: "two"
+[22-Dec-2026 22:19:01] WARNING: [pool www] child 11 said into stderr: "no line end"
+[22-Dec-2026 22:19:01] NOTICE: [pool www] child 11 exited with code 0 after 3.976306 seconds from start
+[22-Dec-2026 22:19:01] NOTICE: [pool www] child 22 started
+[22-Dec-2026 22:19:01] WARNING: [pool www] child 22 said into stderr: "[2026-12-22T22:10:43.1+00:00] app.ERROR: boom [] []"
+[22-Dec-2026 22:19:01] WARNING: [pool www] child 22 said into stderr: "{"message":"a \"b\" c","n":1}"
+[22-Dec-2026 22:19:01] WARNING: [pool www] child 22 said into stderr: "NOTICE: Access to the script '/cap/www/w.txt' has been denied (see security.limit_extensions)"
+[22-Dec-2026 22:19:02] NOTICE: Terminating ...
+[22-Dec-2026 22:19:02] NOTICE: exiting, bye-bye!

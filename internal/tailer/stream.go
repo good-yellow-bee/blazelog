@@ -56,7 +56,6 @@ type stream struct {
 
 // replacedContent is kept for a while to recognize late copies of it.
 type replacedContent struct {
-	path string
 	mark position.Position
 	// waiting is the stream with what was read last, until it is given up; nil after that.
 	waiting *stream

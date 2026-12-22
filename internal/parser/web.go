@@ -57,15 +57,18 @@ func (p *webParser) IsStartOfEntry(line string) bool {
 	return p.errors.IsStartOfEntry(line) || accessStart.MatchString(line)
 }
 
+// startsAfter keeps lines apart that follow an access log line: only errors have further lines.
+func (p *webParser) startsAfter(first, _ string, starts bool) bool {
+	return starts || !p.errors.IsStartOfEntry(first)
+}
+
 // ParseMultiLine parses the lines of one entry.
 func (p *webParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
 	if len(lines) == 0 {
 		return nil, ErrEmptyLine
 	}
-	// Access logs have no such entries; a stray line after a good one must not spoil it.
-	if entry, err := p.access.Parse(lines[0]); err == nil {
-		setTrace(entry, lines[1:])
-		return entry, nil
+	if len(lines) == 1 {
+		return p.Parse(lines[0])
 	}
 	return p.errors.ParseMultiLine(lines)
 }

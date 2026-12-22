@@ -36,8 +36,13 @@ func TestShopLogs(t *testing.T) {
 		{"woocommerce", "woocommerce", `2026-12-22T19:50:04+00:00 CRITICAL Uncaught Boom in /srv/x.php:3 CONTEXT: {"error":{"line":3},"backtrace":["#0 /srv/y.php(1): a()","#1 {main}"]}`,
 			"Uncaught Boom in /srv/x.php:3", "#0 /srv/y.php(1): a()\n#1 {main}", models.LevelFatal, map[string]any{"php_file": "/srv/x.php", "php_line": "3"}},
 		{"woocommerce with line breaks", "woocommerce", "2026-12-22T19:50:04+00:00 ERROR Płatność odrzucona\ndruga CONTEXT: {\"order_id\":12}", "Płatność odrzucona", "druga", models.LevelError, nil},
-		{"woocommerce with broken JSON", "woocommerce", `2026-12-22T19:50:04+00:00 NOTICE x CONTEXT: {"a":"b"c"}`, "x", "", models.LevelInfo,
-			map[string]any{"context_text": `{"a":"b"c"}`, "context": nil}},
+		{"woocommerce with broken JSON", "woocommerce", `2026-12-22T19:50:04+00:00 NOTICE x CONTEXT: {"a":"b [cut by blazelog: 5 bytes left out]`, "x", "", models.LevelInfo,
+			map[string]any{"context_text": `{"a":"b [cut by blazelog: 5 bytes left out]`, "context": nil}},
+		{"woocommerce with the word in the message", "woocommerce", `2026-12-22T19:50:04+00:00 ERROR Word CONTEXT: in text CONTEXT: {"a":1}`, "Word CONTEXT: in text", "", models.LevelError,
+			map[string]any{"context_text": nil}},
+		{"woocommerce with only the word", "woocommerce", "2026-12-22T19:50:04+00:00 ERROR Word CONTEXT: in text", "Word CONTEXT: in text", "", models.LevelError,
+			map[string]any{"context_text": nil}},
+		{"woocommerce 8 trace", "woocommerce", `2026-12-22T19:50:04+00:00 CRITICAL x CONTEXT: {"backtrace":["","#0 {main}"]}`, "x", "#0 {main}", models.LevelFatal, nil},
 		{"wordpress in the shop's zone", "wordpress", "[22-Dec-2026 20:50:04 Europe/Warsaw] PHP Fatal error:  one\ntwo in /srv/x.php:3\nStack trace:\n#0 {main}",
 			"one", "two in /srv/x.php:3\nStack trace:\n#0 {main}", models.LevelFatal, map[string]any{"php_file": "/srv/x.php", "timezone": "Europe/Warsaw"}},
 		{"wordpress with an offset", "wordpress", "[22-Dec-2026 20:50:04 +01:00] WordPress database error x", "WordPress database error x", "", models.LevelError, nil},
@@ -48,6 +53,13 @@ func TestShopLogs(t *testing.T) {
 		{"fpm log", "php", "[22-Dec-2026 20:50:04] NOTICE: fpm is running, pid 1", "fpm is running, pid 1", "", models.LevelInfo, nil},
 		{"fpm worker output", "php", `[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  x in /srv/x.php:3"`,
 			"x in /srv/x.php:3", "", models.LevelFatal, map[string]any{"pool": "www", "php_file": "/srv/x.php"}},
+		{"fpm wrapped trace", "php", `[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught Boom: a "b" in /srv/x.php:3"
+[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "Stack trace:"
+[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "#0 /srv/x.php(6): deep('a "b"')"
+[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: ""`,
+			`Uncaught Boom: a "b" in /srv/x.php:3`, "Stack trace:\n#0 /srv/x.php(6): deep('a \"b\"')", models.LevelFatal, map[string]any{"php_file": "/srv/x.php", "php_line": "3"}},
+		{"fpm at debug level", "php", "[22-Dec-2026 20:50:04.333554] NOTICE: pid 9, fpm_children_make(), line 479: [pool www] child 21 started", "child 21 started", "", models.LevelInfo,
+			map[string]any{"pool": "www"}},
 		{"fpm access", "php", `192.0.2.1 -  22/Dec/2026:19:50:04 +0000 "GET /err.php" 500`, "GET /err.php 500", "", models.LevelError,
 			map[string]any{"status": 500, "request_uri": "/err.php"}},
 	}
@@ -79,6 +91,40 @@ func TestFPMOutputWithoutTimeGetsTheTimeOfReading(t *testing.T) {
 	}
 	if p.(MultiLineParser).IsStartOfEntry("ERROR: two") {
 		t.Error("a line of a message starts an entry")
+	}
+}
+
+func TestFPMWrappedLinesOfOneMessageStayTogether(t *testing.T) {
+	const head = "[22-Dec-2026 22:12:48] WARNING: [pool www] child 11 said into stderr: "
+	const first = head + `"NOTICE: PHP message: PHP Fatal error:  Uncaught Boom: one"`
+	tests := []struct {
+		name, first, line string
+		starts            bool
+	}{
+		{"line of the message", first, head + `"two in /srv/x.php:2"`, false},
+		{"empty line", first, head + `""`, false},
+		{"a second later", first, strings.Replace(head, "48]", "49]", 1) + `"#0 {main}"`, false},
+		{"text like a level", first, head + `"ERROR: two"`, false},
+		{"debug level", "[22-Dec-2026 22:12:48.1] WARNING: pid 8, (null)(), line 0: [pool www] child 11 said into stderr: \"NOTICE: sapi_cgi_log_message(), line 632: PHP message: one\"",
+			"[22-Dec-2026 22:12:48.2] WARNING: pid 8, (null)(), line 0: [pool www] child 11 said into stderr: \"two\"", false},
+		{"next message", first, first, true},
+		{"next message, debug level", first, head + `"NOTICE: sapi_cgi_log_message(), line 632: PHP message: x"`, true},
+		{"message of the worker", first, head + `"NOTICE: Access to the script '/srv/x.txt' has been denied"`, true},
+		{"record of the program", first, head + `"[2026-12-22T22:10:43+00:00] app.ERROR: boom"`, true},
+		{"JSON of the program", first, head + `"{"message":"boom"}"`, true},
+		{"later", first, strings.Replace(head, "48]", "50]", 1) + `"two"`, true},
+		{"other worker", first, strings.Replace(head, "child 11", "child 12", 1) + `"two"`, true},
+		{"PHP-FPM itself", first, "[22-Dec-2026 22:12:48] NOTICE: [pool www] child 11 started", true},
+		{"after a text of the program", head + `"one"`, head + `"two"`, true},
+		{"no open entry", "", head + `"two"`, true},
+	}
+	for _, typ := range []string{"php", "auto"} {
+		p := mustNew(t, typ, nil).(MultiLineParser)
+		for _, tt := range tests {
+			if got := StartsEntry(p, tt.first, tt.line); got != tt.starts {
+				t.Errorf("%s, %s: starts = %v", typ, tt.name, got)
+			}
+		}
 	}
 }
 
