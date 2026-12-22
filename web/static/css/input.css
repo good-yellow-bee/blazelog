@@ -3,6 +3,9 @@
 @source "../../../internal/web/templates/**/*.templ";
 @source "../../../internal/web/handlers/**/*.go";
 
+/* dark: follows the app's switch (class on <html>), not the system */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @layer base {
   :root {
     --app-bg: #f8fafc;

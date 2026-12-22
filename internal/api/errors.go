@@ -24,6 +24,7 @@ const (
 	ErrCodeRateLimited      = "RATE_LIMITED"
 	ErrCodeAccountLocked    = "ACCOUNT_LOCKED"
 	ErrCodeValidationFailed = "VALIDATION_FAILED"
+	ErrCodeNotAvailable     = "NOT_AVAILABLE"
 )
 
 // Standard errors

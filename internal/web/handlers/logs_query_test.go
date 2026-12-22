@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -109,5 +110,42 @@ func TestStreamLogs_StopsOnQueryTooLarge(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "event: close") {
 		t.Errorf("body = %q, want close event", rec.Body.String())
+	}
+}
+
+func TestListAndExport_UseTheSameFilters(t *testing.T) {
+	query := url.Values{
+		"q": {"timeout"}, "level": {"Error"}, "type": {"nginx"}, "source": {"web"}, "search_mode": {"phrase"},
+	}
+	filtered := func(path string, q url.Values) *http.Request {
+		req := logsRequest(context.Background(), path)
+		req.URL.RawQuery += "&" + q.Encode()
+		return req
+	}
+	expression := url.Values{"filter": {`level == "error"`}}
+
+	for _, q := range []url.Values{query, expression} {
+		var got []storage.LogFilter
+		store := &queryLogStorage{query: func(filter *storage.LogFilter) []*storage.LogRecord {
+			f := *filter
+			f.StartTime, f.EndTime, f.Limit = time.Time{}, time.Time{}, 0
+			got = append(got, f)
+			return nil
+		}}
+		h := NewHandler(nil, store, nil, "csrf")
+		h.GetLogsData(httptest.NewRecorder(), filtered("/logs/data", q))
+		h.ExportLogs(httptest.NewRecorder(), filtered("/logs/export", q))
+
+		if len(got) != 2 || !reflect.DeepEqual(got[0], got[1]) {
+			t.Fatalf("filters differ: %+v", got)
+		}
+		if q.Has("filter") {
+			if got[1].FilterSQL == "" {
+				t.Error("filter expression is not applied")
+			}
+		} else if f := got[1]; f.MessageContains != "timeout" || f.Level != "error" || f.Type != "nginx" ||
+			f.Source != "web" || f.SearchMode != storage.SearchModePhrase {
+			t.Errorf("filter = %+v", f)
+		}
 	}
 }

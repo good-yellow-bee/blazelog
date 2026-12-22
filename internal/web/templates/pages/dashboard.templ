@@ -3,6 +3,8 @@ package pages
 
 import (
 	"fmt"
+	"github.com/good-yellow-bee/blazelog/internal/features"
+	"github.com/good-yellow-bee/blazelog/internal/web/templates/components"
 	"github.com/good-yellow-bee/blazelog/internal/web/templates/layouts"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
 )
@@ -16,7 +18,7 @@ type DashboardStats struct {
 
 templ Dashboard(user *session.Session, stats DashboardStats, csrfToken string, cspNonce string) {
 	@layouts.Base("Dashboard", user, csrfToken, cspNonce) {
-		<div x-data="dashboardController" x-init="init()" class="space-y-6">
+		<div x-data="dashboardController" class="space-y-6">
 			<!-- Header with Controls -->
 			<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
 				<h1 class="page-title">Dashboard</h1>
@@ -26,7 +28,10 @@ templ Dashboard(user *session.Session, stats DashboardStats, csrfToken string, c
 				</div>
 			</div>
 
-			<!-- Stats Cards with HTMX refresh -->
+			@components.ErrorText("loadError")
+			<p x-show="noProject" x-cloak x-text="noProjectText" class="panel-soft p-4 text-sm"></p>
+
+			<!-- Stats Cards -->
 			<div id="stats-cards">
 				<div id="stats-container">
 					@StatsCards(stats)
@@ -48,7 +53,7 @@ templ Dashboard(user *session.Session, stats DashboardStats, csrfToken string, c
 
 		<!-- ECharts CDN -->
 		<script nonce={ cspNonce } src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
-		@DashboardScript(cspNonce)
+		@DashboardScript(user.Role == "admin", cspNonce)
 	}
 }
 
@@ -58,8 +63,8 @@ templ TimeRangeSelector() {
 		<select
 			id="dashboard-time-range"
 			name="dashboard_time_range"
-			x-model="$store.dashboard.timeRange"
-			@change="refreshDashboard()"
+			x-model="timeRange"
+			@change="loadData()"
 			class="select-field text-sm"
 		>
 			<option value="15m">15 min</option>
@@ -78,7 +83,7 @@ templ AutoRefreshToggle() {
 		<select
 			id="dashboard-refresh-interval"
 			name="dashboard_refresh_interval"
-			x-model="$store.dashboard.refreshInterval"
+			x-model="refreshInterval"
 			@change="setRefreshInterval()"
 			class="select-field text-sm"
 		>
@@ -89,7 +94,7 @@ templ AutoRefreshToggle() {
 			<option value="300">5m</option>
 		</select>
 		<span
-			x-show="$store.dashboard.refreshInterval > 0"
+			x-show="refreshInterval > 0"
 			class="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"
 			title="Auto-refresh active"
 		></span>
@@ -98,11 +103,13 @@ templ AutoRefreshToggle() {
 
 // StatsCards renders the stats cards grid (HTMX partial)
 templ StatsCards(stats DashboardStats) {
-	<div class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4 stagger-grid">
+	<div class={ "grid grid-cols-1 gap-5 stagger-grid", templ.KV("sm:grid-cols-3", !features.Alerts), templ.KV("sm:grid-cols-2 lg:grid-cols-4", features.Alerts) }>
 		@StatCard("Total Logs", formatNumber(stats.TotalLogs), "blue", "chart")
 		@StatCard("Errors", formatNumber(stats.ErrorCount), "red", "error")
 		@StatCard("Warnings", formatNumber(stats.WarningCount), "yellow", "warning")
-		@StatCard("Active Alerts", formatNumber(stats.ActiveAlerts), "green", "bell")
+		if features.Alerts {
+			@StatCard("Active Alerts", formatNumber(stats.ActiveAlerts), "green", "bell")
+		}
 	</div>
 }
 
@@ -174,18 +181,17 @@ templ HTTPStatusChart() {
 	</div>
 }
 
-templ DashboardScript(cspNonce string) {
+templ DashboardScript(isAdmin bool, cspNonce string) {
 	<script nonce={ cspNonce }>
-	// Alpine.js store for dashboard state
 	document.addEventListener('alpine:init', () => {
-		Alpine.store('dashboard', {
-			timeRange: '24h',
-			refreshInterval: 30,
-			refreshTimer: null
-		});
-
 		Alpine.data('dashboardController', () => ({
 			charts: {},
+			timeRange: '24h',
+			refreshInterval: '30',
+			refreshTimer: null,
+			loadError: '',
+			noProject: false,
+			noProjectText: window.noProjectText,
 
 			init() {
 				this.initCharts();
@@ -254,27 +260,30 @@ templ DashboardScript(cspNonce string) {
 			},
 
 			async loadData() {
-				const range = Alpine.store('dashboard').timeRange;
+				const range = this.timeRange;
 				try {
-					const res = await fetch(`/dashboard/stats?range=${range}`);
-					if (!res.ok) throw new Error('Failed to fetch');
-					const data = await res.json();
+					const data = await (await request(`/dashboard/stats?range=${range}`)).json();
+					if (range !== this.timeRange) return; // another range was chosen meanwhile
+					this.loadError = '';
 					this.updateCharts(data);
 					this.updateStatsCards(data);
+					if (!{{ isAdmin }} && !data.total_logs) {
+						const projects = await (await request('/logs/projects')).json();
+						this.noProject = projects.length === 0;
+					} else {
+						this.noProject = false;
+					}
 				} catch (err) {
-					console.error('Failed to load dashboard data:', err);
+					this.loadError = err.message;
 				}
 			},
 
 			updateStatsCards(data) {
-				// Update stats via DOM (simpler than HTMX for this case)
 				const cards = document.querySelectorAll('#stats-container .text-lg');
-				if (cards.length >= 4) {
-					cards[0].textContent = this.formatNumber(data.total_logs || 0);
-					cards[1].textContent = this.formatNumber(data.error_count || 0);
-					cards[2].textContent = this.formatNumber(data.warning_count || 0);
-					cards[3].textContent = this.formatNumber(data.active_alerts || 0);
-				}
+				const values = [data.total_logs, data.error_count, data.warning_count, data.active_alerts];
+				cards.forEach((card, i) => {
+					card.textContent = this.formatNumber(values[i] || 0);
+				});
 			},
 
 			formatNumber(n) {
@@ -285,20 +294,19 @@ templ DashboardScript(cspNonce string) {
 
 			updateCharts(data) {
 				// Volume chart
-				if (data.volume && data.volume.length > 0) {
-					this.charts.volume.setOption({
-						xAxis: { data: data.volume.map(v => v.timestamp) },
-						series: [
-							{ data: data.volume.map(v => v.total_count) },
-							{ data: data.volume.map(v => v.error_count) }
-						]
-					});
-				}
+				const volume = data.volume || [];
+				this.charts.volume.setOption({
+					xAxis: { data: volume.map(v => v.timestamp) },
+					series: [
+						{ data: volume.map(v => v.total_count) },
+						{ data: volume.map(v => v.error_count) }
+					]
+				});
 
 				// Level chart
-				const infoCount = (data.total_logs || 0) - (data.error_count || 0) - (data.warning_count || 0) - (data.fatal_count || 0);
+				const otherCount = (data.total_logs || 0) - (data.error_count || 0) - (data.warning_count || 0) - (data.fatal_count || 0);
 				const levelData = [
-					{ value: Math.max(0, infoCount), name: 'Info', itemStyle: { color: '#38bdf8' } },
+					{ value: Math.max(0, otherCount), name: 'Other', itemStyle: { color: '#38bdf8' } },
 					{ value: data.warning_count || 0, name: 'Warning', itemStyle: { color: '#f59e0b' } },
 					{ value: data.error_count || 0, name: 'Error', itemStyle: { color: '#f43f5e' } },
 					{ value: data.fatal_count || 0, name: 'Fatal', itemStyle: { color: '#be123c' } }
@@ -309,12 +317,11 @@ templ DashboardScript(cspNonce string) {
 				});
 
 				// Sources chart
-				if (data.top_sources && data.top_sources.length > 0) {
-					this.charts.sources.setOption({
-						yAxis: { data: data.top_sources.map(s => s.source).reverse() },
-						series: [{ data: data.top_sources.map(s => s.count).reverse() }]
-					});
-				}
+				const sources = data.top_sources || [];
+				this.charts.sources.setOption({
+					yAxis: { data: sources.map(s => s.source).reverse() },
+					series: [{ data: sources.map(s => s.count).reverse() }]
+				});
 
 				// HTTP chart
 				if (data.http_stats) {
@@ -331,18 +338,10 @@ templ DashboardScript(cspNonce string) {
 				}
 			},
 
-			refreshDashboard() {
-				this.loadData();
-			},
-
 			setRefreshInterval() {
-				const store = Alpine.store('dashboard');
-				if (store.refreshTimer) {
-					clearInterval(store.refreshTimer);
-					store.refreshTimer = null;
-				}
-				if (store.refreshInterval > 0) {
-					store.refreshTimer = setInterval(() => this.loadData(), store.refreshInterval * 1000);
+				clearInterval(this.refreshTimer);
+				if (this.refreshInterval > 0) {
+					this.refreshTimer = setInterval(() => this.loadData(), this.refreshInterval * 1000);
 				}
 			}
 		}));

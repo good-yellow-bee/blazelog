@@ -9,7 +9,7 @@ import (
 
 templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 	@layouts.Base("Users", user, csrfToken, cspNonce) {
-		<div x-data="usersController" x-init="init()" class="space-y-6">
+		<div x-data="usersController" class="space-y-6">
 			<!-- Header -->
 			<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
 				<div>
@@ -54,6 +54,8 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 				</div>
 			</div>
 
+			@components.ErrorText("loadError")
+
 			<!-- Users Table -->
 			<div class="table-shell overflow-hidden">
 				<!-- Loading state -->
@@ -66,7 +68,7 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 				</div>
 
 				<!-- Empty state -->
-				<div x-show="!loading && filteredUsers.length === 0" class="p-8 text-center">
+				<div x-show="!loading && !loadError && filteredUsers.length === 0" class="p-8 text-center">
 					<svg class="mx-auto h-12 w-12 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/>
 					</svg>
@@ -108,6 +110,8 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 				"deleteUser()",
 				"'Delete User'",
 				"deleteUserConfirmText()",
+				"formError",
+				"saving",
 			)
 		</div>
 
@@ -128,7 +132,7 @@ templ UserCreateModal() {
 							name="create_user_username"
 							type="text"
 							autocomplete="username"
-							x-model="createForm.username"
+							x-model="createUsername"
 							class="input-field"
 							placeholder="johndoe"
 						/>
@@ -143,7 +147,7 @@ templ UserCreateModal() {
 							name="create_user_email"
 							type="email"
 							autocomplete="email"
-							x-model="createForm.email"
+							x-model="createEmail"
 							class="input-field"
 							placeholder="john@example.com"
 						/>
@@ -157,9 +161,9 @@ templ UserCreateModal() {
 							name="create_user_password"
 							type="password"
 							autocomplete="new-password"
-							x-model="createForm.password"
+							x-model="createPassword"
 							class="input-field"
-							placeholder="Min 8 characters"
+							placeholder="Min 12 characters"
 						/>
 						<p class="mt-1 text-xs text-slate-500">Uppercase, lowercase, number, and special character</p>
 					</div>
@@ -167,15 +171,15 @@ templ UserCreateModal() {
 					<!-- Role -->
 					<div>
 						<label for="create-user-role" class="label">Role <span class="text-red-500">*</span></label>
-						<select id="create-user-role" name="create_user_role" x-model="createForm.role" class="select-field">
+						<select id="create-user-role" name="create_user_role" x-model="createRole" class="select-field">
 							<option value="viewer">Viewer - Read-only access</option>
-							<option value="operator">Operator - Can manage alerts</option>
+							<option value="operator">Operator - Read-only access</option>
 							<option value="admin">Admin - Full access</option>
 						</select>
 					</div>
 
 					<!-- Error message -->
-					<div x-show="formError" class="p-3 bg-rose-50 text-rose-700 rounded-md text-sm" x-text="formError"></div>
+					@components.ErrorText("formError")
 				</div>
 			}
 			@components.ModalFooter() {
@@ -218,7 +222,7 @@ templ UserEditModal() {
 							id="edit-user-email"
 							name="edit_user_email"
 							type="email"
-							x-model="editForm.email"
+							x-model="editEmail"
 							class="input-field"
 						/>
 					</div>
@@ -226,9 +230,9 @@ templ UserEditModal() {
 					<!-- Role -->
 					<div>
 						<label for="edit-user-role" class="label">Role <span class="text-red-500">*</span></label>
-						<select id="edit-user-role" name="edit_user_role" x-model="editForm.role" class="select-field">
+						<select id="edit-user-role" name="edit_user_role" x-model="editRole" class="select-field">
 							<option value="viewer">Viewer - Read-only access</option>
-							<option value="operator">Operator - Can manage alerts</option>
+							<option value="operator">Operator - Read-only access</option>
 							<option value="admin">Admin - Full access</option>
 						</select>
 						<p x-show="isSelectedCurrentUser()" class="mt-1 text-xs text-amber-600">
@@ -237,7 +241,7 @@ templ UserEditModal() {
 					</div>
 
 					<!-- Error message -->
-					<div x-show="formError" class="p-3 bg-rose-50 text-rose-700 rounded-md text-sm" x-text="formError"></div>
+					@components.ErrorText("formError")
 				</div>
 			}
 			@components.ModalFooter() {
@@ -281,9 +285,9 @@ templ UserPasswordModal() {
 							name="reset_user_password"
 							type="password"
 							autocomplete="new-password"
-							x-model="passwordForm.password"
+							x-model="newPassword"
 							class="input-field"
-							placeholder="Min 8 characters"
+							placeholder="Min 12 characters"
 						/>
 						<p class="mt-1 text-xs text-slate-500">Uppercase, lowercase, number, and special character</p>
 					</div>
@@ -296,14 +300,14 @@ templ UserPasswordModal() {
 							name="reset_user_password_confirm"
 							type="password"
 							autocomplete="new-password"
-							x-model="passwordForm.confirm"
+							x-model="confirmPassword"
 							class="input-field"
 							placeholder="Re-enter password"
 						/>
 					</div>
 
 					<!-- Error message -->
-					<div x-show="formError" class="p-3 bg-rose-50 text-rose-700 rounded-md text-sm" x-text="formError"></div>
+					@components.ErrorText("formError")
 				</div>
 			}
 			@components.ModalFooter() {
@@ -325,11 +329,13 @@ templ UsersScript(currentUserID string, cspNonce string) {
 	<script nonce={ cspNonce }>
 		document.addEventListener('alpine:init', () => {
 			Alpine.data('usersController', () => ({
+				...formActions,
+
 				// Data
 				users: [],
 				filteredUsers: [],
 				loading: false,
-				saving: false,
+				loadError: '',
 				currentUserId: '{{ currentUserID }}',
 
 				// Filters
@@ -342,27 +348,16 @@ templ UsersScript(currentUserID string, cspNonce string) {
 				showPasswordModal: false,
 				showDeleteModal: false,
 				selectedUser: null,
-				formError: '',
 
-				// Create form
-				createForm: {
-					username: '',
-					email: '',
-					password: '',
-					role: 'viewer'
-				},
-
-				// Edit form
-				editForm: {
-					email: '',
-					role: ''
-				},
-
-				// Password form
-				passwordForm: {
-					password: '',
-					confirm: ''
-				},
+				// Fields. The strict build of Alpine binds x-model only to top-level names.
+				createUsername: '',
+				createEmail: '',
+				createPassword: '',
+				createRole: 'viewer',
+				editEmail: '',
+				editRole: '',
+				newPassword: '',
+				confirmPassword: '',
 
 				init() {
 					this.loadUsers();
@@ -370,15 +365,13 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 				async loadUsers() {
 					this.loading = true;
+					this.loadError = '';
 					try {
-						const res = await csrfFetch('/api/v1/users');
-						if (res.ok) {
-							const data = await res.json();
-							this.users = data.data || [];
-							this.filterUsers();
-						}
+						const res = await request('/api/v1/users');
+						this.users = (await res.json()).data || [];
+						this.filterUsers();
 					} catch (e) {
-						console.error('Failed to load users:', e);
+						this.loadError = e.message;
 					} finally {
 						this.loading = false;
 					}
@@ -551,175 +544,106 @@ templ UsersScript(currentUserID string, cspNonce string) {
 				},
 
 				openCreate() {
-					this.createForm = {
-						username: '',
-						email: '',
-						password: '',
-						role: 'viewer'
-					};
+					this.createUsername = '';
+					this.createEmail = '';
+					this.createPassword = '';
+					this.createRole = 'viewer';
 					this.formError = '';
 					this.showCreateModal = true;
 				},
 
 				openEdit(user) {
 					this.selectedUser = user;
-					this.editForm = {
-						email: user.email,
-						role: user.role
-					};
+					this.editEmail = user.email;
+					this.editRole = user.role;
 					this.formError = '';
 					this.showEditModal = true;
 				},
 
 				openPassword(user) {
 					this.selectedUser = user;
-					this.passwordForm = {
-						password: '',
-						confirm: ''
-					};
+					this.newPassword = '';
+					this.confirmPassword = '';
 					this.formError = '';
 					this.showPasswordModal = true;
 				},
 
 				openDelete(user) {
 					this.selectedUser = user;
+					this.formError = '';
 					this.showDeleteModal = true;
 				},
 
 				async createUser() {
-					this.formError = '';
-
-					// Validate
-					if (!this.createForm.username.trim()) {
+					if (!this.createUsername.trim()) {
 						this.formError = 'Username is required';
 						return;
 					}
-					if (!this.createForm.email.trim()) {
+					if (!this.createEmail.trim()) {
 						this.formError = 'Email is required';
 						return;
 					}
-					if (!this.createForm.password) {
+					if (!this.createPassword) {
 						this.formError = 'Password is required';
 						return;
 					}
-					const passwordError = this.validatePassword(this.createForm.password);
+					const passwordError = this.validatePassword(this.createPassword);
 					if (passwordError) {
 						this.formError = passwordError;
 						return;
 					}
 
-					this.saving = true;
-					try {
-						const res = await csrfFetch('/api/v1/users', {
-							method: 'POST',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify(this.createForm)
-						});
-
-						if (res.ok) {
-							this.showCreateModal = false;
-							this.loadUsers();
-						} else {
-							const data = await res.json();
-							this.formError = data.error?.message || 'Failed to create user';
-						}
-					} catch (e) {
-						this.formError = 'Network error. Please try again.';
-					} finally {
-						this.saving = false;
+					const body = {
+						username: this.createUsername,
+						email: this.createEmail,
+						password: this.createPassword,
+						role: this.createRole
+					};
+					if (await this.submit('/api/v1/users', 'POST', body)) {
+						this.showCreateModal = false;
+						this.loadUsers();
 					}
 				},
 
 				async updateUser() {
-					if (!this.selectedUser) return;
-					this.formError = '';
-
-					if (!this.editForm.email.trim()) {
+					if (!this.editEmail.trim()) {
 						this.formError = 'Email is required';
 						return;
 					}
 
-					this.saving = true;
-					try {
-						const res = await csrfFetch('/api/v1/users/' + this.selectedUser.id, {
-							method: 'PUT',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify(this.editForm)
-						});
-
-						if (res.ok) {
-							this.showEditModal = false;
-							this.loadUsers();
-						} else {
-							const data = await res.json();
-							this.formError = data.error?.message || 'Failed to update user';
-						}
-					} catch (e) {
-						this.formError = 'Network error. Please try again.';
-					} finally {
-						this.saving = false;
+					const body = { email: this.editEmail, role: this.editRole };
+					if (await this.submit('/api/v1/users/' + this.selectedUser.id, 'PUT', body)) {
+						this.showEditModal = false;
+						this.loadUsers();
 					}
 				},
 
 				async resetPassword() {
-					if (!this.selectedUser) return;
-					this.formError = '';
-
-					if (!this.passwordForm.password) {
+					if (!this.newPassword) {
 						this.formError = 'Password is required';
 						return;
 					}
-					const passwordError = this.validatePassword(this.passwordForm.password);
+					const passwordError = this.validatePassword(this.newPassword);
 					if (passwordError) {
 						this.formError = passwordError;
 						return;
 					}
-					if (this.passwordForm.password !== this.passwordForm.confirm) {
+					if (this.newPassword !== this.confirmPassword) {
 						this.formError = 'Passwords do not match';
 						return;
 					}
 
-					this.saving = true;
-					try {
-						// For admin resetting another user's password, use PUT /users/:id with password field
-						const res = await csrfFetch('/api/v1/users/' + this.selectedUser.id + '/password', {
-							method: 'PUT',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify({ password: this.passwordForm.password })
-						});
-
-						if (res.ok) {
-							this.showPasswordModal = false;
-							alert('Password reset successfully');
-						} else {
-							const data = await res.json();
-							this.formError = data.error?.message || 'Failed to reset password';
-						}
-					} catch (e) {
-						this.formError = 'Network error. Please try again.';
-					} finally {
-						this.saving = false;
+					const url = '/api/v1/users/' + this.selectedUser.id + '/password';
+					if (await this.submit(url, 'PUT', { password: this.newPassword })) {
+						this.showPasswordModal = false;
+						alert('Password reset successfully');
 					}
 				},
 
 				async deleteUser() {
-					if (!this.selectedUser) return;
-
-					try {
-						const res = await csrfFetch('/api/v1/users/' + this.selectedUser.id, {
-							method: 'DELETE'
-						});
-
-						if (res.ok) {
-							this.showDeleteModal = false;
-							this.selectedUser = null;
-							this.loadUsers();
-						} else {
-							const data = await res.json();
-							alert(data.error?.message || 'Failed to delete user');
-						}
-					} catch (e) {
-						alert('Network error. Please try again.');
+					if (await this.submit('/api/v1/users/' + this.selectedUser.id, 'DELETE')) {
+						this.showDeleteModal = false;
+						this.loadUsers();
 					}
 				}
 			}));

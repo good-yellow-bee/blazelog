@@ -9,6 +9,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -84,26 +85,10 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 
-	// Parse required start time
-	startStr := q.Get("start")
-	if startStr == "" {
-		http.Error(w, "start time is required", http.StatusBadRequest)
-		return
-	}
-	startTime, err := time.Parse(time.RFC3339, startStr)
+	filter, err := parseLogFilter(q)
 	if err != nil {
-		http.Error(w, "invalid start time format", http.StatusBadRequest)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-
-	// Parse end time (default: now)
-	endTime := time.Now()
-	if endStr := q.Get("end"); endStr != "" {
-		endTime, err = time.Parse(time.RFC3339, endStr)
-		if err != nil {
-			http.Error(w, "invalid end time format", http.StatusBadRequest)
-			return
-		}
 	}
 
 	// Parse pagination
@@ -127,73 +112,8 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse search mode
-	searchMode := storage.SearchModeToken
-	if modeStr := q.Get("search_mode"); modeStr != "" {
-		switch strings.ToLower(modeStr) {
-		case "substring":
-			searchMode = storage.SearchModeSubstring
-		case "phrase":
-			searchMode = storage.SearchModePhrase
-		}
-	}
-
-	// Parse DSL filter expression
-	var filterSQL string
-	var filterArgs []any
-	filterExpr := q.Get("filter")
-	if len(filterExpr) > maxFilterLength {
-		http.Error(w, fmt.Sprintf("filter too long (max %d chars)", maxFilterLength), http.StatusBadRequest)
-		return
-	}
-	if filterExpr != "" {
-		dsl := query.NewQueryDSL(query.DefaultFields)
-		parsed, parseErr := dsl.Parse(filterExpr)
-		if parseErr != nil {
-			http.Error(w, fmt.Sprintf("invalid filter: %v", parseErr), http.StatusBadRequest)
-			return
-		}
-
-		builder := query.NewSQLBuilder(query.DefaultFields)
-		result, buildErr := builder.Build(parsed)
-		if buildErr != nil {
-			http.Error(w, fmt.Sprintf("filter error: %v", buildErr), http.StatusBadRequest)
-			return
-		}
-		filterSQL = result.SQL
-		filterArgs = result.Args
-	}
-
-	// Build filter - DSL takes precedence over flat filters
-	level := strings.ToLower(q.Get("level"))
-	fileType := strings.ToLower(q.Get("type"))
-	source := q.Get("source")
-	messageContains := q.Get("q")
-	projectID := q.Get("project_id")
-
-	if filterExpr != "" {
-		level = ""
-		fileType = ""
-		source = ""
-		messageContains = ""
-	}
-
-	filter := &storage.LogFilter{
-		StartTime:       startTime,
-		EndTime:         endTime,
-		Level:           level,
-		Type:            fileType,
-		Source:          source,
-		MessageContains: messageContains,
-		SearchMode:      searchMode,
-		Limit:           perPage,
-		Offset:          (page - 1) * perPage,
-		OrderBy:         "timestamp",
-		OrderDesc:       true,
-		FilterExpr:      filterExpr,
-		FilterSQL:       filterSQL,
-		FilterArgs:      filterArgs,
-	}
+	filter.Limit = perPage
+	filter.Offset = (page - 1) * perPage
 
 	// Apply project access filtering
 	if h.storage != nil {
@@ -203,7 +123,7 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to get project access", http.StatusInternalServerError)
 			return
 		}
-		if err := access.ApplyToLogFilter(filter, projectID); err != nil {
+		if err := access.ApplyToLogFilter(filter, q.Get("project_id")); err != nil {
 			if errors.Is(err, middleware.ErrProjectAccessDenied) {
 				http.Error(w, "no access to project", http.StatusForbidden)
 				return
@@ -242,6 +162,63 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		log.Printf("json encode error: %v", err)
 	}
+}
+
+// parseLogFilter reads the time range and filters of the log viewer. Its errors
+// can be shown to the user.
+func parseLogFilter(q url.Values) (*storage.LogFilter, error) {
+	if q.Get("start") == "" {
+		return nil, errors.New("start time is required")
+	}
+	startTime, err := time.Parse(time.RFC3339, q.Get("start"))
+	if err != nil {
+		return nil, errors.New("invalid start time format")
+	}
+	endTime := time.Now()
+	if endStr := q.Get("end"); endStr != "" {
+		if endTime, err = time.Parse(time.RFC3339, endStr); err != nil {
+			return nil, errors.New("invalid end time format")
+		}
+	}
+
+	filter := &storage.LogFilter{
+		StartTime:  startTime,
+		EndTime:    endTime,
+		SearchMode: storage.SearchModeToken,
+		OrderBy:    "timestamp",
+		OrderDesc:  true,
+	}
+
+	// A filter expression takes precedence over the single filters.
+	if expr := q.Get("filter"); expr != "" {
+		if len(expr) > maxFilterLength {
+			return nil, fmt.Errorf("filter too long (max %d chars)", maxFilterLength)
+		}
+		parsed, err := query.NewQueryDSL(query.DefaultFields).Parse(expr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid filter: %w", err)
+		}
+		built, err := query.NewSQLBuilder(query.DefaultFields).Build(parsed)
+		if err != nil {
+			return nil, fmt.Errorf("filter error: %w", err)
+		}
+		filter.FilterExpr = expr
+		filter.FilterSQL = built.SQL
+		filter.FilterArgs = built.Args
+		return filter, nil
+	}
+
+	switch strings.ToLower(q.Get("search_mode")) {
+	case "substring":
+		filter.SearchMode = storage.SearchModeSubstring
+	case "phrase":
+		filter.SearchMode = storage.SearchModePhrase
+	}
+	filter.Level = strings.ToLower(q.Get("level"))
+	filter.Type = strings.ToLower(q.Get("type"))
+	filter.Source = q.Get("source")
+	filter.MessageContains = q.Get("q")
+	return filter, nil
 }
 
 func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
@@ -408,27 +385,10 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 
-	// Parse start time
-	startStr := q.Get("start")
-	if startStr == "" {
-		http.Error(w, "start time is required", http.StatusBadRequest)
-		return
-	}
-	startTime, err := time.Parse(time.RFC3339, startStr)
+	filter, err := parseLogFilter(q)
 	if err != nil {
-		http.Error(w, "invalid start time format", http.StatusBadRequest)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-
-	// Parse end time
-	endTime := time.Now()
-	if endStr := q.Get("end"); endStr != "" {
-		parsed, parseErr := time.Parse(time.RFC3339, endStr)
-		if parseErr != nil {
-			http.Error(w, "invalid end time format", http.StatusBadRequest)
-			return
-		}
-		endTime = parsed
 	}
 
 	// Parse format
@@ -446,19 +406,7 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build filter
-	projectID := q.Get("project_id")
-	filter := &storage.LogFilter{
-		StartTime:       startTime,
-		EndTime:         endTime,
-		Level:           strings.ToLower(q.Get("level")),
-		Type:            strings.ToLower(q.Get("type")),
-		Source:          q.Get("source"),
-		MessageContains: q.Get("q"),
-		Limit:           limit,
-		OrderBy:         "timestamp",
-		OrderDesc:       true,
-	}
+	filter.Limit = limit
 
 	// Apply project access filtering
 	if h.storage != nil {
@@ -468,7 +416,7 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to get project access", http.StatusInternalServerError)
 			return
 		}
-		if err := access.ApplyToLogFilter(filter, projectID); err != nil {
+		if err := access.ApplyToLogFilter(filter, q.Get("project_id")); err != nil {
 			if errors.Is(err, middleware.ErrProjectAccessDenied) {
 				http.Error(w, "no access to project", http.StatusForbidden)
 				return

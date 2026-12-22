@@ -1,4 +1,5 @@
-import { test, expect } from '../fixtures/auth';
+import { readFile } from 'fs/promises';
+import { test, expect, api, mockLogs } from '../fixtures/auth';
 
 test.describe('Log Viewer', () => {
   test.beforeEach(async ({ loginAs }) => {
@@ -18,7 +19,6 @@ test.describe('Log Viewer', () => {
     await page.goto('/logs');
     await expect(page.locator('#logs-search-query')).toBeVisible();
 
-    test.fail(true, 'Log search filter does not bind under Alpine CSP build');
     const reqPromise = page.waitForRequest(
       (req) => req.url().includes('/logs/data') && new URL(req.url()).searchParams.get('q') === 'timeout',
       { timeout: 3000 }
@@ -31,7 +31,6 @@ test.describe('Log Viewer', () => {
     await page.goto('/logs');
     await expect(page.locator('#logs-level-filter')).toBeVisible();
 
-    test.fail(true, 'Log level filter does not bind under Alpine CSP build');
     const reqPromise = page.waitForRequest(
       (req) => req.url().includes('/logs/data') && new URL(req.url()).searchParams.get('level') === 'error',
       { timeout: 3000 }
@@ -44,7 +43,6 @@ test.describe('Log Viewer', () => {
     await page.goto('/logs');
     await expect(page.locator('#logs-time-range')).toBeVisible();
 
-    test.fail(true, 'Log time range filter does not bind under Alpine CSP build');
     const reqPromise = page.waitForRequest(
       (req) => {
         if (!req.url().includes('/logs/data')) return false;
@@ -76,7 +74,6 @@ test.describe('Log Viewer', () => {
       await page.goto('/logs');
       await expect(page.locator(`#logs-project-filter option[value="${projectId}"]`)).toBeAttached();
 
-      test.fail(true, 'Log project filter does not bind under Alpine CSP build');
       const reqPromise = page.waitForRequest(
         (req) => req.url().includes('/logs/data') && new URL(req.url()).searchParams.get('project_id') === projectId,
         { timeout: 3000 }
@@ -89,4 +86,109 @@ test.describe('Log Viewer', () => {
       });
     }
   });
+
+  test('shop filter lists only entries of the shop and the export uses the same filters', async ({ page, request }) => {
+    const project = await api(request, 'POST', '/projects', { name: `E2E Shop ${Date.now()}` });
+    try {
+      const queries = await mockLogs(page, []);
+      let exported = new URLSearchParams();
+      await page.route('**/logs/export?*', (route) => {
+        exported = new URL(route.request().url()).searchParams;
+        return route.fulfill({ body: 'timestamp\n', contentType: 'text/csv' });
+      });
+
+      await page.goto('/logs');
+      await page.selectOption('#logs-project-filter', project.id);
+      await page.selectOption('#logs-level-filter', 'unknown');
+      await page.selectOption('#logs-time-range', '1h');
+      await page.click('text=Show Advanced');
+      await page.selectOption('#logs-type-filter', 'magento');
+      await page.selectOption('#logs-search-mode', 'phrase');
+      await page.fill('#logs-source-filter', 'web-1');
+      await page.fill('#logs-search-query', 'out of memory');
+      const filters = {
+        project_id: project.id, level: 'unknown', type: 'magento', search_mode: 'phrase', source: 'web-1', q: 'out of memory',
+      };
+      await expect.poll(() => Object.fromEntries(queries.at(-1) ?? [])).toMatchObject(filters);
+
+      await page.getByRole('button', { name: 'Export' }).first().click();
+      await expect(page.locator('#export-filter-summary')).toContainText(project.name);
+      await page.selectOption('#logs-export-format', 'csv');
+      await page.selectOption('#logs-export-limit', '500');
+      const download = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Export' }).last().click();
+      expect(await readFile(await (await download).path(), 'utf8')).toBe('timestamp\n');
+      expect(Object.fromEntries(exported)).toMatchObject({ ...filters, format: 'csv', limit: '500' });
+      const hours = (Date.parse(exported.get('end')!) - Date.parse(exported.get('start')!)) / 3600000;
+      expect(hours).toBe(1);
+    } finally {
+      await api(request, 'DELETE', `/projects/${project.id}`);
+    }
+  });
+
+  test('advanced filter replaces the single filters and shows its error', async ({ page }) => {
+    await page.goto('/logs');
+    await page.click('text=Show Advanced');
+    const sent = page.waitForRequest((req) => new URL(req.url()).searchParams.get('filter') === 'level ==');
+    await page.fill('#logs-advanced-filter', 'level ==');
+    await sent;
+    await expect(page.getByRole('alert').filter({ hasText: 'invalid filter' })).toBeVisible();
+
+    await page.fill('#logs-advanced-filter', 'level == "error"');
+    await expect(page.getByRole('alert').filter({ hasText: 'invalid filter' })).toHaveCount(0);
+    await page.click('text=Reset Filters');
+    await expect(page.locator('#logs-advanced-filter')).toHaveValue('');
+  });
+
+  test('a failed export shows its error in the window', async ({ page }) => {
+    await page.route('**/logs/export?*', (route) => route.fulfill({ status: 429, body: 'export rate limit exceeded, try again later' }));
+    await page.goto('/logs');
+    await page.getByRole('button', { name: 'Export' }).first().click();
+    await page.getByRole('button', { name: 'Export' }).last().click();
+    await expect(page.getByRole('alert').filter({ hasText: 'export rate limit exceeded' })).toBeVisible();
+  });
+
+  test('entry shows its stack trace, masking marks and unknown level', async ({ page }) => {
+    const trace = '#0 /var/www/app/Checkout.php(42): pay([card])\n#1 {main}';
+    await mockLogs(page, [{
+      id: '1', timestamp: new Date().toISOString(), level: 'unknown', type: 'magento', message: 'Payment failed for [email] <b>',
+      fields: { stack_trace: trace, code: 7 }, labels: { env: 'test' },
+    }]);
+    await page.goto('/logs');
+    const row = page.locator('#logs-tbody tr');
+    await expect(row).toContainText('UNKNOWN');
+    await expect(row).toContainText('Payment failed for [email] <b>');
+    await row.click();
+    await expect(page.locator('#log-stack-trace')).toHaveText(trace, { useInnerText: true });
+    await expect(page.getByText('"code": 7')).toBeVisible();
+    await expect(page.getByText('"code": 7')).not.toContainText('stack_trace');
+    await expect(page.getByText('env: test')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#log-stack-trace')).toHaveCount(0);
+  });
+
+  test('live reloads the list until it is switched off', async ({ page }) => {
+    await page.clock.install();
+    const queries = await mockLogs(page, []);
+    await page.goto('/logs');
+    await expect.poll(() => queries.length).toBe(1);
+    await page.click('text=Paused');
+    await expect.poll(() => queries.length).toBe(2);
+    await expect.poll(async () => {
+      await page.clock.runFor(5000);
+      return queries.length;
+    }).toBeGreaterThanOrEqual(4);
+    await page.click('text=Live');
+    const sent = queries.length;
+    await page.clock.runFor(15000);
+    expect(queries.length).toBe(sent);
+  });
+});
+
+test('an account without a project is told so', async ({ page, loginAsViewer }) => {
+  await page.route('**/logs/projects', (route) => route.fulfill({ json: [] }));
+  await loginAsViewer();
+  await expect(page.getByText('Your account has no project yet.')).toBeVisible();
+  await page.goto('/logs');
+  await expect(page.locator('#logs-tbody')).toContainText('Your account has no project yet.');
 });

@@ -27,7 +27,6 @@ templ Base(title string, user *session.Session, csrfToken string, cspNonce strin
 					}
 				})();
 			</script>
-			<script src="/static/vendor/htmx.min.js"></script>
 			<script defer src="/static/vendor/alpine-collapse.min.js"></script>
 			<script defer src="/static/vendor/alpine.csp.min.js"></script>
 			<script nonce={ cspNonce }>
@@ -40,6 +39,60 @@ templ Base(title string, user *session.Session, csrfToken string, cspNonce strin
 					}
 					return fetch(url, options);
 				};
+
+				// Sends a request and returns the answer when it succeeded.
+				// Otherwise throws an Error with a message for the user.
+				window.request = async function(url, options) {
+					let res;
+					try {
+						res = await csrfFetch(url, options);
+					} catch (e) {
+						throw new Error('Network error. Please try again.');
+					}
+					const signedOut = res.redirected && new URL(res.url).pathname === '/login';
+					if (res.status === 401 || signedOut) {
+						throw new Error('Your session has ended. Sign in again.');
+					}
+					if (res.ok) return res;
+					if (res.status === 403) {
+						throw new Error('You are not allowed to do this.');
+					}
+					const text = await res.text();
+					let message = '';
+					if ((res.headers.get('Content-Type') || '').includes('json')) {
+						message = JSON.parse(text).error?.message;
+					} else if (res.status < 500) {
+						message = text.trim();
+					}
+					throw new Error(message || 'The server could not complete the request. Please try again.');
+				};
+
+				// Shared by the Alpine.js controllers of pages with forms.
+				window.formActions = {
+					saving: false,
+					formError: '',
+
+					// Sends a change and shows its error at the form. Resolves with true on success.
+					async submit(url, method, body) {
+						this.formError = '';
+						this.saving = true;
+						try {
+							await request(url, {
+								method: method,
+								headers: { 'Content-Type': 'application/json' },
+								body: body && JSON.stringify(body)
+							});
+							return true;
+						} catch (e) {
+							this.formError = e.message;
+							return false;
+						} finally {
+							this.saving = false;
+						}
+					}
+				};
+
+				window.noProjectText = 'Your account has no project yet. Ask an administrator to add you to one.';
 			</script>
 			@components.SidebarScript(cspNonce)
 		</head>

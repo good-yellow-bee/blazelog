@@ -16,17 +16,12 @@ templ Login(csrfToken, errorMsg, cspNonce string) {
 
 		<div class="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
 			<div class="panel py-8 px-4 sm:px-10">
-				<div id="error-container">
-					@components.Alert("error", errorMsg)
-				</div>
+				@components.Alert("error", errorMsg)
 
 				<form
 					class="space-y-6"
 					method="POST"
 					action="/login"
-					hx-post="/login"
-					hx-target="#error-container"
-					hx-indicator="#login-spinner"
 				>
 					<input type="hidden" name="csrf_token" value={ csrfToken }/>
 
@@ -69,7 +64,7 @@ templ Login(csrfToken, errorMsg, cspNonce string) {
 					</div>
 
 					<div>
-						@components.ButtonWithIndicator("Sign in", "submit", "primary", "login-spinner")
+						@components.Button("Sign in", "submit", "primary")
 					</div>
 				</form>
 			</div>

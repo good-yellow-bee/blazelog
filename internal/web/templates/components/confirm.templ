@@ -81,8 +81,9 @@ templ ConfirmDialog(showVar, onConfirm, title, message string) {
 	</div>
 }
 
-// ConfirmDialogDynamic allows dynamic title/message via Alpine.js variables
-templ ConfirmDialogDynamic(showVar, onConfirm, titleVar, messageVar string) {
+// ConfirmDialogDynamic takes title, message, error and the disabled state of its
+// button from Alpine.js expressions
+templ ConfirmDialogDynamic(showVar, onConfirm, titleVar, messageVar, errorVar, disabledVar string) {
 	<div
 		x-show={ showVar }
 		x-cloak
@@ -131,6 +132,9 @@ templ ConfirmDialogDynamic(showVar, onConfirm, titleVar, messageVar string) {
 							<div class="mt-2">
 								<p class="text-sm text-slate-500" x-text={ messageVar }></p>
 							</div>
+							<div class="mt-3">
+								@ErrorText(errorVar)
+							</div>
 						</div>
 					</div>
 				</div>
@@ -139,6 +143,7 @@ templ ConfirmDialogDynamic(showVar, onConfirm, titleVar, messageVar string) {
 					<button
 						type="button"
 						@click={ onConfirm }
+						:disabled={ disabledVar }
 						class="btn-danger w-full sm:w-auto"
 					>
 						Delete

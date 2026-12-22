@@ -1,0 +1,18 @@
+package pages
+
+import (
+	"github.com/good-yellow-bee/blazelog/internal/web/session"
+	"github.com/good-yellow-bee/blazelog/internal/web/templates/layouts"
+)
+
+templ Message(user *session.Session, title, text, csrfToken, cspNonce string) {
+	@layouts.Base(title, user, csrfToken, cspNonce) {
+		<h1 class="page-title">{ title }</h1>
+		<p class="page-subtitle mb-6">{ text }</p>
+		if user != nil {
+			<a href="/dashboard" class="btn-secondary">Go to the dashboard</a>
+		} else {
+			<a href="/login" class="btn-secondary">Go to the sign in page</a>
+		}
+	}
+}

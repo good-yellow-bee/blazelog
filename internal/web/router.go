@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/good-yellow-bee/blazelog/internal/features"
+	"github.com/good-yellow-bee/blazelog/internal/web/handlers"
 	"github.com/good-yellow-bee/blazelog/internal/web/middleware"
 	"github.com/gorilla/csrf"
 )
@@ -43,6 +45,10 @@ func (s *Server) Routes() chi.Router {
 		csrf.Secure(s.useSecureCookies),
 		csrf.Path("/"),
 		csrf.FieldName("csrf_token"), // Match the form field name
+		csrf.ErrorHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handlers.RenderMessage(w, r, http.StatusForbidden, "The form has expired",
+				"Go back, reload the page and try again.")
+		})),
 	)
 	r.Use(csrfMiddleware)
 
@@ -76,16 +82,32 @@ func (s *Server) Routes() chi.Router {
 		r.Get("/logs/{id}/context", s.handler.Context)
 
 		// Settings routes
-		r.Get("/settings/alerts", s.handler.ShowAlerts)
+		if features.Alerts {
+			r.Get("/settings/alerts", s.handler.ShowAlerts)
+		} else {
+			r.Get("/settings/alerts", notAvailable("Alerts"))
+		}
 
 		// Admin-only settings
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireRole(s.sessions, "admin"))
 			r.Get("/settings/projects", s.handler.ShowProjects)
-			r.Get("/settings/connections", s.handler.ShowConnections)
+			if features.SSHConnections {
+				r.Get("/settings/connections", s.handler.ShowConnections)
+			} else {
+				r.Get("/settings/connections", notAvailable("SSH connections"))
+			}
 			r.Get("/settings/users", s.handler.ShowUsers)
 		})
 	})
 
 	return r
+}
+
+// notAvailable answers that the page's function is not available.
+func notAvailable(function string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handlers.RenderMessage(w, r, http.StatusNotFound, "Not available",
+			function+" are not available in this version.")
+	}
 }
