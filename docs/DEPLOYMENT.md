@@ -173,6 +173,10 @@ docker compose up -d --build --wait
 
 Add `--profile agent` if you use the agent on this machine. Make a [backup](#backup) first.
 
+### Going back
+
+The log table does not change, so you can install the older version again. An older agent cannot read the disk buffer of this one: let the agent send everything first (stop it when every `buffer.dat` under its `buffer_dir` has shrunk to 20 bytes), then delete these files.
+
 ### From a version without agent keys
 
 Agents authenticate with a key, so every agent needs one after this update, and the new agent version. Until then the server stores nothing from it, so plan both for the same time. The database gets its new tables by itself at the first start. (1) Update the server. (2) For each agent, create a key: `docker compose exec -T server /blazelog agent create --name shop1 --project my-shop > blazelog-key`. If `agent.id` is set in its `agent.yaml`, leave it there and add `--id <that ID>`, so old and new entries show the same agent. (3) Put the file next to the agent's certificates, readable only by the user the agent runs as (1000 in Docker), and set `agent.key_file` to its path as the agent sees it. (4) If `project_id` is set, check that it is the ID of a project from step 2; with several projects set it for each source. (5) Update and restart the agent. Its log says `cannot connect` or names a refused source if something is still wrong; the entries wait on its disk meanwhile. Entries stored without a project before the update stay as they are.
@@ -291,6 +295,21 @@ Needs your own ClickHouse, reachable from this machine only and with a password.
 ```sh
 sudo systemctl enable --now blazelog-server
 sudo journalctl -u blazelog-server -f
+```
+
+### One Server per Table
+
+Run one BlazeLog server for each ClickHouse logs table. The server checks which entries are
+already stored before it inserts, and this holds only while nobody else writes to the table.
+With two servers, or two copies of one behind a load balancer, entries sent again after a
+crash can be stored twice. When you replace a server, stop the old one before you start the
+new one. To split the load, give each server its own database (`clickhouse.database`).
+
+After a crash the server also waits for the inserts it left running. It needs to see them;
+if its log says "cannot see running inserts", run this as a ClickHouse administrator:
+
+```sql
+GRANT SELECT ON system.processes TO blazelog;
 ```
 
 ---

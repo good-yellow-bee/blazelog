@@ -20,8 +20,9 @@ Agent                                    Server
   |======== StreamLogs (bidir) ===========>|
   |  LogBatch (seq=1) ------------------>  |
   |  LogBatch (seq=2) ------------------>  |
-  |  <----------- StreamResponse (ack=2)   |
+  |  <----------- StreamResponse (ack=1)   |  stored
   |  LogBatch (seq=3) ------------------>  |
+  |  <----------- StreamResponse (ack=2)   |  stored
   |  ...                                   |
   |                                        |
   |-------- Heartbeat ------------------>  |
@@ -57,6 +58,7 @@ Core log data structure:
 | labels | map | Key-value metadata |
 | file_path | string | Source file path |
 | line_number | int64 | Line number in source |
+| id | string | UUID made by the agent, the same each time the entry is sent |
 
 ### LogBatch
 
@@ -66,8 +68,21 @@ Collection of LogEntries for efficient streaming:
 |-------|------|-------------|
 | entries | repeated LogEntry | Array of log entries |
 | agent_id | string | Sending agent ID, informational |
-| project_id | string | Project of all entries in the batch, see [Projects](#projects) |
-| sequence | uint64 | Sequence number for ordering/dedup |
+| sequence | uint64 | Number of the batch in this stream, for the acknowledgement |
+| project_id | string | Project of all entries, see [Projects](#projects) |
+
+A batch has at most `max_batch_size` entries, and a message at most 4 MB.
+
+### StreamResponse
+
+The server sends one response per batch, in the order the batches came:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| acked_sequence | uint64 | The batch this is about |
+| error | string | Empty: the entries are stored. Else why they are not |
+| retry | bool | With an error: true if the agent should send the batch again later, false if it was refused for good |
+| command | ServerCommand | Command for the agent, optional |
 
 ### AgentInfo
 
@@ -103,7 +118,7 @@ Runtime status in heartbeats:
 | entries_processed | uint64 | Entries since last heartbeat |
 | buffer_size | uint64 | Currently buffered entries |
 | active_sources | int32 | Active file watchers |
-| errors | repeated string | Recent errors |
+| errors | repeated string | Counts since the agent's start: full buffer, damaged or refused entries, lines not understood |
 | memory_bytes | uint64 | Memory usage |
 | cpu_percent | float | CPU usage percentage |
 
@@ -113,7 +128,7 @@ Runtime status in heartbeats:
 
 - **Bidirectional streaming RPC**
 - Agent sends LogBatch messages continuously
-- Server acknowledges with StreamResponse
+- Server answers each batch with a StreamResponse once its entries are in ClickHouse, or cannot be stored
 - Server can inject commands via StreamResponse
 
 ### Batching Strategy
@@ -122,15 +137,21 @@ Default configuration (server can override via StreamConfig):
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| max_batch_size | 100 | Maximum entries per batch |
+| max_batch_size | 100 | Maximum entries per batch; the server refuses larger ones |
 | flush_interval_ms | 1000 | Maximum buffer time |
 | compression_enabled | false | gRPC compression |
 
 ### Sequence Numbers
 
-- Monotonically increasing per agent session
-- Used for acknowledgement and deduplication
-- Agent buffers unacked batches for retry on reconnect
+- Monotonically increasing per connection
+- Used for acknowledgement only
+
+### Entry IDs
+
+- The agent makes the ID from its own ID, the source, the file's identity and the position in the file, so an entry read or sent again has the same ID
+- The server stores an entry only if its ID is not in the table yet
+- Entries without an ID, from older agents, get one from the server. Such agents do not resend, so the server acknowledges their batches at once and keeps them in memory until they are stored
+- Changing an agent's `id` changes the IDs of entries it reads from then on
 
 ## Heartbeat Protocol
 
@@ -157,9 +178,16 @@ Commands sent via HeartbeatResponse or StreamResponse:
 ### Connection Loss
 
 1. Agent detects disconnection
-2. Buffers logs locally (up to configured limit)
+2. Goes on reading into its disk buffer; when that is full, reading waits
 3. Reconnects with exponential backoff
-4. Resends unacknowledged batches after reconnection
+4. Sends again everything that was not acknowledged
+
+An agent that gets no response for 2 minutes reconnects too.
+
+### ClickHouse Unavailable
+
+The server answers with `retry`, and the agent keeps the entries on its disk. It tries again
+with one batch after 1 to 10 seconds until the server stores entries again.
 
 ### Invalid Messages
 

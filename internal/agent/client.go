@@ -10,6 +10,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/security"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // TLSConfig holds TLS configuration for the agent client.
@@ -107,20 +108,37 @@ func (c *Client) OpenStream(ctx context.Context) (*Stream, error) {
 	return &Stream{stream: stream, agentID: c.agentID}, nil
 }
 
-// Send sends a batch of log entries of one project and returns its sequence number.
-// The server's response with this number says whether they are stored.
-func (s *Stream) Send(projectID string, entries []*blazelogv1.LogEntry) (uint64, error) {
+// Send sends a batch of marshaled log entries of one project and returns its sequence
+// number. The server's response with this number says whether they are stored.
+func (s *Stream) Send(projectID string, entries [][]byte) (uint64, error) {
 	s.sequence++
 	batch := &blazelogv1.LogBatch{
-		Entries:   entries,
 		AgentId:   s.agentID,
 		ProjectId: projectID,
 		Sequence:  s.sequence,
 	}
+	// Marshaling copies unknown fields as they are, so the entries need not be decoded for it.
+	batch.ProtoReflect().SetUnknown(entriesField(entries))
 	if err := s.stream.Send(batch); err != nil {
 		return 0, fmt.Errorf("send batch: %w", err)
 	}
 	return s.sequence, nil
+}
+
+// entriesNumber is the field number of LogBatch.entries.
+var entriesNumber = (&blazelogv1.LogBatch{}).ProtoReflect().Descriptor().Fields().ByName("entries").Number()
+
+func entriesField(entries [][]byte) []byte {
+	size := 0
+	for _, data := range entries {
+		size += protowire.SizeTag(entriesNumber) + protowire.SizeBytes(len(data))
+	}
+	field := make([]byte, 0, size)
+	for _, data := range entries {
+		field = protowire.AppendTag(field, entriesNumber, protowire.BytesType)
+		field = protowire.AppendBytes(field, data)
+	}
+	return field
 }
 
 // Responses starts receiving responses from the server.

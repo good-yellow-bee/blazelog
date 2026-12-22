@@ -12,6 +12,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // laneDirPrefix starts the name of a project's folder in the buffer directory.
@@ -133,16 +134,16 @@ func (c *Config) projectOf(src SourceConfig) string {
 // projectBatch is what of a batch goes to one project.
 type projectBatch struct {
 	project string
-	entries []*blazelogv1.LogEntry
+	entries [][]byte
 }
 
 // byProject splits entries by the project their source has now. That is more than
 // one only after a change of the configuration: entries go where it says today.
-func (a *Agent) byProject(l *lane, entries []*blazelogv1.LogEntry) []projectBatch {
+func (a *Agent) byProject(l *lane, entries [][]byte) []projectBatch {
 	var batches []projectBatch
 	index := make(map[string]int, 1)
 	for _, entry := range entries {
-		project, ok := a.projects[entry.Source]
+		project, ok := a.projects[sourceOf(entry)]
 		if !ok {
 			project = l.project
 		}
@@ -155,4 +156,30 @@ func (a *Agent) byProject(l *lane, entries []*blazelogv1.LogEntry) []projectBatc
 		batches[i].entries = append(batches[i].entries, entry)
 	}
 	return batches
+}
+
+// sourceNumber is the field number of LogEntry.source.
+var sourceNumber = (&blazelogv1.LogEntry{}).ProtoReflect().Descriptor().Fields().ByName("source").Number()
+
+// sourceOf returns the source of a marshaled entry without decoding the rest.
+func sourceOf(entry []byte) string {
+	for len(entry) > 0 {
+		number, wireType, n := protowire.ConsumeTag(entry)
+		if n < 0 {
+			return ""
+		}
+		entry = entry[n:]
+		if number == sourceNumber && wireType == protowire.BytesType {
+			source, n := protowire.ConsumeString(entry)
+			if n < 0 {
+				return ""
+			}
+			return source
+		}
+		if n = protowire.ConsumeFieldValue(number, wireType, entry); n < 0 {
+			return ""
+		}
+		entry = entry[n:]
+	}
+	return ""
 }

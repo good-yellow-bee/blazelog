@@ -32,11 +32,38 @@ func numbered(from, to int) []*blazelogv1.LogEntry {
 	return entries
 }
 
+func marshal(t *testing.T, entries ...*blazelogv1.LogEntry) [][]byte {
+	t.Helper()
+	var out [][]byte
+	for _, entry := range entries {
+		data, err := proto.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, data)
+	}
+	return out
+}
+
+func unmarshal(t *testing.T, batch Batch) []*blazelogv1.LogEntry {
+	t.Helper()
+	var out []*blazelogv1.LogEntry
+	for _, data := range batch.Entries {
+		entry := &blazelogv1.LogEntry{}
+		if err := proto.Unmarshal(data, entry); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func write(t *testing.T, b *DiskBuffer, from, to int) {
 	t.Helper()
-	if err := b.Write(numbered(from, to)); err != nil {
+	if err := b.Write(marshal(t, numbered(from, to)...)); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
+	b.Release()
 }
 
 // expect reads the entries from..to-1 with Next.
@@ -49,7 +76,7 @@ func expect(t *testing.T, b *DiskBuffer, from, to int) Batch {
 	if len(batch.Entries) != to-from {
 		t.Fatalf("Next returned %d entries, want %d", len(batch.Entries), to-from)
 	}
-	for i, entry := range batch.Entries {
+	for i, entry := range unmarshal(t, batch) {
 		if want := fmt.Sprintf("entry %d", from+i); entry.Message != want {
 			t.Fatalf("got %q, want %q", entry.Message, want)
 		}
@@ -111,12 +138,32 @@ func TestDiskBuffer_Rewind(t *testing.T) {
 	expect(t, b, 3, 10)
 }
 
+func TestDiskBuffer_NextWaitsForRelease(t *testing.T) {
+	cfg := Config{Dir: t.TempDir()}
+	b := open(t, cfg)
+	write(t, b, 0, 5)
+	if err := b.Write(marshal(t, numbered(5, 10)...)); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := b.Next(100, 1<<20)
+	if err != nil || len(batch.Entries) != 5 {
+		t.Fatalf("Next returned %d entries, error %v; want the 5 released", len(batch.Entries), err)
+	}
+	ack(t, b, batch)
+	b = open(t, cfg)
+	if recent := b.Recent(); len(recent) != 5 || !recent["id-5"] {
+		t.Errorf("recent IDs after a restart: %v, want the 5 not released", recent)
+	}
+	expect(t, b, 5, 10)
+}
+
 func TestDiskBuffer_NextLimitsBytes(t *testing.T) {
 	b := open(t, Config{Dir: t.TempDir()})
 	big := func(n int) *blazelogv1.LogEntry { return &blazelogv1.LogEntry{Message: strings.Repeat("x", n)} }
-	if err := b.Write([]*blazelogv1.LogEntry{big(400), big(400), big(400), big(5000), big(10)}); err != nil {
+	if err := b.Write(marshal(t, big(400), big(400), big(400), big(5000), big(10))); err != nil {
 		t.Fatal(err)
 	}
+	b.Release()
 	for i, want := range []int{2, 1, 1, 1, 0} {
 		batch, err := b.Next(100, 1000)
 		if err != nil {
@@ -132,7 +179,7 @@ func TestDiskBuffer_FullTakesNothingAndDropsNothing(t *testing.T) {
 	b := open(t, Config{Dir: t.TempDir(), MaxSize: 2000})
 	written := 0
 	for {
-		err := b.Write(numbered(written, written+10))
+		err := b.Write(marshal(t, numbered(written, written+10)...))
 		if errors.Is(err, ErrBufferFull) {
 			break
 		}
@@ -141,6 +188,7 @@ func TestDiskBuffer_FullTakesNothingAndDropsNothing(t *testing.T) {
 		}
 		written += 10
 	}
+	b.Release()
 	if b.Len() != written || b.Size() > 2000 {
 		t.Errorf("Len %d, Size %d, want %d entries in at most 2000 bytes", b.Len(), b.Size(), written)
 	}
@@ -156,9 +204,10 @@ func TestDiskBuffer_CompactsWhileReading(t *testing.T) {
 	for _, entry := range entries {
 		entry.Raw = strings.Repeat("r", 4000)
 	}
-	if err := b.Write(entries); err != nil {
+	if err := b.Write(marshal(t, entries...)); err != nil {
 		t.Fatal(err)
 	}
+	b.Release()
 	full := b.Size()
 	for i := 0; i < 2500; i += 100 {
 		ahead := expect(t, b, i, i+100)
@@ -232,7 +281,7 @@ func TestDiskBuffer_SkipsDamagedRecords(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got []string
-			for _, entry := range batch.Entries {
+			for _, entry := range unmarshal(t, batch) {
 				got = append(got, entry.Message)
 			}
 			if want := append(tt.want, "entry 9"); strings.Join(got, ",") != strings.Join(want, ",") {
@@ -272,11 +321,11 @@ func TestDiskBuffer_ConvertsFirstFormat(t *testing.T) {
 	if b.Damaged() != 1 {
 		t.Errorf("Damaged = %d, want the cut last record", b.Damaged())
 	}
-	ids := expect(t, b, 0, 19).Entries
+	ids := unmarshal(t, expect(t, b, 0, 19))
 	if ids[0].Id == "" || ids[0].Id == ids[1].Id {
 		t.Errorf("IDs %q and %q, want two different ones", ids[0].Id, ids[1].Id)
 	}
-	again := expect(t, open(t, cfg), 0, 19).Entries
+	again := unmarshal(t, expect(t, open(t, cfg), 0, 19))
 	if again[0].Id != ids[0].Id {
 		t.Error("the entry has another ID after a restart")
 	}
@@ -301,7 +350,7 @@ func TestDiskBuffer_FileMode(t *testing.T) {
 func TestDiskBuffer_Closed(t *testing.T) {
 	b := open(t, Config{Dir: t.TempDir()})
 	b.Close()
-	if err := b.Write(numbered(0, 1)); !errors.Is(err, ErrBufferClosed) {
+	if err := b.Write(marshal(t, numbered(0, 1)...)); !errors.Is(err, ErrBufferClosed) {
 		t.Errorf("Write after Close: %v", err)
 	}
 	if _, err := b.Next(1, 1); !errors.Is(err, ErrBufferClosed) {
