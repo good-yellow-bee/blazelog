@@ -101,7 +101,7 @@ sources:
 | `http_referer` | string | Referer header (combined only) |
 | `http_user_agent` | string | User agent (combined only) |
 | `http_x_forwarded_for` | string | Client behind a proxy (`main` only) |
-| `request_time` | float | Seconds, if `$request_time` is the last value |
+| `request_time` | float | Seconds, if `$request_time` follows the browser name or `$http_x_forwarded_for` |
 | `request` | string | A broken request, instead of `method`, `request_uri` and `protocol` |
 
 ### Error Log Fields

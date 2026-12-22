@@ -28,9 +28,9 @@ var (
 	// count, so a line of a message such as "ERROR: x" does not split it.
 	fpmStart = regexp.MustCompile(`^(?:DEBUG|NOTICE|WARNING|ERROR|ALERT): (?:(?:pid \d+, )?\S+\(\), line \d+: +)?(?:PHP message: |Access to the script |\[pool |failed to |unable to )`)
 	fpmPool  = regexp.MustCompile(`^\[pool ([^\]]+)\] (.*)$`)
-	fpmChild = regexp.MustCompile(`^child \d+ said into std(?:out|err): "(.*?)"?$`)
+	fpmChild = regexp.MustCompile(`^child \d+ said into std(?:out|err): "(.*?)"?(?:, pipe is closed)?$`)
 	// fpmWorker matches a line of a worker that PHP-FPM wrapped (decorate_workers_output = yes).
-	fpmWorker = regexp.MustCompile(`^\[([^\]]+)\] WARNING: (?:pid \d+, \S+\(\), line \d+: )?(\[pool [^\]]+\] child \d+) said into stderr: "(.*?)"?$`)
+	fpmWorker = regexp.MustCompile(`^\[([^\]]+)\] WARNING: (?:pid \d+, \S+\(\), line \d+: )?(\[pool [^\]]+\] child \d+) said into stderr: "(.*?)"?(?:, pipe is closed)?$`)
 	// recordStart matches the first line of a record that a program writes to stderr by itself.
 	recordStart = regexp.MustCompile(`^(?:\[\d|\{")`)
 	fpmAccess   = regexp.MustCompile(`^(\S+) - (\S*) (\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}) "(\S+) ([^"]*)" (\d{3})(?: .*)?$`)
