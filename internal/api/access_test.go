@@ -270,7 +270,7 @@ func (f *accessFixture) do(method, path, actor, body string) *httptest.ResponseR
 	} else {
 		reqBody = &bytes.Buffer{}
 	}
-	req := httptest.NewRequest(method, path, reqBody)
+	req := httptest.NewRequestWithContext(context.Background(), method, path, reqBody)
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -474,7 +474,7 @@ func TestAccess_APILogsStream(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/logs/stream"+tt.query, nil).WithContext(ctx)
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/logs/stream"+tt.query, nil)
 			if tt.actor != "" {
 				req.Header.Set("Authorization", "Bearer "+f.tokens[tt.actor])
 			}

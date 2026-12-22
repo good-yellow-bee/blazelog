@@ -76,7 +76,7 @@ func (e *authTestEnv) seedUser(t *testing.T, username, password string, role mod
 }
 
 func postJSON(h http.HandlerFunc, path, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	h(rec, req)
