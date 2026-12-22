@@ -199,12 +199,9 @@ func TestClickHouseStorage_Query_SameKeyInOtherProject_Integration(t *testing.T)
 	defer cleanup()
 
 	id, ts := uuid.NewString(), time.Now().Add(-time.Minute)
-	if err := store.Logs().InsertBatch(context.Background(), []*LogRecord{
-		{ID: id, Timestamp: ts, ProjectID: "shop-a", Message: "a"},
-		{ID: id, Timestamp: ts, ProjectID: "shop-b", Message: "b"},
-	}); err != nil {
-		t.Fatalf("insert: %v", err)
-	}
+	// InsertBatch stores an ID once.
+	mustExec(t, store, fmt.Sprintf(`INSERT INTO logs (id, timestamp, project_id, message)
+		SELECT '%s', fromUnixTimestamp64Milli(%d), 'shop-' || m, m FROM values('m String', 'a', 'b')`, id, ts.UnixMilli()))
 
 	for project, message := range map[string]string{"shop-a": "a", "shop-b": "b"} {
 		result, err := store.Logs().Query(context.Background(), &LogFilter{ProjectID: project, Offset: -1})
