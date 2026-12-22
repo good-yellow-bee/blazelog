@@ -57,9 +57,9 @@ func (r *monologRecord) split(text string) []string {
 	if context["exception"] != nil || !cutMark.MatchString(text) {
 		return after
 	}
-	// The context of a cut entry is at its end, unless a trace follows it.
+	// The context of a cut entry is at its end, unless a trace or an extra part follows it.
 	message, cut := splitCutException(text)
-	if cut == nil && hasTrace(after) {
+	if cut == nil && (r.Extra != nil || hasTrace(after)) {
 		return after
 	}
 	r.Message, r.Context, r.Extra, r.cut = message, nil, nil, cut
@@ -279,7 +279,7 @@ func splitMonologText(text string, tries *int) (message string, context, extra i
 // splitLinesAfterContext splits an entry with more lines, such as a trace, behind its context.
 func splitLinesAfterContext(text string) (message string, context, extra interface{}, after []string) {
 	lines, tries := 0, 0
-	for at := 1; at < len(text) && lines < maxLineTries; at++ {
+	for at := 1; at < len(text) && lines < maxLineTries && tries < maxContextTries; at++ {
 		if text[at] != '\n' {
 			continue
 		}

@@ -186,6 +186,7 @@ func TestMonologExceptionKeepsMessageAndTraceApart(t *testing.T) {
 		{"space after the context", "one {\"id\":7} \n#0 {main}", "one", "#0 {main}", map[string]any{"context": map[string]any{"id": 7.0}}},
 		{"cut, two JSON values in the message", "API {\"order_id\":7} {\"b\":2}\nfor x {" + object + "\n[stacktrace]\n#0 /srv/b" + cut, "API {\"order_id\":7} {\"b\":2}\nfor x", "[stacktrace]\n#0 /srv/b" + cut, map[string]any{"extra": nil, "context": nil, "exception_class": `A\Boom`}},
 		{"cut without a context", "one\nBody: {\"a\":1}\nmore text" + cut, "one", "Body: {\"a\":1}\nmore text" + cut, map[string]any{"context": nil}},
+		{"cut in a line after the context", "one {\"id\":7} []\nPHP Warning: foo" + cut, "one", "PHP Warning: foo" + cut, map[string]any{"context": map[string]any{"id": 7.0}}},
 		{"cut in the trace after the context", "one {\"id\":7} []\n#0 /srv/b.php(1): f()\n#1 /srv" + cut, "one", "#0 /srv/b.php(1): f()\n#1 /srv" + cut, map[string]any{"context": map[string]any{"id": 7.0}}},
 		{"frames of debug_print_backtrace", "one\ntwo\n#1 A->b() called at [x.php:5]\n#2 C->d() called at [y.php:6] [] []", "one\ntwo", "#1 A->b() called at [x.php:5]\n#2 C->d() called at [y.php:6]", nil},
 		{"cut inside an escape", `one {"exception":"[object] (Boom(code: 0): one \u01` + cut, "one", "", map[string]any{"is_exception": true, "exception_class": nil}},
