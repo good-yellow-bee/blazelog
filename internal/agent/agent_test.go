@@ -12,6 +12,7 @@ import (
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestToProtoLogLevel(t *testing.T) {
@@ -285,6 +286,19 @@ func TestClientRegister(t *testing.T) {
 	}
 }
 
+func marshalEntries(t *testing.T, entries ...*blazelogv1.LogEntry) [][]byte {
+	t.Helper()
+	var out [][]byte
+	for _, entry := range entries {
+		data, err := proto.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, data)
+	}
+	return out
+}
+
 func TestClientSendBatch(t *testing.T) {
 	ctx := context.Background()
 
@@ -325,10 +339,7 @@ func TestClientSendBatch(t *testing.T) {
 	}
 
 	// Send batch
-	entries := []*blazelogv1.LogEntry{
-		{Message: "test log 1"},
-		{Message: "test log 2"},
-	}
+	entries := marshalEntries(t, &blazelogv1.LogEntry{Message: "test log 1"}, &blazelogv1.LogEntry{Message: "test log 2"})
 	if _, err := client.SendBatch(entries); err != nil {
 		t.Fatalf("SendBatch: %v", err)
 	}
@@ -338,6 +349,9 @@ func TestClientSendBatch(t *testing.T) {
 	case batch := <-mockServer.batches:
 		if len(batch.Entries) != 2 {
 			t.Errorf("batch size = %d, want 2", len(batch.Entries))
+		}
+		if batch.AgentId != "test-agent" || batch.Sequence != 1 {
+			t.Errorf("agent %q, sequence %d, want test-agent and 1", batch.AgentId, batch.Sequence)
 		}
 		if batch.Entries[0].Message != "test log 1" {
 			t.Errorf("entry 0 message = %v, want 'test log 1'", batch.Entries[0].Message)

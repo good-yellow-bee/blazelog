@@ -353,7 +353,7 @@ func (a *Agent) storeCollected(ctx context.Context) {
 	defer ticker.Stop()
 
 	recent := a.buffer.Recent()
-	var entries []*blazelogv1.LogEntry
+	var entries [][]byte
 	var ends []position.Position
 	size := 0
 
@@ -373,8 +373,15 @@ func (a *Agent) storeCollected(ctx context.Context) {
 			if recent[protoEntry.Id] {
 				continue
 			}
-			entries = append(entries, protoEntry)
-			size += proto.Size(protoEntry)
+			data, err := proto.Marshal(protoEntry)
+			if err != nil {
+				// ToProtoLogEntry leaves nothing that cannot be marshaled.
+				atomic.AddUint64(&a.errorCount, 1)
+				log.Printf("[agent] ERROR: left out an entry from %s: %v", entry.Source, err)
+				continue
+			}
+			entries = append(entries, data)
+			size += len(data)
 			full = len(entries) >= storeEntries || size >= storeBytes
 		case <-ticker.C:
 			full = true
@@ -396,7 +403,7 @@ func (a *Agent) storeCollected(ctx context.Context) {
 // store writes entries to the disk buffer, then saves how far the files were read.
 // While the buffer is full it waits, and reading waits with it. It returns false if
 // ctx ended before the entries were written.
-func (a *Agent) store(ctx context.Context, entries []*blazelogv1.LogEntry, ends []position.Position) bool {
+func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Position) bool {
 	for attempt := 0; len(entries) > 0; attempt++ {
 		err := a.buffer.Write(entries)
 		if err == nil {

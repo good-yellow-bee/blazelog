@@ -64,8 +64,8 @@ func DefaultConfig() Config {
 
 // Batch is a group of entries read from the buffer.
 type Batch struct {
-	Entries []*blazelogv1.LogEntry
-	Size    int64 // bytes the entries take, 0 for an empty batch
+	Entries [][]byte // as given to Write
+	Size    int64    // bytes the entries take, 0 for an empty batch
 	count   int
 	end     int64 // position after the last entry
 }
@@ -373,18 +373,18 @@ func (b *DiskBuffer) replaceFile(writeRecords func(io.Writer) error) error {
 	return renameErr
 }
 
-// Write adds entries to the buffer: all of them or, on an error, none. When it
-// returns nil they are on disk.
-func (b *DiskBuffer) Write(entries []*blazelogv1.LogEntry) error {
-	var records []byte
-	for _, entry := range entries {
-		data, err := proto.Marshal(entry)
-		if err != nil {
-			return fmt.Errorf("marshal entry: %w", err)
-		}
+// Write adds entries, each a marshaled LogEntry, to the buffer: all of them or, on
+// an error, none. When it returns nil they are on disk.
+func (b *DiskBuffer) Write(entries [][]byte) error {
+	size := 0
+	for _, data := range entries {
 		if len(data) == 0 {
-			return errors.New("marshal entry: it is empty")
+			return errors.New("the entry is empty")
 		}
+		size += recordHeaderSize + len(data)
+	}
+	records := make([]byte, 0, size)
+	for _, data := range entries {
 		records = appendRecord(records, data)
 	}
 
@@ -431,8 +431,7 @@ func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 		if err != nil {
 			return Batch{}, err
 		}
-		entry := &blazelogv1.LogEntry{}
-		if data == nil || proto.Unmarshal(data, entry) != nil {
+		if data == nil {
 			if !b.bad[batch.end] {
 				log.Printf("warning: skipped a damaged record in %s", b.path)
 				b.bad[batch.end] = true
@@ -447,7 +446,7 @@ func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 		}
 		batch.Size += size
 		batch.end += size
-		batch.Entries = append(batch.Entries, entry)
+		batch.Entries = append(batch.Entries, data)
 		batch.count++
 	}
 	b.next = batch.end
@@ -461,8 +460,8 @@ func (b *DiskBuffer) Rewind() {
 	b.next = b.acked
 }
 
-// Ack removes the entries of a batch; its Entries need not be kept until then. Batches are acknowledged in the order Next
-// returned them, and not after a Rewind.
+// Ack removes the entries of a batch; its Entries need not be kept until then.
+// Batches are acknowledged in the order Next returned them, and not after a Rewind.
 func (b *DiskBuffer) Ack(batch Batch) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

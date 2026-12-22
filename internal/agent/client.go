@@ -11,6 +11,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/security"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // TLSConfig holds TLS configuration for the agent client.
@@ -110,9 +111,9 @@ func (c *Client) MaxBatchSize() int {
 	return c.maxBatch
 }
 
-// SendBatch sends a batch of log entries to the server and returns its sequence
-// number. The server's response with this number says whether they are stored.
-func (c *Client) SendBatch(entries []*blazelogv1.LogEntry) (uint64, error) {
+// SendBatch sends a batch of marshaled log entries to the server and returns its
+// sequence number. The server's response with this number says whether they are stored.
+func (c *Client) SendBatch(entries [][]byte) (uint64, error) {
 	c.mu.Lock()
 	stream := c.stream
 	c.mu.Unlock()
@@ -123,17 +124,35 @@ func (c *Client) SendBatch(entries []*blazelogv1.LogEntry) (uint64, error) {
 
 	seq := atomic.AddUint64(&c.sequence, 1)
 	batch := &blazelogv1.LogBatch{
-		Entries:   entries,
 		AgentId:   c.agentID,
 		ProjectId: c.projectID,
 		Sequence:  seq,
 	}
+	// Marshaling copies unknown fields as they are, so the entries need not be decoded for it.
+	batch.ProtoReflect().SetUnknown(entriesField(entries))
 
 	if err := stream.Send(batch); err != nil {
 		return 0, fmt.Errorf("send batch: %w", err)
 	}
 
 	return seq, nil
+}
+
+// entriesNumber is the field number of LogBatch.entries.
+var entriesNumber = (&blazelogv1.LogBatch{}).ProtoReflect().Descriptor().Fields().ByName("entries").Number()
+
+// entriesField encodes the entries field of a LogBatch.
+func entriesField(entries [][]byte) []byte {
+	size := 0
+	for _, data := range entries {
+		size += protowire.SizeTag(entriesNumber) + protowire.SizeBytes(len(data))
+	}
+	field := make([]byte, 0, size)
+	for _, data := range entries {
+		field = protowire.AppendTag(field, entriesNumber, protowire.BytesType)
+		field = protowire.AppendBytes(field, data)
+	}
+	return field
 }
 
 // ReceiveResponses starts receiving responses from the server.
