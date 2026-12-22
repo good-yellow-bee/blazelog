@@ -88,6 +88,16 @@ var (
 		},
 	)
 
+	// GRPCProjectRefusals counts batches not stored because of their project.
+	GRPCProjectRefusals = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: "grpc",
+			Name:      "project_refusals_total",
+			Help:      "Total log batches not stored because their project is not one of the agent's",
+		},
+	)
+
 	// GRPCBatchProcessErrors counts batch processing errors.
 	GRPCBatchProcessErrors = promauto.NewCounter(
 		prometheus.CounterOpts{

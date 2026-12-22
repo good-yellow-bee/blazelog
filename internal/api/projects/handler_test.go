@@ -190,6 +190,7 @@ func (m *mockStorage) Alerts() storage.AlertRepository     { return nil }
 func (m *mockStorage) Connections() storage.ConnectionRepository { return nil }
 func (m *mockStorage) Tokens() storage.TokenRepository     { return nil }
 func (m *mockStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
+func (m *mockStorage) Agents() storage.AgentRepository { return nil }
 
 func newMockStorage() (*mockStorage, *mockProjectRepository, *mockUserRepository) {
 	projectRepo := &mockProjectRepository{}
