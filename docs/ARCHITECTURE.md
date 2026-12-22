@@ -277,7 +277,7 @@ TTL _date + INTERVAL 30 DAY DELETE;
 - Rate limiting on sensitive endpoints
 - CSRF protection on web forms
 - Password hashing with bcrypt
-- SSH key encryption at rest
+- Stored SSH credentials encrypted with the master key
 
 ---
 

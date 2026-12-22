@@ -116,18 +116,7 @@ cd blazelog
 # Install dependencies
 make deps
 
-# Install SQLCipher (required for server + blazectl)
-# macOS (Homebrew):
-#   brew install sqlcipher
-# Linux (Debian/Ubuntu):
-#   sudo apt-get install -y sqlcipher libsqlcipher-dev
-#
-# Point CGO at SQLCipher headers and libs if needed:
-#   export CGO_ENABLED=1
-#   export CGO_CFLAGS="-I$(brew --prefix sqlcipher)/include"
-#   export CGO_LDFLAGS="-L$(brew --prefix sqlcipher)/lib -lsqlcipher"
-
-# Build all binaries
+# Build all binaries (the server and blazectl need a C compiler: cgo, for SQLite)
 make build
 
 # Install to GOPATH/bin
@@ -136,7 +125,7 @@ make install
 
 ### Cross-Compilation Notes
 
-The server and CLI binaries require SQLCipher (CGO-enabled). Cross-compiling CGO binaries requires platform-specific toolchains.
+The server and CLI binaries need cgo for SQLite. Cross-compiling CGO binaries requires platform-specific toolchains.
 
 **Recommended: Use Docker for cross-platform builds**
 
@@ -154,8 +143,7 @@ docker build --platform linux/arm64 \
 
 **Native cross-compilation** (advanced):
 - Requires cross-compiler toolchain (e.g., `gcc-aarch64-linux-gnu` for ARM64)
-- Requires SQLCipher compiled for target platform
-- Set `CC` and `CGO_CFLAGS`/`CGO_LDFLAGS` for target architecture
+- Set `CGO_ENABLED=1` and `CC` for target architecture
 
 The `make build-all-platforms` target works for the agent (CGO_ENABLED=0) but **will fail** for server/CLI without cross-compilation setup.
 
@@ -194,7 +182,6 @@ deployments/docker/
 ├── docker-compose.prod.yml  # Production overrides
 ├── Dockerfile.server        # Server image (distroless)
 ├── Dockerfile.agent         # Agent image (Alpine)
-├── .dockerignore
 └── .env.example             # Environment template
 ```
 
@@ -259,8 +246,8 @@ docker compose ps
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `BLAZELOG_MASTER_KEY` | Yes | - | Encryption key for sensitive data |
-| `BLAZELOG_DB_KEY` | Yes | - | SQLite SQLCipher database key |
+| `BLAZELOG_MASTER_KEY` | Yes | - | Encrypts stored SSH credentials |
+| `BLAZELOG_DB_KEY` | Yes | - | Must be set; doesn't encrypt the database file |
 | `BLAZELOG_JWT_SECRET` | Yes | - | JWT signing secret |
 | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | First run | - | Initial admin bootstrap password (min 12 chars) |
 | `BLAZELOG_CSRF_SECRET` | No | - | Web UI CSRF protection |
@@ -561,44 +548,6 @@ sudo systemctl start blazelog-server
 sudo journalctl -u blazelog-server -f
 ```
 
-### SQLCipher Migration (v0.x → v1.0)
-
-Version 1.0 introduces SQLCipher database encryption. Existing unencrypted databases must be migrated.
-
-**Breaking Change:** Unencrypted SQLite databases cannot be opened after upgrading.
-
-**Migration Steps:**
-
-1. **Backup existing database**
-   ```bash
-   cp data/blazelog.db data/blazelog.db.backup
-   ```
-
-2. **Export data** (before upgrade)
-   ```bash
-   sqlite3 data/blazelog.db .dump > blazelog_export.sql
-   ```
-
-3. **Upgrade binaries** and set new environment variable
-   ```bash
-   export BLAZELOG_DB_KEY=$(openssl rand -base64 32)
-   # Save this key securely - required to open database
-   ```
-
-4. **Create new encrypted database**
-   ```bash
-   rm data/blazelog.db  # Remove old unencrypted DB
-   ./blazelog-server -c configs/server.yaml  # Creates new encrypted DB
-   ```
-
-5. **Re-import data** (optional - for preserving users/alerts)
-   ```bash
-   # Import via CLI after server creates schema
-   blazectl user create --username admin --role admin
-   ```
-
-**Note:** Log data in ClickHouse is unaffected. Only SQLite config data requires migration.
-
 ### Docker Upgrade
 
 ```bash
@@ -615,7 +564,7 @@ docker compose --profile prod up -d
 
 **SQLite (config database)**
 ```bash
-# Backup (requires BLAZELOG_DB_KEY)
+# The backup is not encrypted: store it on an encrypted disk, readable only by its owner
 sqlite3 data/blazelog.db ".backup 'blazelog_backup.db'"
 
 # Or using blazectl (planned feature)
@@ -639,7 +588,7 @@ BACKUP_DIR=/var/backups/blazelog
 
 mkdir -p $BACKUP_DIR
 cp data/blazelog.db $BACKUP_DIR/blazelog_$DATE.db
-# Note: DB key required to restore
+# The copy is not encrypted. Keep BLAZELOG_MASTER_KEY: stored SSH credentials need it after a restore
 ```
 
 ---
