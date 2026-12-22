@@ -4,26 +4,33 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/fsnotify/fsnotify"
 )
+
+// eventPause collects file events, so a busy directory does not cause a pass for each.
+const eventPause = 10 * time.Millisecond
 
 // MultiTailer watches multiple files matching glob patterns and emits lines
 // from all of them.
 type MultiTailer struct {
 	patterns []string
+	literal  bool // patterns are plain paths
 	opts     *Options
 
-	tailers map[string]*Tailer
-	watcher *fsnotify.Watcher
+	watcher *fsnotify.Watcher // only wakes the reader early; polling alone finds everything
 
 	lines chan Line
 	done  chan struct{}
 
-	mu     sync.Mutex
-	wg     sync.WaitGroup
-	closed bool
+	mu      sync.Mutex
+	files   []string
+	started bool
+	closed  bool
+	wg      sync.WaitGroup
 }
 
 // NewMultiTailer creates a new MultiTailer for the given patterns.
@@ -38,16 +45,13 @@ func NewMultiTailer(patterns []string, opts *Options) (*MultiTailer, error) {
 		return nil, fmt.Errorf("failed to create watcher: %w", err)
 	}
 
-	mt := &MultiTailer{
+	return &MultiTailer{
 		patterns: patterns,
 		opts:     opts,
-		tailers:  make(map[string]*Tailer),
 		watcher:  watcher,
 		lines:    make(chan Line, 100),
 		done:     make(chan struct{}),
-	}
-
-	return mt, nil
+	}, nil
 }
 
 // Lines returns a channel that emits lines from all watched files.
@@ -58,36 +62,98 @@ func (mt *MultiTailer) Lines() <-chan Line {
 // Start begins tailing all files matching the patterns.
 // When Follow is false, reads existing content from the beginning.
 // When Follow is true, starts from the end and follows new content.
+// Files that appear later are read from their beginning.
 func (mt *MultiTailer) Start(ctx context.Context) error {
-	// Expand patterns and create tailers
-	if err := mt.expandPatterns(); err != nil {
+	return mt.start(ctx, mt.opts.Follow)
+}
+
+// StartFromBeginning begins tailing with the existing content of all files.
+func (mt *MultiTailer) StartFromBeginning(ctx context.Context) error {
+	return mt.start(ctx, false)
+}
+
+func (mt *MultiTailer) start(ctx context.Context, fromEnd bool) error {
+	r := &reader{mt: mt, opts: mt.opts, ctx: ctx, reported: make(map[string]string), buf: make([]byte, tailLen+chunkLen)}
+	if err := r.open(fromEnd); err != nil {
 		return err
 	}
 
-	// Watch directories for new files (only if following)
-	if mt.opts.Follow {
-		if err := mt.watchDirectories(); err != nil {
-			return err
-		}
-		go mt.watchForNewFiles(ctx)
+	mt.mu.Lock()
+	defer mt.mu.Unlock()
+	if mt.closed || mt.started {
+		r.close()
+		return fmt.Errorf("tailer was already started or stopped")
 	}
-
-	// Start all tailers
-	for _, t := range mt.tailers {
-		var err error
-		if mt.opts.Follow {
-			err = t.StartFromEnd(ctx)
-		} else {
-			err = t.Start(ctx)
-		}
-		if err != nil {
-			return err
-		}
-		mt.wg.Add(1)
-		go mt.forwardLines(t)
-	}
-
+	mt.started = true
+	mt.wg.Add(1)
+	go func() {
+		defer mt.wg.Done()
+		defer close(mt.lines)
+		defer r.close()
+		mt.run(r)
+	}()
 	return nil
+}
+
+func (mt *MultiTailer) run(r *reader) {
+	if !mt.opts.Follow {
+		r.pass()
+		r.finish()
+		return
+	}
+
+	ticker := time.NewTicker(mt.opts.PollInterval)
+	defer ticker.Stop()
+
+	events, errs := mt.watcher.Events, mt.watcher.Errors
+	watched := make(map[string]bool)
+	for {
+		mt.watchDirectories(r, watched)
+		if !r.pass() {
+			return
+		}
+
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-mt.done:
+			return
+		case <-ticker.C:
+		case _, ok := <-events:
+			if !ok {
+				events = nil
+			}
+			time.Sleep(eventPause)
+			for drained := false; !drained && events != nil; { // one pass covers them all
+				select {
+				case _, ok := <-events:
+					drained = !ok
+				default:
+					drained = true
+				}
+			}
+		case _, ok := <-errs: // events were lost: the next pass finds the changes
+			if !ok {
+				errs = nil
+			}
+		}
+	}
+}
+
+// watchDirectories adds the directories of the patterns and files once they exist.
+func (mt *MultiTailer) watchDirectories(r *reader, watched map[string]bool) {
+	add := func(path string) {
+		dir := filepath.Dir(path)
+		if !watched[dir] && mt.watcher.Add(dir) == nil {
+			watched[dir] = true
+		}
+	}
+	for _, pattern := range mt.patterns {
+		add(pattern)
+	}
+	for _, s := range r.streams {
+		add(s.path)
+	}
 }
 
 // Stop stops all tailers and cleans up resources.
@@ -98,144 +164,31 @@ func (mt *MultiTailer) Stop() {
 		return
 	}
 	mt.closed = true
+	started := mt.started
 	mt.mu.Unlock()
 
 	close(mt.done)
 	mt.watcher.Close()
-
-	for _, t := range mt.tailers {
-		t.Stop()
-	}
-
-	// Wait for all forwardLines goroutines to exit before closing the channel
 	mt.wg.Wait()
-	close(mt.lines)
+	if !started {
+		close(mt.lines)
+	}
 }
 
 // Files returns the list of files currently being tailed.
 func (mt *MultiTailer) Files() []string {
 	mt.mu.Lock()
 	defer mt.mu.Unlock()
-
-	files := make([]string, 0, len(mt.tailers))
-	for path := range mt.tailers {
-		files = append(files, path)
-	}
-	return files
+	return append([]string(nil), mt.files...)
 }
 
-func (mt *MultiTailer) expandPatterns() error {
-	for _, pattern := range mt.patterns {
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			return fmt.Errorf("invalid glob pattern %q: %w", pattern, err)
-		}
-
-		if len(matches) == 0 && mt.opts.MustExist {
-			return fmt.Errorf("no files match pattern: %s", pattern)
-		}
-
-		for _, match := range matches {
-			if err := mt.addTailer(match); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
-}
-
-func (mt *MultiTailer) addTailer(filePath string) error {
+func (mt *MultiTailer) setFiles(files []string) {
 	mt.mu.Lock()
 	defer mt.mu.Unlock()
-
-	// Check if we're already tailing this file
-	if _, exists := mt.tailers[filePath]; exists {
-		return nil
-	}
-
-	tailer, err := NewTailer(filePath, mt.opts)
-	if err != nil {
-		return err
-	}
-
-	mt.tailers[filePath] = tailer
-	return nil
+	mt.files = files
 }
 
-func (mt *MultiTailer) watchDirectories() error {
-	dirs := make(map[string]bool)
-
-	for _, pattern := range mt.patterns {
-		dir := filepath.Dir(pattern)
-		if !dirs[dir] {
-			dirs[dir] = true
-			if err := mt.watcher.Add(dir); err != nil {
-				return fmt.Errorf("failed to watch directory %s: %w", dir, err)
-			}
-		}
-	}
-
-	return nil
-}
-
-func (mt *MultiTailer) watchForNewFiles(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-mt.done:
-			return
-		case event, ok := <-mt.watcher.Events:
-			if !ok {
-				return
-			}
-
-			if event.Has(fsnotify.Create) {
-				mt.handleNewFile(ctx, event.Name)
-			}
-		case <-mt.watcher.Errors:
-			// Ignore errors from the directory watcher
-		}
-	}
-}
-
-func (mt *MultiTailer) handleNewFile(ctx context.Context, filePath string) {
-	// Check if this file matches any of our patterns
-	for _, pattern := range mt.patterns {
-		matched, err := filepath.Match(pattern, filePath)
-		if err != nil {
-			continue
-		}
-
-		if matched {
-			if err := mt.addTailer(filePath); err != nil {
-				continue
-			}
-
-			mt.mu.Lock()
-			tailer := mt.tailers[filePath]
-			mt.mu.Unlock()
-
-			if tailer != nil {
-				if err := tailer.StartFromEnd(ctx); err != nil {
-					continue
-				}
-				mt.wg.Add(1)
-				go mt.forwardLines(tailer)
-			}
-			break
-		}
-	}
-}
-
-func (mt *MultiTailer) forwardLines(t *Tailer) {
-	defer mt.wg.Done()
-	for line := range t.Lines() {
-		select {
-		case mt.lines <- line:
-		case <-mt.done:
-			return
-		}
-	}
+// key names the patterns in the saved positions.
+func (mt *MultiTailer) key() string {
+	return strings.Join(mt.patterns, "\n")
 }

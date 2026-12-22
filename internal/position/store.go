@@ -7,10 +7,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
+	"time"
 )
 
-const formatVersion = 1
+const (
+	formatVersion = 1
+	noteAge       = 30 * 24 * time.Hour
+)
 
 // Store keeps the read positions of all sources in one JSON file.
 type Store struct {
@@ -94,6 +99,8 @@ func (s *Store) put(p Position) bool {
 			return true
 		}
 	}
+	// The real file takes over from the note that Begin left for its path.
+	files = slices.DeleteFunc(files, func(old Position) bool { return old.File.HeadLen == 0 && old.Path == p.Path })
 	s.sources[key] = append(files, p)
 	return true
 }
@@ -108,6 +115,7 @@ func (s *Store) Files(source, pattern string) (files []Position, known bool) {
 }
 
 // Begin registers a source on its first start, with the positions reading starts from.
+// A path without content yet is noted by a position without File.Head.
 func (s *Store) Begin(source, pattern string, start []Position) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -116,7 +124,8 @@ func (s *Store) Begin(source, pattern string, start []Position) error {
 	return s.save()
 }
 
-// Forget drops files that no longer exist.
+// Forget drops files that no longer exist. A path left without any keeps a position
+// without File.Head for noteAge, so files that follow on it are still found.
 func (s *Store) Forget(source, pattern string, files ...FileID) error {
 	if len(files) == 0 {
 		return nil
@@ -130,9 +139,21 @@ func (s *Store) Forget(source, pattern string, files ...FileID) error {
 	}
 	key := sourceKey{source, pattern}
 	kept := []Position{}
+	notes := make(map[string]Position)
 	for _, p := range s.sources[key] {
-		if !gone[p.File] {
+		switch {
+		case p.File.HeadLen > 0 && !gone[p.File]:
 			kept = append(kept, p)
+		case p.Seen.After(notes[p.Path].Seen):
+			notes[p.Path] = Position{Source: source, Pattern: pattern, Path: p.Path, Seen: p.Seen}
+		}
+	}
+	for _, p := range kept {
+		delete(notes, p.Path)
+	}
+	for _, note := range notes {
+		if time.Since(note.Seen) < noteAge {
+			kept = append(kept, note)
 		}
 	}
 	s.sources[key] = kept
