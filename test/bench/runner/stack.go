@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,8 +26,14 @@ const clickhouseUser = "bench"
 type clickhouse struct{ host string }
 
 func (c clickhouse) query(db, sql string) (io.ReadCloser, error) {
-	q := url.Values{"user": {clickhouseUser}, "password": {os.Getenv("CLICKHOUSE_PASSWORD")}, "database": {db}}
-	resp, err := http.Post("http://"+c.host+":8123/?"+q.Encode(), "text/plain", strings.NewReader(sql))
+	req, err := http.NewRequest(http.MethodPost, "http://"+c.host+":8123/", strings.NewReader(sql))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-ClickHouse-User", clickhouseUser)
+	req.Header.Set("X-ClickHouse-Key", os.Getenv("CLICKHOUSE_PASSWORD"))
+	req.Header.Set("X-ClickHouse-Database", db)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

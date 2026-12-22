@@ -25,12 +25,8 @@ server log of each case. The Go build cache stays in the volumes `blz-bench-go-c
 `blz-bench-build-cache`. The Go version is the one of `go.mod`;
 `BENCH_GO_IMAGE` picks another image.
 
-CI should run, on every pull request:
-
-```bash
-test/bench/run.sh fast
-go test ./test/bench/...
-```
+CI runs the fast part on every pull request, in the job "Test Bench" of `.github/workflows/ci.yml`; its
+report and logs are in the artifact `bench-report`. The samples are part of `go test ./...`.
 
 ## Verdicts
 
