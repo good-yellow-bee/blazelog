@@ -123,6 +123,9 @@ func TestConvertToRecords(t *testing.T) {
 			t.Errorf("IDs %q, sent again %q, from another agent %q", got[i].ID, again[i].ID, other[i].ID)
 		}
 	}
+	if got[0].ID != "e672ee28-3c26-5e8b-9c63-2e84a5abe799" {
+		t.Errorf("ID %q changed: entries sent again would be stored twice", got[0].ID)
+	}
 	if got[2].ID != "" {
 		t.Errorf("ID %q for an entry without one", got[2].ID)
 	}

@@ -342,3 +342,61 @@ func TestNew_StartsAgainWithoutWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// waiting puts entries of source "app" in the buffer of a project, before the agent starts.
+func (a *testAgent) waiting(t *testing.T, folder string, n int) {
+	t.Helper()
+	buf, err := buffer.NewDiskBuffer(buffer.Config{Dir: filepath.Join(a.cfg.BufferDir, folder)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Close()
+	entries := make([][]byte, n)
+	for i := range entries {
+		entries[i] = []byte("\x22\x03app")
+	}
+	if err := buf.Write(entries, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSortEntries_MovesAll(t *testing.T) {
+	a := newTestAgent(t, "127.0.0.1:1")
+	a.cfg.ProjectID, a.cfg.Sources[0].ProjectID = "shop-a", "shop-b"
+	a.cfg.BufferMaxSize = 1000 // both buffers are over it already
+	a.waiting(t, "", 10001)    // more than one read
+	a.waiting(t, laneFolder("shop-b"), 100)
+	agent, err := New(&a.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeLanes(agent.lanes)
+	if own, second := agent.lanes[0].buffer.Len(), agent.lanes[1].buffer.Len(); own != 0 || second != 10101 {
+		t.Errorf("%d entries of the agent's project and %d of shop-b, want 0 and 10101", own, second)
+	}
+}
+
+func TestSortEntries_KeepsWhatCannotMove(t *testing.T) {
+	a := newTestAgent(t, "127.0.0.1:1")
+	a.cfg.ProjectID, a.cfg.Sources[0].ProjectID = "shop-a", "shop-b"
+	a.waiting(t, "", 5)
+	bufCfg := buffer.Config{Dir: a.cfg.BufferDir}
+	lanes, err := openLanes(&a.cfg, bufCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lanes[1].buffer.Close()
+	if lanes, err = sortEntries(&a.cfg, bufCfg, lanes); err == nil {
+		t.Fatal("moved entries to a closed buffer")
+	}
+	closeLanes(lanes)
+
+	agent, err := New(&a.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeLanes(agent.lanes)
+	if n := agent.lanes[1].buffer.Len(); n != 5 {
+		t.Errorf("%d entries of shop-b after the next start, want 5", n)
+	}
+}

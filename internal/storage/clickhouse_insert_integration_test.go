@@ -87,9 +87,12 @@ func TestInsertBatch_StoresRepeatedEntriesOnce_Integration(t *testing.T) {
 
 	// 500 entries over 125 days: several partitions, times with nanoseconds.
 	records := recordsAt(time.Date(2026, 7, 1, 0, 0, 0, 123456789, time.UTC), 6*time.Hour, 500)
+	moved := *records[0] // sent again after its source got another project
+	moved.ProjectID = "q"
 	for _, batch := range [][]*LogRecord{
 		records[:300],
 		records[:300],
+		{&moved},
 		records[200:400],
 		append(append([]*LogRecord{}, records[350:]...), records[350:]...),
 	} {

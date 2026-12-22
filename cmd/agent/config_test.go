@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/good-yellow-bee/blazelog/internal/agent"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -72,10 +75,12 @@ func TestAgentConfig(t *testing.T) {
 server:
   address: "server:9443"
   tls: {ca_file: "ca.crt"}
-agent: {id: "a", project_id: "shop-a", key_file: "key"}
+agent: {id: "a", name: "n", project_id: "shop-a", key_file: "key", batch_size: 50, flush_interval: 2s}
+reliability: {buffer_dir: "buf", buffer_max_size: "2KB", heartbeat_interval: 3s, reconnect_initial: 4s, reconnect_max: 5s}
 sources:
   - {name: "one", type: "nginx", path: "one.log"}
-  - {name: "two", type: "nginx", path: "two.log", project_id: "shop-b"}
+  - {name: "two", type: "nginx", path: "two.log", project_id: "shop-b", start_at: "beginning"}
+labels: {env: "test"}
 `
 	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
@@ -89,14 +94,28 @@ sources:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != "a" || got.ProjectID != "shop-a" || got.Sources[0].ProjectID != "" || got.Sources[1].ProjectID != "shop-b" {
-		t.Errorf("ID and projects not taken over: %+v", got)
+	want := &agent.Config{
+		ID:            "a",
+		Name:          "n",
+		ProjectID:     "shop-a",
+		Key:           agent.Key{File: "key", Value: "from the environment"},
+		ServerAddress: "server:9443",
+		BatchSize:     50,
+		FlushInterval: 2 * time.Second,
+		Sources: []agent.SourceConfig{
+			{Name: "one", Type: "nginx", Path: "one.log", Follow: true},
+			{Name: "two", Type: "nginx", Path: "two.log", Follow: true, ProjectID: "shop-b", StartAt: "beginning"},
+		},
+		Labels:            map[string]string{"env": "test"},
+		TLS:               &agent.TLSConfig{CAFile: "ca.crt"},
+		BufferDir:         "buf",
+		BufferMaxSize:     2048,
+		HeartbeatInterval: 3 * time.Second,
+		ReconnectInitial:  4 * time.Second,
+		ReconnectMax:      5 * time.Second,
 	}
-	if got.Key.File != "key" || got.Key.Value != "from the environment" {
-		t.Errorf("key not taken over: %q", got.Key.File)
-	}
-	if got.TLS == nil || got.TLS.CAFile != "ca.crt" || got.TLS.CertFile != "" {
-		t.Errorf("TLS with the key alone: %+v", got.TLS)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 }
 
