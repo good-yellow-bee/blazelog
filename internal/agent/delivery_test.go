@@ -227,6 +227,33 @@ func TestAgent_KeepsEntriesUntilAcknowledged(t *testing.T) {
 	}
 }
 
+func TestAgent_SendsOnlyWhatIsNotReadAgain(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root may write to every directory")
+	}
+	server := newStoreServer()
+	addr, _ := server.serve(t, "127.0.0.1:0")
+	a := newTestAgent(t, addr)
+	a.start(t)
+
+	// The open buffer file still takes entries, but the positions file cannot be replaced.
+	if err := os.Chmod(a.cfg.BufferDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(a.cfg.BufferDir, 0700) })
+	a.write(t, 0, 20)
+	eventually(t, "the entries are on disk", func() bool { return a.BufferLen() > 0 })
+	time.Sleep(1500 * time.Millisecond) // longer than the wait before another try
+	if server.count() != 0 {
+		t.Errorf("%d entries were sent before their positions were saved", server.count())
+	}
+
+	if err := os.Chmod(a.cfg.BufferDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "all are stored", func() bool { return server.count() == 20 && a.BufferLen() == 0 })
+}
+
 func TestAgent_RestartSendsTheRestWithTheSameIDs(t *testing.T) {
 	server := newStoreServer()
 	addr, grpcServer := server.serve(t, "127.0.0.1:0")

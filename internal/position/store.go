@@ -23,6 +23,7 @@ type Store struct {
 
 	mu      sync.Mutex
 	sources map[sourceKey][]Position
+	unsaved bool // sources holds changes that could not be saved
 }
 
 type sourceKey struct{ name, pattern string }
@@ -74,13 +75,12 @@ func (s *Store) Commit(positions ...Position) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	changed := false
 	for _, p := range positions {
 		if s.put(p) {
-			changed = true
+			s.unsaved = true
 		}
 	}
-	if !changed {
+	if !s.unsaved {
 		return nil
 	}
 	return s.save()
@@ -162,6 +162,7 @@ func (s *Store) Forget(source, pattern string, files ...FileID) error {
 
 // save replaces the positions file in one step, so a crash leaves the old or the new one.
 func (s *Store) save() error {
+	s.unsaved = true
 	stored := storedPositions{Version: formatVersion}
 	for key, files := range s.sources {
 		stored.Sources = append(stored.Sources, storedSource{key.name, key.pattern, files})
@@ -190,5 +191,6 @@ func (s *Store) save() error {
 	if err != nil {
 		return fmt.Errorf("save positions: %w", err)
 	}
+	s.unsaved = false
 	return nil
 }

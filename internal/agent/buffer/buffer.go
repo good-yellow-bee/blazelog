@@ -85,6 +85,7 @@ type DiskBuffer struct {
 	base    int64
 	acked   int64 // position of the first record not acknowledged
 	next    int64 // position of the first record not read
+	ready   int64 // position Next reads up to
 	end     int64 // position after the last record
 	count   int   // entries not acknowledged
 	bad     map[int64]bool
@@ -208,6 +209,8 @@ func (b *DiskBuffer) scan() error {
 		pos += size
 	}
 
+	b.ready = b.end
+
 	starts = starts[max(0, len(starts)-recentRecords):]
 	if len(starts) == 0 {
 		return nil
@@ -279,7 +282,7 @@ func (b *DiskBuffer) reset() error {
 		return fmt.Errorf("write buffer header: %w", err)
 	}
 	b.base = max(b.end, headerSize) - headerSize
-	b.acked, b.next, b.end = b.base+headerSize, b.base+headerSize, b.base+headerSize
+	b.acked, b.next, b.ready, b.end = b.base+headerSize, b.base+headerSize, b.base+headerSize, b.base+headerSize
 	b.bad = make(map[int64]bool)
 	return nil
 }
@@ -374,7 +377,7 @@ func (b *DiskBuffer) replaceFile(writeRecords func(io.Writer) error) error {
 }
 
 // Write adds entries, each a marshaled LogEntry, to the buffer: all of them or, on
-// an error, none. When it returns nil they are on disk.
+// an error, none. When it returns nil they are on disk. Next returns them after Release.
 func (b *DiskBuffer) Write(entries [][]byte) error {
 	size := 0
 	for _, data := range entries {
@@ -413,6 +416,13 @@ func (b *DiskBuffer) Write(entries [][]byte) error {
 	return nil
 }
 
+// Release lets Next return everything written so far.
+func (b *DiskBuffer) Release() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ready = b.end
+}
+
 // Next reads the entries after those already read: at most maxEntries, and at
 // most maxBytes of them unless the first alone is larger. The batch is empty when
 // there are none.
@@ -426,7 +436,7 @@ func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 
 	batch := Batch{end: b.next}
 	b.seek(b.next)
-	for batch.end < b.end && len(batch.Entries) < maxEntries {
+	for batch.end < b.ready && len(batch.Entries) < maxEntries {
 		data, size, err := b.readRecord(batch.end)
 		if err != nil {
 			return Batch{}, err

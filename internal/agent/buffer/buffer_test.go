@@ -63,6 +63,7 @@ func write(t *testing.T, b *DiskBuffer, from, to int) {
 	if err := b.Write(marshal(t, numbered(from, to)...)); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
+	b.Release()
 }
 
 // expect reads the entries from..to-1 with Next.
@@ -137,12 +138,32 @@ func TestDiskBuffer_Rewind(t *testing.T) {
 	expect(t, b, 3, 10)
 }
 
+func TestDiskBuffer_NextWaitsForRelease(t *testing.T) {
+	cfg := Config{Dir: t.TempDir()}
+	b := open(t, cfg)
+	write(t, b, 0, 5)
+	if err := b.Write(marshal(t, numbered(5, 10)...)); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := b.Next(100, 1<<20)
+	if err != nil || len(batch.Entries) != 5 {
+		t.Fatalf("Next returned %d entries, error %v; want the 5 released", len(batch.Entries), err)
+	}
+	ack(t, b, batch)
+	b = open(t, cfg)
+	if recent := b.Recent(); len(recent) != 5 || !recent["id-5"] {
+		t.Errorf("recent IDs after a restart: %v, want the 5 not released", recent)
+	}
+	expect(t, b, 5, 10)
+}
+
 func TestDiskBuffer_NextLimitsBytes(t *testing.T) {
 	b := open(t, Config{Dir: t.TempDir()})
 	big := func(n int) *blazelogv1.LogEntry { return &blazelogv1.LogEntry{Message: strings.Repeat("x", n)} }
 	if err := b.Write(marshal(t, big(400), big(400), big(400), big(5000), big(10))); err != nil {
 		t.Fatal(err)
 	}
+	b.Release()
 	for i, want := range []int{2, 1, 1, 1, 0} {
 		batch, err := b.Next(100, 1000)
 		if err != nil {
@@ -167,6 +188,7 @@ func TestDiskBuffer_FullTakesNothingAndDropsNothing(t *testing.T) {
 		}
 		written += 10
 	}
+	b.Release()
 	if b.Len() != written || b.Size() > 2000 {
 		t.Errorf("Len %d, Size %d, want %d entries in at most 2000 bytes", b.Len(), b.Size(), written)
 	}
@@ -185,6 +207,7 @@ func TestDiskBuffer_CompactsWhileReading(t *testing.T) {
 	if err := b.Write(marshal(t, entries...)); err != nil {
 		t.Fatal(err)
 	}
+	b.Release()
 	full := b.Size()
 	for i := 0; i < 2500; i += 100 {
 		ahead := expect(t, b, i, i+100)
