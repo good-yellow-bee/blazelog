@@ -325,9 +325,19 @@ func sameTraceLine(want, got string) bool {
 	want, got = strings.TrimSpace(want), strings.TrimSpace(got)
 	if framePattern.MatchString(want) || framePattern.MatchString(got) {
 		rest, ok := strings.CutPrefix(want, got)
-		return ok && (rest == "" || rest[0] == '"' || strings.HasPrefix(rest, " [") || strings.HasPrefix(rest, " {"))
+		return ok && (rest == "" || rest[0] == '"' || rest[0] == ' ' && onlyJSON(rest))
 	}
 	return strings.Contains(want, got)
+}
+
+func onlyJSON(text string) bool {
+	dec := json.NewDecoder(strings.NewReader(text))
+	for {
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return errors.Is(err, io.EOF)
+		}
+	}
 }
 
 var (

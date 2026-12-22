@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +148,61 @@ func TestFPMWrappedLinesOfOneMessageStayTogether(t *testing.T) {
 				t.Errorf("%s, %s: starts = %v", typ, tt.name, got)
 			}
 		}
+	}
+}
+
+func TestMonologExceptionKeepsMessageAndTraceApart(t *testing.T) {
+	const cut = " [cut by blazelog: 9 bytes left out]"
+	const object = `"exception":"[object] (A\\Boom(code: 0): one at /srv/a.php:5)`
+	dump := "Array\n(\n" + strings.Repeat("    [0] => a\n", 120) + ")"
+	origin := map[string]any{"exception_class": `A\Boom`, "exception_file": "/srv/a.php", "exception_line": 5}
+	tests := []struct {
+		name, text, message, trace string
+		fields                     map[string]any
+	}{
+		{"numbered lines in the message", "Failed rows:\n#1 bad sku\n#2 bad price {\"exception\":\"[object] (A\\\\Boom(code: 0): Failed rows:\n#1 bad sku\n#2 bad price at /srv/a.php:5)\n[stacktrace]\n#0 /srv/b.php(1): f()\n#1 {main}\n\"} []",
+			"Failed rows:\n#1 bad sku\n#2 bad price", "[stacktrace]\n#0 /srv/b.php(1): f()\n#1 {main}", origin},
+		{"dump of an array", dump + ` {"exception":"[object] (A\\Boom(code: 0): ` + dump + ` at /srv/a.php:5)","k":1} []`, dump, "", origin},
+		{"dump without an exception", dump + "\n {\"id\":7} []", "Array", strings.TrimPrefix(dump, "Array\n"), map[string]any{"context": map[string]any{"id": 7.0}}},
+		{"trace after the context", "one\ntwo {\"exception\":\"[object] (A\\\\Boom(code: 0): one\ntwo at /srv/a.php:5)\"} []\n#0 /a.php(1): f()\n#1 {main}",
+			"one\ntwo", "#0 /a.php(1): f()\n#1 {main}", origin},
+		{"message that starts like a frame", "#1 bad sku {" + object + `"} []`, "#1 bad sku", "", origin},
+		{"cut behind the exception", "one {" + object + `","command":"xxxx` + cut, "one", "", origin},
+		{"cut in the extra part", "one {" + object + `"} {"url":"xxxx` + cut, "one", "", origin},
+		{"cut, exception not first", `one {"id":7,` + object + "\n[stacktrace]\n#0 /srv/b.php(1): A\\\\B->f(\\\"x\\\")" + cut, "one", "[stacktrace]\n#0 /srv/b.php(1): A\\B->f(\"x\")" + cut, origin},
+		{"cut with a line break in the message", "one\ntwo {\"exception\":\"[object] (A\\\\Boom(code: 0): one\ntwo at /srv/a.php:5)\n[stacktrace]\n#0 /srv/b" + cut, "one\ntwo", "[stacktrace]\n#0 /srv/b" + cut, origin},
+		{"cut, JSON in the message", "API said {\"code\":500}\nfor order 7 {" + object + "\n[stacktrace]\n#0 /srv/b" + cut, "API said {\"code\":500}\nfor order 7", "[stacktrace]\n#0 /srv/b" + cut, origin},
+		{"other lines after the context", "one {" + object + "\"} []\nat Foo.bar (x.js:1)", "one", "at Foo.bar (x.js:1)", origin},
+		{"message that starts with a number", "#100000123 is wrong\nStack trace:\n#0 {main} {" + object + `"} []`, "#100000123 is wrong", "Stack trace:\n#0 {main}", origin},
+		{"cut inside an escape", `one {"exception":"[object] (Boom(code: 0): one \u01` + cut, "one", "", map[string]any{"is_exception": true, "exception_class": nil}},
+		{"soap fault", `one {"exception":"[object] (SoapFault(code: 0 faultcode: HTTP detail: a (b)): one at /srv/a.php:5)"} []`, "one", "", map[string]any{"exception_class": "SoapFault", "exception_line": 5}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lines := strings.Split("[2026-12-22T19:50:04.1+00:00] main.CRITICAL: "+tt.text, "\n")
+			entry, err := mustNew(t, "magento", nil).(MultiLineParser).ParseMultiLine(lines)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if entry.Message != tt.message || entry.GetFieldString("stack_trace") != tt.trace {
+				t.Errorf("message %q\ntrace %q", entry.Message, entry.GetFieldString("stack_trace"))
+			}
+			for key, want := range tt.fields {
+				if got := entry.Fields[key]; !reflect.DeepEqual(got, want) {
+					t.Errorf("%s = %v, want %v", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestContextOfHugeEntryIsNotRead(t *testing.T) {
+	entry, err := mustNew(t, "magento", nil).Parse("[2026-12-22T19:50:04.1+00:00] main.ERROR: " + strings.Repeat("x", maxContextText) + ` {"id":7} []`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if context, found := entry.GetField("context"); found {
+		t.Errorf("context = %v", context)
 	}
 }
 
