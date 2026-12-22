@@ -140,6 +140,9 @@ func TestJSONWithoutLevelStartsNoEntry(t *testing.T) {
 	if !p.IsStartOfEntry(`{"message":"boom","context":{"x":"[cut by blazelog: 9 bytes left out]`) {
 		t.Error("a record cut by the agent starts no entry")
 	}
+	if !p.IsStartOfEntry(`{"message":"boom","level":400,"level_name":"ERROR","channel":"app"}`) {
+		t.Error("a record without context starts no entry")
+	}
 }
 
 func TestUnknownZoneNameCountsAsNone(t *testing.T) {
