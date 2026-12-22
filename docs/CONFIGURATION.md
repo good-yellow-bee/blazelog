@@ -293,8 +293,6 @@ agent logs their number per source, and sends it to the server with its status.
 | `magento` | Magento 2 logs | system.log, exception.log |
 | `prestashop` | PrestaShop logs | var/logs/*.log |
 | `wordpress` | WordPress debug logs | debug.log |
-| `syslog` | Standard syslog format | /var/log/syslog |
-| `json` | JSON-formatted logs | Structured logs |
 | `auto` | Auto-detect format | Any log type |
 
 ---

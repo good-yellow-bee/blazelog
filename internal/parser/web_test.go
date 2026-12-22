@@ -94,6 +94,8 @@ func TestAccessLogs(t *testing.T) {
 			map[string]any{"vhost": "shop.example.com:80", "remote_host": "192.0.2.1", "ident": nil, "remote_user": nil}},
 		{"apache IPv6 client and user with space", "apache", `2001:db8::1 ident jan nowak [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5`, "GET /a 200", models.LevelInfo,
 			map[string]any{"vhost": nil, "remote_host": "2001:db8::1", "ident": "ident", "remote_user": "jan nowak"}},
+		{"apache with an IPv6 virtual host", "apache", `[2001:db8::1]:443 192.0.2.1 - - [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5 "-" "curl/8"`, "GET /a 200", models.LevelInfo,
+			map[string]any{"remote_host": "192.0.2.1", "vhost": "[2001:db8::1]:443"}},
 		{"apache without client address", "apache", `- - - [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5 "-" "curl/8"`, "GET /a 200", models.LevelInfo,
 			map[string]any{"remote_host": "-", "vhost": nil}},
 		{"apache with byte counts", "apache", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" 120 340`, "GET /a 200", models.LevelInfo, nil},
@@ -189,6 +191,17 @@ func TestStartsEntryDependsOnOpenEntry(t *testing.T) {
 				t.Errorf("%s, %s: starts = %v", typ, tt.name, got)
 			}
 		}
+	}
+}
+
+func TestApacheErrorKeepsCodedAndRealTraceLines(t *testing.T) {
+	entry, err := mustNew(t, "apache-error", nil).(MultiLineParser).ParseMultiLine([]string{
+		`[Tue Dec 22 20:50:04.123456 2026] [php:error] [pid 8] [client 192.0.2.1:5] PHP Fatal error:  boom\nStack trace:\n#0 {main}`, "  thrown"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entry.GetFieldString("stack_trace"); got != "Stack trace:\n#0 {main}\n  thrown" {
+		t.Errorf("stack_trace = %q", got)
 	}
 }
 
