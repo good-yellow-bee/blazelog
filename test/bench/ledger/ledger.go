@@ -284,7 +284,7 @@ func composed(written, message string) bool {
 
 var (
 	framePattern = regexp.MustCompile(`^\s*#\d+ `)
-	quotedFrame  = regexp.MustCompile(`"(#\d+ )`)
+	quotedFrame  = regexp.MustCompile(`"(\s*#\d+ )`)
 )
 
 // wholeTrace reports whether the trace is one whole piece of the written entry and does not begin or
@@ -298,8 +298,9 @@ func wholeTrace(written, trace string) bool {
 		written, got = ascii(written), lines(ascii(trace))
 	}
 	// Some formats hold the trace in one line: escaped, or as a JSON list.
+	split := unescape(strings.ReplaceAll(written, `","`, "\"\n"))
 	return holds(lines(written), got) || holds(lines(unescapeApache(written)), got) ||
-		holds(lines(quotedFrame.ReplaceAllString(unescape(written), "\"\n$1")), got)
+		holds(lines(quotedFrame.ReplaceAllString(split, "\"\n$1")), got)
 }
 
 func holds(want, got []string) bool {
