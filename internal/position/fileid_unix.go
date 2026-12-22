@@ -18,5 +18,5 @@ func Inode(f *os.File) (device, inode uint64, err error) {
 	if !ok {
 		return 0, 0, fmt.Errorf("no inode for %s", f.Name())
 	}
-	return uint64(st.Dev), uint64(st.Ino), nil
+	return uint64(st.Dev), st.Ino, nil //nolint:unconvert // Dev is int32 on macOS
 }

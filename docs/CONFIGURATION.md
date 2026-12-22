@@ -225,6 +225,8 @@ file, since going on without it would skip or repeat logs; delete the file to st
 
 **Missing files.** The agent waits for a file or directory that does not exist yet, or that
 it may not read, and says so in its log. Other sources are not affected.
+When the files of a path are gone at a start, as on a disk that is mounted late, their
+positions are kept for 30 days, and reading goes on there once they are back.
 
 **Rotation.** Renamed files are read to their end, including lines written late, before and
 after an agent restart. After a restart the agent looks for them in the directory of the
@@ -237,6 +239,8 @@ copy, as long as that is uncompressed, in the same directory and named like `app
 `app.log-20260102` or `app-20260102.log`. Contents are told apart by their first line and
 the last 256 bytes read, so logs without times in their lines can be mistaken for each
 other. Prefer rotation by rename where the program supports it.
+When the pattern also matches the copies (`app.log*`), a file that looks like an unfinished
+copy is read only after it has not grown for 10 seconds.
 
 **Entries of several lines.** Lines that do not start a new entry, such as a stack trace,
 belong to the entry before them: `message` is the first line, `fields.stack_trace` the rest.
