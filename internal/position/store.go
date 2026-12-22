@@ -154,6 +154,24 @@ func (s *Store) Forget(source, pattern string, files ...FileID) error {
 	return s.save()
 }
 
+// Found takes back that files were gone.
+func (s *Store) Found(source, pattern string, files ...FileID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	saved := s.sources[sourceKey{source, pattern}]
+	for i := range saved {
+		if !saved[i].Gone.IsZero() && slices.Contains(files, saved[i].File) {
+			saved[i].Gone = time.Time{}
+			s.unsaved = true
+		}
+	}
+	if !s.unsaved {
+		return nil
+	}
+	return s.save()
+}
+
 // save replaces the positions file in one step, so a crash leaves the old or the new one.
 func (s *Store) save() error {
 	s.unsaved = true

@@ -72,6 +72,16 @@ func NewCollector(source *SourceConfig, labels map[string]string, positions *pos
 		return nil, fmt.Errorf("create tailer for %s: %w", source.Path, err)
 	}
 
+	if positions != nil {
+		if _, known := positions.Files(source.Name, source.Path); !known {
+			start := "end"
+			if source.StartAt == StartAtBeginning {
+				start = StartAtBeginning
+			}
+			log.Printf("[agent] source %s: no saved position, starting at the %s", source.Name, start)
+		}
+	}
+
 	return &Collector{
 		source:  *source,
 		tailer:  t,
@@ -119,6 +129,7 @@ func (c *Collector) collect(ctx context.Context) {
 			logCounts()
 		case line, ok := <-c.tailer.Lines():
 			if !ok {
+				// When following, open entries are left: not committed, they are read again.
 				if !c.source.Follow && !c.send(ctx, c.joiner.closeAll()) {
 					return
 				}
