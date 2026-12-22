@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -104,7 +105,7 @@ func (s *ClickHouseStorage) Open() error {
 	}
 
 	s.db = db
-	s.logs = &clickhouseLogRepo{db: db}
+	s.logs = &clickhouseLogRepo{db: db, readSlots: make(chan struct{}, maxConcurrentReads)}
 	return nil
 }
 
@@ -252,7 +253,8 @@ func (s *ClickHouseStorage) Logs() LogRepository {
 
 // clickhouseLogRepo implements LogRepository for ClickHouse.
 type clickhouseLogRepo struct {
-	db *sql.DB
+	db        *sql.DB
+	readSlots chan struct{} // holds one element per running read query
 
 	insertMu sync.Mutex
 	settled  bool // no insert with an unknown outcome is left, under insertMu
@@ -454,76 +456,162 @@ func (r *clickhouseLogRepo) insert(ctx context.Context, entries []*LogRecord) er
 	return nil
 }
 
-// Query retrieves logs matching the filter.
-// Uses limit+1 optimization to determine HasMore without a separate COUNT query.
-// Only computes Total when on first page (offset=0) for pagination UI.
-func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQueryResult, error) {
-	// Use local copy to avoid mutating input filter
-	// Fetch limit+1 to efficiently detect if there are more results
-	queryFilter := *filter
-	if queryFilter.Limit > 0 {
-		queryFilter.Limit = filter.Limit + 1
+const (
+	// maxReadMemory caps one read query, so that a request fails instead of exhausting ClickHouse.
+	maxReadMemory = 400_000_000
+	// readSpillThreshold is where sorting and grouping move to disk, well before the cap.
+	readSpillThreshold = maxReadMemory / 2
+	// maxConcurrentReads bounds the memory of all read queries together; further ones wait.
+	maxConcurrentReads = 4
+	// maxReadTime bounds how long one read query can hold its slot.
+	maxReadTime = 30 * time.Second
+	// maxReadQuerySize leaves room for the keys of the largest page, 10,000 entries of an export.
+	maxReadQuerySize = 4_000_000
+
+	clickhouseMemoryLimitExceeded = 241
+)
+
+// read runs a read query within the memory limits and calls scan for each row.
+func (r *clickhouseLogRepo) read(ctx context.Context, query string, args []interface{}, scan func(*sql.Rows) error) error {
+	select {
+	case r.readSlots <- struct{}{}:
+		defer func() { <-r.readSlots }()
+	case <-ctx.Done():
+		return fmt.Errorf("wait for a free read slot: %w", ctx.Err())
 	}
 
-	query, args := r.buildQuery(&queryFilter, false)
-
+	ctx, cancel := context.WithTimeout(ctx, maxReadTime)
+	defer cancel()
+	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+		"max_memory_usage":                   maxReadMemory,
+		"max_bytes_before_external_sort":     readSpillThreshold,
+		"max_bytes_before_external_group_by": readSpillThreshold,
+		"max_query_size":                     maxReadQuerySize,
+	}))
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("query: %w", err)
+		return readError(err)
 	}
 	defer rows.Close()
 
-	var entries []*LogRecord
 	for rows.Next() {
-		entry := &LogRecord{}
-		var fieldsJSON, labelsJSON string
-
-		err := rows.Scan(
-			&entry.ID,
-			&entry.ProjectID,
-			&entry.Timestamp,
-			&entry.Level,
-			&entry.Message,
-			&entry.Source,
-			&entry.Type,
-			&entry.Raw,
-			&entry.AgentID,
-			&entry.FilePath,
-			&entry.LineNumber,
-			&fieldsJSON,
-			&labelsJSON,
-			&entry.HTTPStatus,
-			&entry.HTTPMethod,
-			&entry.URI,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("scan: %w", err)
+		if err := scan(rows); err != nil {
+			return fmt.Errorf("scan: %w", err)
 		}
+	}
+	return readError(rows.Err())
+}
 
-		// Parse JSON fields
-		if fieldsJSON != "" {
-			if err := json.Unmarshal([]byte(fieldsJSON), &entry.Fields); err != nil {
-				log.Printf("warning: failed to unmarshal fields for log entry %s: %v", entry.ID, err)
-			}
-		}
-		if labelsJSON != "" {
-			if err := json.Unmarshal([]byte(labelsJSON), &entry.Labels); err != nil {
-				log.Printf("warning: failed to unmarshal labels for log entry %s: %v", entry.ID, err)
-			}
-		}
+// readError marks errors of the per-query memory cap with ErrQueryTooLarge.
+func readError(err error) error {
+	var exception *clickhouse.Exception
+	// "(total)" is the limit of the whole server, not the cap of this query.
+	if errors.As(err, &exception) && exception.Code == clickhouseMemoryLimitExceeded &&
+		!strings.Contains(exception.Message, "(total)") {
+		return fmt.Errorf("%w: %w", ErrQueryTooLarge, err)
+	}
+	return err
+}
 
-		entries = append(entries, entry)
+// clause is a PREWHERE or WHERE clause: conditions joined with AND, and their arguments.
+type clause struct {
+	conditions []string
+	args       []interface{}
+}
+
+func (c *clause) add(condition string, args ...interface{}) {
+	c.conditions = append(c.conditions, condition)
+	c.args = append(c.args, args...)
+}
+
+func (c *clause) addIn(column string, values []string) {
+	placeholders := make([]string, len(values))
+	args := make([]interface{}, len(values))
+	for i, value := range values {
+		placeholders[i] = "?"
+		args[i] = value
+	}
+	c.add(fmt.Sprintf("%s IN (%s)", column, strings.Join(placeholders, ", ")), args...)
+}
+
+func (c *clause) sql(keyword string) string {
+	if len(c.conditions) == 0 {
+		return ""
+	}
+	return " " + keyword + " " + strings.Join(c.conditions, " AND ")
+}
+
+// recordKey identifies a log row and places it on a page.
+type recordKey struct {
+	millis int64
+	id     string
+}
+
+// queryPage returns one page of full log rows, and whether more follow.
+// It sorts only the keys and then loads the rows of the page, because sorting full rows takes far more memory.
+// These are two queries: a subquery may see newer rows than the query around it, which would shorten the page.
+func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where clause, order string, limit, offset int) ([]*LogRecord, bool, error) {
+	query := fmt.Sprintf("SELECT timestamp, id FROM logs%s%s ORDER BY %s LIMIT %d OFFSET %d",
+		prewhere.sql("PREWHERE"), where.sql("WHERE"), order, limit+1, max(offset, 0))
+
+	var keys []recordKey
+	var tuples []string
+	err := r.read(ctx, query, slices.Concat(prewhere.args, where.args), func(rows *sql.Rows) error {
+		var ts time.Time
+		var id string
+		if err := rows.Scan(&ts, &id); err != nil {
+			return err
+		}
+		keys = append(keys, recordKey{ts.UnixMilli(), id})
+		tuples = append(tuples, fmt.Sprintf("('%s','%s')", ts.UTC().Format("2006-01-02 15:04:05.000"), id))
+		return nil
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("select keys: %w", err)
+	}
+	if len(keys) == 0 {
+		return nil, false, nil
+	}
+	hasMore := len(keys) > limit
+	if hasMore {
+		keys, tuples = keys[:limit], tuples[:limit]
 	}
 
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("rows: %w", err)
+	// Only the project and time range apply again: a filter with now() could drop rows it has just selected.
+	prewhere.add("(timestamp, id) IN (" + strings.Join(tuples, ",") + ")")
+	records, err := r.queryRecords(ctx, `SELECT id, project_id, timestamp, level, message, source, type, raw,
+		agent_id, file_path, line_number, fields, labels,
+		http_status, http_method, uri
+		FROM logs`+prewhere.sql("PREWHERE"), prewhere.args)
+	if err != nil {
+		return nil, false, fmt.Errorf("load rows: %w", err)
+	}
+	byKey := make(map[recordKey]*LogRecord, len(records))
+	for _, record := range records {
+		byKey[recordKey{record.Timestamp.UnixMilli(), record.ID}] = record
+	}
+	entries := make([]*LogRecord, 0, len(keys))
+	for _, key := range keys {
+		// A row can be gone by now, when its retention just ended.
+		if record, ok := byKey[key]; ok {
+			entries = append(entries, record)
+		}
+	}
+	return entries, hasMore, nil
+}
+
+// Query retrieves logs matching the filter.
+// Total is counted only when there are more pages.
+func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQueryResult, error) {
+	limit := filter.Limit
+	if limit == 0 {
+		limit = 100 // Default limit
 	}
 
-	// Determine HasMore from fetched data (O(1) instead of separate COUNT)
-	hasMore := false
-	if filter.Limit > 0 && len(entries) > filter.Limit {
-		hasMore = true
-		entries = entries[:filter.Limit] // Return only requested limit
+	prewhere, where := r.buildConditions(filter)
+	entries, hasMore, err := r.queryPage(ctx, prewhere, where, orderOf(filter), limit, filter.Offset)
+	if err != nil {
+		return nil, fmt.Errorf("query: %w", err)
 	}
 
 	// Compute Total for accurate pagination
@@ -548,10 +636,13 @@ func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQ
 
 // Count returns the count of logs matching the filter.
 func (r *clickhouseLogRepo) Count(ctx context.Context, filter *LogFilter) (int64, error) {
-	query, args := r.buildQuery(filter, true)
+	prewhere, where := r.buildConditions(filter)
+	query := "SELECT count() FROM logs" + prewhere.sql("PREWHERE") + where.sql("WHERE")
 
 	var count int64
-	err := r.db.QueryRowContext(ctx, query, args...).Scan(&count)
+	err := r.read(ctx, query, slices.Concat(prewhere.args, where.args), func(rows *sql.Rows) error {
+		return rows.Scan(&count)
+	})
 	if err != nil {
 		return 0, fmt.Errorf("count: %w", err)
 	}
@@ -577,170 +668,97 @@ func (r *clickhouseLogRepo) DeleteBefore(ctx context.Context, before time.Time) 
 	return count, nil
 }
 
-// buildQuery constructs the SQL query based on filter.
-func (r *clickhouseLogRepo) buildQuery(filter *LogFilter, countOnly bool) (string, []interface{}) {
-	var sb strings.Builder
-	var args []interface{}
-	var prewhereArgs []interface{}
-
-	if countOnly {
-		sb.WriteString("SELECT count() FROM logs")
-	} else {
-		sb.WriteString(`
-			SELECT id, project_id, timestamp, level, message, source, type, raw,
-			       agent_id, file_path, line_number, fields, labels,
-			       http_status, http_method, uri
-			FROM logs
-		`)
-	}
+// buildConditions constructs the PREWHERE and WHERE clauses based on filter.
+func (r *clickhouseLogRepo) buildConditions(filter *LogFilter) (prewhere, where clause) {
 
 	// Build PREWHERE clause for indexed columns (timestamp optimization)
-	var prewhereConditions []string
 	if !filter.StartTime.IsZero() {
-		prewhereConditions = append(prewhereConditions, "timestamp >= ?")
-		prewhereArgs = append(prewhereArgs, filter.StartTime)
+		prewhere.add("timestamp >= ?", filter.StartTime)
 	}
 	if !filter.EndTime.IsZero() {
-		prewhereConditions = append(prewhereConditions, "timestamp <= ?")
-		prewhereArgs = append(prewhereArgs, filter.EndTime)
+		prewhere.add("timestamp <= ?", filter.EndTime)
 	}
-
-	// Build WHERE clause
-	var conditions []string
 
 	// Project filter (always applied for RBAC)
 	projectCondition, projectArgs := r.buildProjectFilter(filter)
 	if projectCondition != "" {
-		conditions = append(conditions, projectCondition)
-		args = append(args, projectArgs...)
+		prewhere.add(projectCondition, projectArgs...)
+	}
+
+	// Build WHERE clause
+	if filter.After != nil {
+		where.add("(timestamp, id) > "+positionParam, positionArgs(*filter.After)...)
 	}
 
 	// DSL filter takes precedence if set
 	if filter.FilterSQL != "" {
-		conditions = append(conditions, "("+filter.FilterSQL+")")
-		args = append(args, filter.FilterArgs...)
+		where.add("("+filter.FilterSQL+")", filter.FilterArgs...)
 	} else {
 		// Use flat filters (backward compatibility)
 
 		// Agent filter
 		if filter.AgentID != "" {
-			conditions = append(conditions, "agent_id = ?")
-			args = append(args, filter.AgentID)
+			where.add("agent_id = ?", filter.AgentID)
 		}
 
 		// Level filter
 		if filter.Level != "" {
-			conditions = append(conditions, "level = ?")
-			args = append(args, filter.Level)
+			where.add("level = ?", filter.Level)
 		}
 		if len(filter.Levels) > 0 {
-			placeholders := make([]string, len(filter.Levels))
-			for i, l := range filter.Levels {
-				placeholders[i] = "?"
-				args = append(args, l)
-			}
-			conditions = append(conditions, fmt.Sprintf("level IN (%s)", strings.Join(placeholders, ", ")))
+			where.addIn("level", filter.Levels)
 		}
 
 		// Type filter
 		if filter.Type != "" {
-			conditions = append(conditions, "type = ?")
-			args = append(args, filter.Type)
+			where.add("type = ?", filter.Type)
 		}
 		if len(filter.Types) > 0 {
-			placeholders := make([]string, len(filter.Types))
-			for i, t := range filter.Types {
-				placeholders[i] = "?"
-				args = append(args, t)
-			}
-			conditions = append(conditions, fmt.Sprintf("type IN (%s)", strings.Join(placeholders, ", ")))
+			where.addIn("type", filter.Types)
 		}
 
 		// Source filter
 		if filter.Source != "" {
-			conditions = append(conditions, "source = ?")
-			args = append(args, filter.Source)
+			where.add("source = ?", filter.Source)
 		}
 
 		// File path filter
 		if filter.FilePath != "" {
-			conditions = append(conditions, "file_path = ?")
-			args = append(args, filter.FilePath)
+			where.add("file_path = ?", filter.FilePath)
 		}
 
 		// Full-text search on message with search mode support (Milestone 21)
 		if filter.MessageContains != "" {
 			switch filter.SearchMode {
 			case SearchModeSubstring:
-				conditions = append(conditions, "position(message, ?) > 0")
-				args = append(args, filter.MessageContains)
+				where.add("position(message, ?) > 0", filter.MessageContains)
 			case SearchModePhrase:
 				words := strings.Fields(filter.MessageContains)
 				for _, word := range words {
-					conditions = append(conditions, "hasToken(message, ?)")
-					args = append(args, word)
+					where.add("hasToken(message, ?)", word)
 				}
 			default: // SearchModeToken
-				conditions = append(conditions, "hasToken(message, ?)")
-				args = append(args, filter.MessageContains)
+				where.add("hasToken(message, ?)", filter.MessageContains)
 			}
 		}
 	}
 
-	// Append PREWHERE clause (ClickHouse optimization for indexed columns)
-	if len(prewhereConditions) > 0 {
-		sb.WriteString(" PREWHERE ")
-		sb.WriteString(strings.Join(prewhereConditions, " AND "))
-	}
+	return prewhere, where
+}
 
-	// Append WHERE clause
-	if len(conditions) > 0 {
-		sb.WriteString(" WHERE ")
-		sb.WriteString(strings.Join(conditions, " AND "))
+// orderOf returns the filter's order: newest first by default, and only by allowed columns.
+// The id breaks ties, so that pages of unchanged data neither skip nor repeat entries.
+func orderOf(filter *LogFilter) string {
+	column := "timestamp"
+	switch filter.OrderBy {
+	case "level", "source", "type", "agent_id", "http_status":
+		column = filter.OrderBy
 	}
-
-	// Combine args: prewhere args first, then where args
-	prewhereArgs = append(prewhereArgs, args...)
-
-	// Skip ORDER BY and LIMIT for count queries
-	if countOnly {
-		return sb.String(), prewhereArgs
+	direction := "ASC"
+	if filter.OrderDesc || filter.OrderBy == "" {
+		direction = "DESC"
 	}
-
-	// ORDER BY - use allowlist to prevent SQL injection
-	// Map of allowed sort fields to their actual column names
-	allowedOrderColumns := map[string]string{
-		"timestamp":   "timestamp",
-		"level":       "level",
-		"source":      "source",
-		"type":        "type",
-		"agent_id":    "agent_id",
-		"http_status": "http_status",
-	}
-	orderBy := "timestamp" // default
-	if filter.OrderBy != "" {
-		if col, ok := allowedOrderColumns[filter.OrderBy]; ok {
-			orderBy = col
-		}
-		// If not in allowlist, use default (timestamp)
-	}
-	orderDir := "DESC"
-	if !filter.OrderDesc && filter.OrderBy != "" {
-		orderDir = "ASC"
-	}
-	sb.WriteString(fmt.Sprintf(" ORDER BY %s %s", orderBy, orderDir))
-
-	// LIMIT and OFFSET
-	limit := filter.Limit
-	if limit == 0 {
-		limit = 100 // Default limit
-	}
-	sb.WriteString(fmt.Sprintf(" LIMIT %d", limit))
-	if filter.Offset > 0 {
-		sb.WriteString(fmt.Sprintf(" OFFSET %d", filter.Offset))
-	}
-
-	return sb.String(), prewhereArgs
+	return fmt.Sprintf("%s %s, id %s", column, direction, direction)
 }
 
 // GetErrorRates returns error statistics for the given filter.
@@ -759,12 +777,14 @@ func (r *clickhouseLogRepo) GetErrorRates(ctx context.Context, filter *Aggregati
 	}
 
 	result := &ErrorRateResult{}
-	err := r.db.QueryRowContext(ctx, query, args...).Scan(
-		&result.TotalLogs,
-		&result.ErrorCount,
-		&result.WarningCount,
-		&result.FatalCount,
-	)
+	err := r.read(ctx, query, args, func(rows *sql.Rows) error {
+		return rows.Scan(
+			&result.TotalLogs,
+			&result.ErrorCount,
+			&result.WarningCount,
+			&result.FatalCount,
+		)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("get error rates: %w", err)
 	}
@@ -795,22 +815,17 @@ func (r *clickhouseLogRepo) GetTopSources(ctx context.Context, filter *Aggregati
 	}
 	query += fmt.Sprintf(" GROUP BY source ORDER BY total DESC LIMIT %d", limit)
 
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	var results []*SourceCount
+	err := r.read(ctx, query, args, func(rows *sql.Rows) error {
+		sc := &SourceCount{}
+		results = append(results, sc)
+		return rows.Scan(&sc.Source, &sc.Count, &sc.ErrorCount)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("get top sources: %w", err)
 	}
-	defer rows.Close()
 
-	var results []*SourceCount
-	for rows.Next() {
-		sc := &SourceCount{}
-		if err := rows.Scan(&sc.Source, &sc.Count, &sc.ErrorCount); err != nil {
-			return nil, fmt.Errorf("scan source count: %w", err)
-		}
-		results = append(results, sc)
-	}
-
-	return results, rows.Err()
+	return results, nil
 }
 
 // GetLogVolume returns time-series log volume data.
@@ -840,22 +855,17 @@ func (r *clickhouseLogRepo) GetLogVolume(ctx context.Context, filter *Aggregatio
 	}
 	query += " GROUP BY ts ORDER BY ts ASC"
 
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	var results []*VolumePoint
+	err := r.read(ctx, query, args, func(rows *sql.Rows) error {
+		vp := &VolumePoint{}
+		results = append(results, vp)
+		return rows.Scan(&vp.Timestamp, &vp.TotalCount, &vp.ErrorCount)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("get log volume: %w", err)
 	}
-	defer rows.Close()
 
-	var results []*VolumePoint
-	for rows.Next() {
-		vp := &VolumePoint{}
-		if err := rows.Scan(&vp.Timestamp, &vp.TotalCount, &vp.ErrorCount); err != nil {
-			return nil, fmt.Errorf("scan volume point: %w", err)
-		}
-		results = append(results, vp)
-	}
-
-	return results, rows.Err()
+	return results, nil
 }
 
 // GetHTTPStats returns HTTP status code distribution.
@@ -876,12 +886,14 @@ func (r *clickhouseLogRepo) GetHTTPStats(ctx context.Context, filter *Aggregatio
 	}
 
 	result := &HTTPStatsResult{}
-	err := r.db.QueryRowContext(ctx, query, args...).Scan(
-		&result.Total2xx,
-		&result.Total3xx,
-		&result.Total4xx,
-		&result.Total5xx,
-	)
+	err := r.read(ctx, query, args, func(rows *sql.Rows) error {
+		return rows.Scan(
+			&result.Total2xx,
+			&result.Total3xx,
+			&result.Total4xx,
+			&result.Total5xx,
+		)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("get http stats: %w", err)
 	}
@@ -898,21 +910,16 @@ func (r *clickhouseLogRepo) GetHTTPStats(ctx context.Context, filter *Aggregatio
 	}
 	uriQuery += " GROUP BY uri ORDER BY cnt DESC LIMIT 10"
 
-	rows, err := r.db.QueryContext(ctx, uriQuery, args...)
+	err = r.read(ctx, uriQuery, args, func(rows *sql.Rows) error {
+		uc := &URICount{}
+		result.TopURIs = append(result.TopURIs, uc)
+		return rows.Scan(&uc.URI, &uc.Count)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("get top uris: %w", err)
 	}
-	defer rows.Close()
 
-	for rows.Next() {
-		uc := &URICount{}
-		if err := rows.Scan(&uc.URI, &uc.Count); err != nil {
-			return nil, fmt.Errorf("scan uri count: %w", err)
-		}
-		result.TopURIs = append(result.TopURIs, uc)
-	}
-
-	return result, rows.Err()
+	return result, nil
 }
 
 // buildProjectFilter builds the project filter clause for log queries.
@@ -990,48 +997,15 @@ func (r *clickhouseLogRepo) GetByID(ctx context.Context, id string) (*LogRecord,
 		LIMIT 1
 	`
 
-	entry := &LogRecord{}
-	var fieldsJSON, labelsJSON string
-
-	err := r.db.QueryRowContext(ctx, query, id).Scan(
-		&entry.ID,
-		&entry.ProjectID,
-		&entry.Timestamp,
-		&entry.Level,
-		&entry.Message,
-		&entry.Source,
-		&entry.Type,
-		&entry.Raw,
-		&entry.AgentID,
-		&entry.FilePath,
-		&entry.LineNumber,
-		&fieldsJSON,
-		&labelsJSON,
-		&entry.HTTPStatus,
-		&entry.HTTPMethod,
-		&entry.URI,
-	)
+	entries, err := r.queryRecords(ctx, query, []interface{}{id})
 	if err != nil {
-		if err == sql.ErrNoRows {
-			//nolint:nilnil
-			return nil, nil
-		}
 		return nil, fmt.Errorf("get by id: %w", err)
 	}
-
-	// Parse JSON fields
-	if fieldsJSON != "" {
-		if err := json.Unmarshal([]byte(fieldsJSON), &entry.Fields); err != nil {
-			log.Printf("warning: failed to unmarshal fields for log entry %s: %v", entry.ID, err)
-		}
+	if len(entries) == 0 {
+		//nolint:nilnil
+		return nil, nil
 	}
-	if labelsJSON != "" {
-		if err := json.Unmarshal([]byte(labelsJSON), &entry.Labels); err != nil {
-			log.Printf("warning: failed to unmarshal labels for log entry %s: %v", entry.ID, err)
-		}
-	}
-
-	return entry, nil
+	return entries[0], nil
 }
 
 // GetContext retrieves logs surrounding a target log entry.
@@ -1060,50 +1034,29 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 	}
 	result.Target = target
 
-	// Build base conditions
-	baseConditions := "project_id = ? AND agent_id = ?"
-	baseArgs := []interface{}{filter.ProjectID, filter.AgentID}
+	anchor := LogPosition{Timestamp: filter.Timestamp, ID: filter.TargetID}
+	contextPage := func(from, to time.Time, comparison string, cursor LogPosition, order string, limit int) ([]*LogRecord, bool, error) {
+		var prewhere, where clause
+		prewhere.add("timestamp >= "+millisParam, from.UnixMilli())
+		prewhere.add("timestamp <= "+millisParam, to.UnixMilli())
+		prewhere.add("project_id = ?", filter.ProjectID)
+		where.add("agent_id = ?", filter.AgentID)
+		where.add("(timestamp, id) "+comparison+" "+positionParam, positionArgs(cursor)...)
+		return r.queryPage(ctx, prewhere, where, order, limit, 0)
+	}
 
 	// Query BEFORE logs (older than anchor)
 	if filter.Before > 0 {
-		beforeQuery := fmt.Sprintf(`
-			SELECT id, project_id, timestamp, level, message, source, type, raw,
-			       agent_id, file_path, line_number, fields, labels,
-			       http_status, http_method, uri
-			FROM logs
-			PREWHERE timestamp >= ? AND timestamp <= ?
-			WHERE %s AND (timestamp < ? OR (timestamp = ? AND id < ?))
-			ORDER BY timestamp DESC, id DESC
-			LIMIT ?
-		`, baseConditions)
-
-		cursorTS, cursorID := filter.Timestamp, filter.TargetID
-		if filter.BeforeCursor != "" {
-			parsedTS, parsedID, ok := parseCursor(filter.BeforeCursor)
-			if ok {
-				cursorTS, cursorID = parsedTS, parsedID
-			}
+		cursor := anchor
+		if parsed, ok := parseCursor(filter.BeforeCursor); ok {
+			cursor = parsed
 		}
 
-		beforeArgs := append([]interface{}{windowStart, filter.Timestamp}, baseArgs...)
-		beforeArgs = append(beforeArgs, cursorTS, cursorTS, cursorID, filter.Before+1)
-
-		beforeRows, err := r.db.QueryContext(ctx, beforeQuery, beforeArgs...)
+		beforeLogs, hasMore, err := contextPage(windowStart, filter.Timestamp, "<", cursor, "timestamp DESC, id DESC", filter.Before)
 		if err != nil {
 			return nil, fmt.Errorf("query before: %w", err)
 		}
-		defer beforeRows.Close()
-
-		beforeLogs, err := r.scanLogRows(beforeRows)
-		if err != nil {
-			return nil, fmt.Errorf("scan before: %w", err)
-		}
-
-		// Check HasMore and trim
-		if len(beforeLogs) > filter.Before {
-			result.HasMoreBefore = true
-			beforeLogs = beforeLogs[:filter.Before]
-		}
+		result.HasMoreBefore = hasMore
 
 		// Set cursor from oldest log in result
 		if len(beforeLogs) > 0 {
@@ -1120,44 +1073,16 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 
 	// Query AFTER logs (newer than anchor)
 	if filter.After > 0 {
-		afterQuery := fmt.Sprintf(`
-			SELECT id, project_id, timestamp, level, message, source, type, raw,
-			       agent_id, file_path, line_number, fields, labels,
-			       http_status, http_method, uri
-			FROM logs
-			PREWHERE timestamp >= ? AND timestamp <= ?
-			WHERE %s AND (timestamp > ? OR (timestamp = ? AND id > ?))
-			ORDER BY timestamp ASC, id ASC
-			LIMIT ?
-		`, baseConditions)
-
-		cursorTS, cursorID := filter.Timestamp, filter.TargetID
-		if filter.AfterCursor != "" {
-			parsedTS, parsedID, ok := parseCursor(filter.AfterCursor)
-			if ok {
-				cursorTS, cursorID = parsedTS, parsedID
-			}
+		cursor := anchor
+		if parsed, ok := parseCursor(filter.AfterCursor); ok {
+			cursor = parsed
 		}
 
-		afterArgs := append([]interface{}{filter.Timestamp, windowEnd}, baseArgs...)
-		afterArgs = append(afterArgs, cursorTS, cursorTS, cursorID, filter.After+1)
-
-		afterRows, err := r.db.QueryContext(ctx, afterQuery, afterArgs...)
+		afterLogs, hasMore, err := contextPage(filter.Timestamp, windowEnd, ">", cursor, "timestamp ASC, id ASC", filter.After)
 		if err != nil {
 			return nil, fmt.Errorf("query after: %w", err)
 		}
-		defer afterRows.Close()
-
-		afterLogs, err := r.scanLogRows(afterRows)
-		if err != nil {
-			return nil, fmt.Errorf("scan after: %w", err)
-		}
-
-		// Check HasMore and trim
-		if len(afterLogs) > filter.After {
-			result.HasMoreAfter = true
-			afterLogs = afterLogs[:filter.After]
-		}
+		result.HasMoreAfter = hasMore
 
 		// Set cursor from newest log in result
 		if len(afterLogs) > 0 {
@@ -1171,10 +1096,9 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 	return result, nil
 }
 
-// scanLogRows scans rows into LogRecord slice.
-func (r *clickhouseLogRepo) scanLogRows(rows *sql.Rows) ([]*LogRecord, error) {
+func (r *clickhouseLogRepo) queryRecords(ctx context.Context, query string, args []interface{}) ([]*LogRecord, error) {
 	var entries []*LogRecord
-	for rows.Next() {
+	err := r.read(ctx, query, args, func(rows *sql.Rows) error {
 		entry := &LogRecord{}
 		var fieldsJSON, labelsJSON string
 
@@ -1197,23 +1121,41 @@ func (r *clickhouseLogRepo) scanLogRows(rows *sql.Rows) ([]*LogRecord, error) {
 			&entry.URI,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("scan: %w", err)
+			return err
 		}
 
 		if fieldsJSON != "" {
 			if err := json.Unmarshal([]byte(fieldsJSON), &entry.Fields); err != nil {
-				log.Printf("warning: failed to unmarshal fields: %v", err)
+				log.Printf("warning: failed to unmarshal fields for log entry %s: %v", entry.ID, err)
 			}
 		}
 		if labelsJSON != "" {
 			if err := json.Unmarshal([]byte(labelsJSON), &entry.Labels); err != nil {
-				log.Printf("warning: failed to unmarshal labels: %v", err)
+				log.Printf("warning: failed to unmarshal labels for log entry %s: %v", entry.ID, err)
 			}
 		}
 
 		entries = append(entries, entry)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return entries, rows.Err()
+	return entries, nil
+}
+
+// The driver binds time.Time with whole seconds only, so exact comparisons pass milliseconds.
+const (
+	millisParam   = "fromUnixTimestamp64Milli(toInt64(?))"
+	positionParam = "(" + millisParam + ", toUUID(?))"
+)
+
+func positionArgs(p LogPosition) []interface{} {
+	id := p.ID
+	if id == "" {
+		id = uuid.Nil.String()
+	}
+	return []interface{}{p.Timestamp.UnixMilli(), id}
 }
 
 // formatCursor creates a cursor string from timestamp and ID.
@@ -1222,18 +1164,16 @@ func formatCursor(ts time.Time, id string) string {
 }
 
 // parseCursor extracts timestamp and ID from cursor string.
-func parseCursor(cursor string) (time.Time, string, bool) {
+func parseCursor(cursor string) (LogPosition, bool) {
 	idx := strings.LastIndex(cursor, ":")
 	if idx == -1 {
-		return time.Time{}, "", false
+		return LogPosition{}, false
 	}
-	tsStr := cursor[:idx]
-	id := cursor[idx+1:]
-	ts, err := time.Parse(time.RFC3339Nano, tsStr)
+	ts, err := time.Parse(time.RFC3339Nano, cursor[:idx])
 	if err != nil {
-		return time.Time{}, "", false
+		return LogPosition{}, false
 	}
-	return ts, id, true
+	return LogPosition{Timestamp: ts, ID: cursor[idx+1:]}, true
 }
 
 // buildAggregationWhere builds WHERE clause for aggregation queries.

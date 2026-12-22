@@ -3,6 +3,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -116,6 +117,16 @@ type LogRecord struct {
 	URI        string
 }
 
+// ErrQueryTooLarge means a query hit its memory cap; a narrower time range or filter can help.
+var ErrQueryTooLarge = errors.New("query needs too much memory")
+
+// LogPosition is a place in the (timestamp, id) order of entries.
+// An empty ID stands before all entries of that timestamp.
+type LogPosition struct {
+	Timestamp time.Time
+	ID        string
+}
+
 // LogFilter defines query parameters for log retrieval.
 type LogFilter struct {
 	// Project filter.
@@ -139,6 +150,9 @@ type LogFilter struct {
 	// Full-text search.
 	MessageContains string
 	SearchMode      SearchMode // Token (default), Substring, or Phrase
+
+	// After keeps only entries that follow this position in (timestamp, id) order.
+	After *LogPosition
 
 	// Pagination.
 	Limit  int

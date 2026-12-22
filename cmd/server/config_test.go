@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestConfigValidate_AllowsExplicitInsecureMode(t *testing.T) {
 	cfg := DefaultConfig()
@@ -31,5 +34,12 @@ func TestConfigValidate_RejectsInvalidAPIDurations(t *testing.T) {
 
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected validation error for invalid api.max_query_range")
+	}
+}
+
+func TestDefaultConfig_MaxQueryRangeIsSevenDays(t *testing.T) {
+	got, err := time.ParseDuration(DefaultConfig().API.MaxQueryRange)
+	if err != nil || got != 7*24*time.Hour {
+		t.Fatalf("default api.max_query_range = %v (%v), want 168h", got, err)
 	}
 }
