@@ -29,11 +29,17 @@ agent:
   # Agent name (defaults to hostname if empty)
   name: "my-server"
 
-  # Number of log entries per batch (default: 100)
+  # Number of log entries per batch (default and maximum: 100)
   batch_size: 100
 
   # Interval to flush batches (default: 1s)
   flush_interval: 1s
+
+# Entries wait here until the server has stored them, together with the read positions.
+# Keep the directory across restarts. When it is full, reading waits and nothing is dropped.
+# reliability:
+#   buffer_dir: "/var/lib/blazelog/buffer"  # default: ~/.blazelog/buffer
+#   buffer_max_size: "100MB"                # default
 
 # Log sources to collect
 # path may be a pattern like "/var/log/app/*.log"; files that appear later are picked up.

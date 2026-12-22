@@ -161,14 +161,26 @@ server:
 
 # Agent settings
 agent:
+  # Unique ID of the agent. If empty, one is made at the first start and kept in
+  # buffer_dir. Do not change it: entries are recognized by it when they are sent again.
+  id: ""
+
   # Agent name (defaults to hostname)
   name: "my-server"
 
-  # Entries per batch
+  # Entries per batch, 1 to 100
   batch_size: 100  # default
 
-  # Batch flush interval
+  # Longest wait before entries are written to disk and sent
   flush_interval: 1s  # default
+
+# Entries stay here until the server has stored them
+reliability:
+  # Holds the entries, the read positions and the generated agent ID
+  buffer_dir: "~/.blazelog/buffer"  # default
+
+  # When this is reached, nothing is dropped: reading waits
+  buffer_max_size: "100MB"  # default
 
 # Log sources to collect
 sources:
@@ -319,10 +331,20 @@ Configure via Docker Compose prod profile or external ClickHouse:
 
 ```yaml
 clickhouse:
-  address: "localhost:9000"
+  enabled: true
+  addresses: ["localhost:9000"]
   database: "blazelog"
-  user: "blazelog"
+  username: "blazelog"
   password_env: "CLICKHOUSE_PASSWORD"
+
+  # Entries per insert (default: 1000, at most 10000)
+  batch_size: 1000
+
+  # Longest wait before an insert
+  flush_interval: "5s"  # default
+
+  # Entries waiting in memory; at the limit agents are asked to send again later
+  max_buffer_size: 100000  # default
 ```
 
 - Used for: log storage, high-volume queries

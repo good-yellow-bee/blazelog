@@ -404,6 +404,21 @@ sudo systemctl status blazelog-server
 sudo journalctl -u blazelog-server -f
 ```
 
+### One Server per Table
+
+Run one BlazeLog server for each ClickHouse logs table. The server checks which entries are
+already stored before it inserts, and this holds only while nobody else writes to the table.
+With two servers, or two copies of one behind a load balancer, entries sent again after a
+crash can be stored twice. When you replace a server, stop the old one before you start the
+new one. To split the load, give each server its own database (`clickhouse.database`).
+
+After a crash the server also waits for the inserts it left running. It needs to see them;
+if its log says "cannot see running inserts", run this as a ClickHouse administrator:
+
+```sql
+GRANT SELECT ON system.processes TO blazelog;
+```
+
 ### Agent on Remote Hosts
 
 ```bash
@@ -416,7 +431,8 @@ sudo mv /tmp/blazelog-agent /usr/local/bin/
 sudo mkdir -p /etc/blazelog /var/lib/blazelog
 sudo mv /tmp/agent.yaml /etc/blazelog/
 
-# Edit agent.yaml - set server address
+# Edit agent.yaml - set server address, and under reliability
+# buffer_dir: "/var/lib/blazelog/buffer" (the service cannot write to home directories)
 sudo nano /etc/blazelog/agent.yaml
 
 # Install and start service
@@ -512,6 +528,14 @@ Example response:
 ---
 
 ## Upgrading
+
+### Order
+
+Server and agents can be upgraded in any order. Entries sent again are recognized only when
+both are new. The table does not change, so the way back is to install the older binary. An
+older agent cannot read the new agent's disk buffer: before going back, let the agent send
+everything (stop it when `buffer.dat` in its `buffer_dir` has shrunk to 20 bytes), then
+delete `buffer.dat`.
 
 ### Binary Upgrade
 

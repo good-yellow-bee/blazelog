@@ -8,10 +8,10 @@ This guide covers performance optimization for BlazeLog deployments.
 
 | Component | Key Setting | Default | High Volume |
 |-----------|-------------|---------|-------------|
-| Agent batch size | `agent.batch_size` | 100 | 500 |
-| Agent flush interval | `agent.flush_interval` | 1s | 2s |
+| Agent batch size | `agent.batch_size` | 100 (also the maximum) | 100 |
+| Agent disk buffer | `reliability.buffer_max_size` | 100MB | what an outage may need |
 | gRPC workers | - | NumCPU | NumCPU * 2 |
-| ClickHouse batch | Internal | 5000 rows | 10000 rows |
+| ClickHouse batch | `clickhouse.batch_size` | 1000 rows | 10000 rows (the maximum) |
 | SSH connections/host | `ssh.pool.max_per_host` | 5 | 10 |
 
 ---
@@ -23,42 +23,34 @@ This guide covers performance optimization for BlazeLog deployments.
 ```yaml
 # agent.yaml
 agent:
-  # Entries per batch (higher = more efficient, more latency)
+  # Entries per message to the server: 1 to 100
   batch_size: 100
 
-  # Max time to buffer before sending (higher = more efficient, more latency)
+  # Longest time an entry waits before it is written to the disk buffer and sent
   flush_interval: 1s
 ```
 
-**Recommendations:**
+Leave `batch_size` at 100. The server takes no larger batches, and the agent reduces a
+larger value with a warning. Batches are also kept under 3 MB, whatever their number of
+entries. The agent does not wait for one batch to be stored before it sends the next: up to
+15,000 entries or 16 MB are on their way at a time.
 
-| Log Volume | batch_size | flush_interval |
-|------------|------------|----------------|
-| Low (<100/s) | 50 | 500ms |
-| Medium (100-1000/s) | 100 | 1s |
-| High (1000-10000/s) | 500 | 2s |
-| Very High (>10000/s) | 1000 | 5s |
+### Disk Buffer
 
-### Buffer Memory
-
-Agent memory usage scales with batch size:
-- ~1KB per log entry (average)
-- 100 batch_size ≈ 100KB buffer
-- 1000 batch_size ≈ 1MB buffer
-
-For memory-constrained environments, reduce batch_size.
-
-### Reconnection
-
-On connection loss, agent buffers logs locally:
+Every entry is written to the agent's disk buffer first, and leaves it when the server has
+stored it in ClickHouse. Memory use does not grow while the server is away.
 
 ```yaml
-agent:
-  # Maximum buffered entries during disconnect (default: 10000)
-  max_buffer_entries: 10000
+reliability:
+  buffer_dir: "/var/lib/blazelog/buffer"
+  buffer_max_size: "100MB"
 ```
 
-Memory impact: `max_buffer_entries * 1KB`
+**Size.** Count 2 to 3.5 times the size of the log lines, the most for short access log
+lines. A log growing by 1 MB per minute fills 100 MB in about half an hour. **When the buffer is full, nothing is dropped:** the agent
+stops reading and goes on when there is room. The log files themselves then hold the rest,
+so entries are lost only if a file is deleted or compressed by rotation before the agent
+gets to it. See [Agent Buffer Full](TROUBLESHOOTING.md#agent-buffer-full).
 
 ---
 
@@ -97,7 +89,7 @@ server:
 BlazeLog handles multiple agent connections efficiently. For very high agent counts:
 
 - Ensure sufficient file descriptors (`ulimit -n 65535`)
-- Consider connection load balancing across multiple servers
+- Do not put several servers in front of one logs table, see [One Server per Table](DEPLOYMENT.md#one-server-per-table)
 
 ---
 
@@ -108,8 +100,9 @@ BlazeLog handles multiple agent connections efficiently. For very high agent cou
 #### Batch Insert Size
 
 The server batches inserts to ClickHouse:
-- Default: 5000 rows or 5 seconds
-- For high volume: Increase to 10000-50000 rows
+- Default: 1000 rows or 5 seconds, whichever comes first (`clickhouse.batch_size`, `clickhouse.flush_interval`)
+- For high volume: 10000 rows, the maximum; a larger value is reduced with a warning
+- Agents get their answer after the insert, so a longer `flush_interval` keeps entries on their disk longer
 
 #### Partitioning
 
@@ -263,7 +256,7 @@ scrape_configs:
 | `blazelog_logs_received_total` | Logs ingested | Rate drop |
 | `blazelog_logs_processed_total` | Logs stored | < received |
 | `blazelog_grpc_connections` | Active agents | < expected |
-| `blazelog_buffer_size` | Buffered entries | > 80% capacity |
+| `blazelog_buffer_pending_entries` | Entries waiting for ClickHouse | > 80% of `clickhouse.max_buffer_size` |
 | `blazelog_clickhouse_insert_duration_seconds` | Insert latency | > 5s |
 
 ### Grafana Dashboard
@@ -297,9 +290,8 @@ curl -X POST \
 ### High Memory Usage
 
 **Agent:**
-- Large batch_size
-- Connection loss with high buffer
-- **Fix:** Reduce batch_size, max_buffer_entries
+- Many sources, very long entries
+- **Fix:** Reduce sources. Waiting entries are on disk, not in memory
 
 **Server:**
 - Many active SSE streams
@@ -311,14 +303,14 @@ curl -X POST \
 **ClickHouse:**
 - Frequent small inserts
 - Insufficient merge time
-- **Fix:** Increase batch size, schedule merges off-peak
+- **Fix:** Increase `clickhouse.batch_size`, schedule merges off-peak
 
 ### Network Latency
 
 **Agent → Server:**
-- Small batch_size (too many RPCs)
+- `batch_size` under 100 (too many messages)
 - No compression
-- **Fix:** Increase batch_size, enable compression
+- **Fix:** Remove `batch_size` from the agent's config, enable compression
 
 ```yaml
 # Enable gRPC compression
