@@ -5,28 +5,32 @@ import (
 	"errors"
 	"log"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/good-yellow-bee/blazelog/internal/metrics"
+	"github.com/google/uuid"
 )
 
-// ErrBufferStopped is returned when AddBatch is called on a stopped buffer.
-var ErrBufferStopped = errors.New("log buffer is stopped")
+var (
+	// ErrBufferStopped is the result of a batch added to a stopped buffer.
+	ErrBufferStopped = errors.New("log buffer is stopped")
+	// ErrBufferFull is the result of a batch added while storing cannot keep up.
+	ErrBufferFull = errors.New("log buffer is full")
+)
 
-// LogBuffer buffers log entries for batch insertion.
-// It flushes on either batch size threshold or time interval,
-// whichever comes first. It implements backpressure by dropping
-// oldest entries when the buffer reaches max capacity.
+const (
+	// maxInsertRows ends the collecting of batches for one insert.
+	maxInsertRows = 10000
+
+	insertTimeout = 30 * time.Second
+)
+
+// LogBuffer joins the batches of all agents into larger inserts and tells the
+// sender of each batch when it is stored.
 //
-// Flush ordering guarantee: Entries are flushed in FIFO order within a batch.
-// On flush failure, entries are prepended back to the buffer, preserving order
-// for the next flush attempt. Dropped entries (due to backpressure) are always
-// the oldest entries in the buffer.
-//
-// TOCTOU note: There is a potential time-of-check-time-of-use race between
-// checking buffer size in AddBatch and the actual flush in Flush. This is benign:
-// worst case, a batch may slightly exceed batchSize before flushing, or two
-// concurrent flushes may occur. Both scenarios are safe - flushes are idempotent
-// (atomic swap of buffer) and the slight size overage has no negative impact.
+// A batch that cannot be stored is given back to its sender with the error. Only
+// batches without entry IDs, from agents that do not resend, are kept for the
+// next attempt; at MaxSize the oldest of these are dropped.
 type LogBuffer struct {
 	repo          LogRepository
 	batchSize     int
@@ -34,27 +38,35 @@ type LogBuffer struct {
 	maxSize       int
 
 	mu       sync.Mutex
-	buffer   []*LogRecord
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	stopped  atomic.Bool
-	dropped  atomic.Int64
-	flushed  atomic.Int64
-	inserted atomic.Int64
+	queue    []*pendingBatch
+	pending  int // entries in queue and in the running insert
+	stopped  bool
+	dropped  int64
+	flushed  int64
+	inserted int64
+
+	flushCh chan struct{}
+	stopCh  chan struct{}
+	doneCh  chan struct{}
 
 	// flushErr holds the error from the final flush on shutdown.
 	flushErr error
 }
 
+type pendingBatch struct {
+	records []*LogRecord
+	result  chan error // nil: the sender does not resend, so the batch is kept until stored
+}
+
 // LogBufferConfig holds LogBuffer configuration.
 type LogBufferConfig struct {
-	// BatchSize is the number of entries to trigger a flush.
+	// BatchSize is the number of entries to trigger a flush, at most 10,000.
 	BatchSize int
 
 	// FlushInterval is the time interval to trigger a flush.
 	FlushInterval time.Duration
 
-	// MaxSize is the maximum buffer size. When reached, oldest entries are dropped.
+	// MaxSize is the maximum number of entries held.
 	MaxSize int
 }
 
@@ -63,6 +75,10 @@ func NewLogBuffer(repo LogRepository, config *LogBufferConfig) *LogBuffer {
 	// Apply defaults
 	if config.BatchSize == 0 {
 		config.BatchSize = 1000
+	}
+	if config.BatchSize > maxInsertRows {
+		log.Printf("warning: clickhouse batch size %d is over the maximum, using %d", config.BatchSize, maxInsertRows)
+		config.BatchSize = maxInsertRows
 	}
 	if config.FlushInterval == 0 {
 		config.FlushInterval = 5 * time.Second
@@ -76,7 +92,7 @@ func NewLogBuffer(repo LogRepository, config *LogBufferConfig) *LogBuffer {
 		batchSize:     config.BatchSize,
 		flushInterval: config.FlushInterval,
 		maxSize:       config.MaxSize,
-		buffer:        make([]*LogRecord, 0, config.BatchSize),
+		flushCh:       make(chan struct{}, 1),
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
 	}
@@ -85,90 +101,80 @@ func NewLogBuffer(repo LogRepository, config *LogBufferConfig) *LogBuffer {
 	return b
 }
 
-// Add adds a log entry to the buffer.
-func (b *LogBuffer) Add(entry *LogRecord) error {
-	return b.AddBatch([]*LogRecord{entry})
-}
-
-// AddBatch adds multiple log entries to the buffer.
-func (b *LogBuffer) AddBatch(entries []*LogRecord) error {
-	if b.stopped.Load() {
-		return ErrBufferStopped
+// AddBatch takes entries for storing. The channel gets one result: nil once they
+// are stored, or an error if they are not and the sender has to send them again.
+// Entries without an ID are accepted at once, as their sender keeps no copy.
+func (b *LogBuffer) AddBatch(entries []*LogRecord) <-chan error {
+	result := make(chan error, 1)
+	if len(entries) == 0 {
+		result <- nil
+		return result
 	}
 
-	b.mu.Lock()
-
-	// Check if we need to drop old entries (backpressure)
-	newLen := len(b.buffer) + len(entries)
-	if newLen > b.maxSize {
-		// Calculate how many to drop
-		toDrop := newLen - b.maxSize
-		if toDrop >= len(b.buffer) {
-			// Drop all existing + some new (extreme case)
-			b.dropped.Add(int64(len(b.buffer)))
-			b.buffer = b.buffer[:0]
-			// Only keep entries that fit
-			keep := b.maxSize
-			if keep > len(entries) {
-				keep = len(entries)
-			}
-			drop := len(entries) - keep
-			b.dropped.Add(int64(drop))
-			entries = entries[drop:]
-			log.Printf("warning: log buffer overflow, dropped %d entries", toDrop)
-		} else {
-			// Drop oldest from existing buffer
-			b.dropped.Add(int64(toDrop))
-			b.buffer = b.buffer[toDrop:]
-			log.Printf("warning: log buffer overflow, dropped %d oldest entries", toDrop)
+	batch := &pendingBatch{records: entries, result: result}
+	for _, entry := range entries {
+		if entry.ID == "" {
+			entry.ID = uuid.NewString()
+			batch.result = nil
 		}
 	}
 
-	b.buffer = append(b.buffer, entries...)
-	shouldFlush := len(b.buffer) >= b.batchSize
-	b.mu.Unlock()
-
-	if shouldFlush {
-		return b.Flush()
-	}
-	return nil
-}
-
-// Flush forces a flush of the current buffer.
-func (b *LogBuffer) Flush() error {
 	b.mu.Lock()
-	if len(b.buffer) == 0 {
-		b.mu.Unlock()
-		return nil
+	defer b.mu.Unlock()
+
+	switch {
+	case b.stopped:
+		result <- ErrBufferStopped
+		return result
+	case b.pending+len(entries) <= b.maxSize:
+	case batch.result != nil:
+		result <- ErrBufferFull
+		return result
+	default:
+		b.dropOldestKept(b.pending + len(entries) - b.maxSize)
+	}
+	if batch.result == nil {
+		result <- nil
 	}
 
-	toFlush := b.buffer
-	b.buffer = make([]*LogRecord, 0, b.batchSize)
-	b.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	if err := b.repo.InsertBatch(ctx, toFlush); err != nil {
-		// Put entries back on error (at front so they're flushed next)
-		b.mu.Lock()
-		b.buffer = append(toFlush, b.buffer...)
-		// Apply max size limit again
-		if len(b.buffer) > b.maxSize {
-			excess := len(b.buffer) - b.maxSize
-			b.dropped.Add(int64(excess))
-			b.buffer = b.buffer[excess:]
+	b.queue = append(b.queue, batch)
+	b.setPending(b.pending + len(entries))
+	if b.pending >= b.batchSize {
+		select {
+		case b.flushCh <- struct{}{}:
+		default:
 		}
-		b.mu.Unlock()
-		return err
 	}
-
-	b.flushed.Add(1)
-	b.inserted.Add(int64(len(toFlush)))
-	return nil
+	return result
 }
 
-// flushLoop periodically flushes the buffer.
+// dropOldestKept drops kept batches until excess entries are gone, under b.mu.
+func (b *LogBuffer) dropOldestKept(excess int) {
+	queue := b.queue[:0]
+	dropped := 0
+	for _, batch := range b.queue {
+		if batch.result == nil && dropped < excess {
+			dropped += len(batch.records)
+			continue
+		}
+		queue = append(queue, batch)
+	}
+	if dropped == 0 {
+		return
+	}
+	b.queue = queue
+	b.setPending(b.pending - dropped)
+	b.dropped += int64(dropped)
+	metrics.BufferDroppedTotal.Add(float64(dropped))
+	log.Printf("warning: log buffer overflow, dropped %d oldest entries", dropped)
+}
+
+func (b *LogBuffer) setPending(n int) {
+	b.pending = n
+	metrics.BufferPending.Set(float64(n))
+}
+
+// flushLoop stores the queue at every interval and whenever a full batch is waiting.
 func (b *LogBuffer) flushLoop() {
 	defer close(b.doneCh)
 	ticker := time.NewTicker(b.flushInterval)
@@ -177,26 +183,91 @@ func (b *LogBuffer) flushLoop() {
 	for {
 		select {
 		case <-ticker.C:
-			if err := b.Flush(); err != nil {
-				log.Printf("log buffer flush error: %v", err)
-			}
+			_ = b.flush(1) // logged there
+		case <-b.flushCh:
+			_ = b.flush(b.batchSize)
 		case <-b.stopCh:
-			// Final flush on shutdown
-			if err := b.Flush(); err != nil {
-				log.Printf("log buffer final flush error: %v", err)
-				b.flushErr = err
-			}
+			b.flushErr = b.flush(1)
 			return
 		}
 	}
 }
 
+// flush inserts until fewer than atLeast entries are waiting.
+func (b *LogBuffer) flush(atLeast int) error {
+	for {
+		b.mu.Lock()
+		if b.pending < atLeast || len(b.queue) == 0 {
+			b.mu.Unlock()
+			return nil
+		}
+		var records []*LogRecord
+		n := 0
+		for n < len(b.queue) && len(records) < maxInsertRows {
+			records = append(records, b.queue[n].records...)
+			n++
+		}
+		batches := b.queue[:n:n]
+		b.queue = b.queue[n:]
+		b.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), insertTimeout)
+		err := b.repo.InsertBatch(ctx, records)
+		cancel()
+		if err != nil {
+			b.giveBack(batches, err)
+			return err
+		}
+
+		b.mu.Lock()
+		b.setPending(b.pending - len(records))
+		b.flushed++
+		b.inserted += int64(len(records))
+		b.mu.Unlock()
+		metrics.BufferFlushesTotal.Inc()
+		metrics.BufferInsertedTotal.Add(float64(len(records)))
+		for _, batch := range batches {
+			if batch.result != nil {
+				batch.result <- nil
+			}
+		}
+	}
+}
+
+// giveBack returns the failed batches and everything queued behind them to their
+// senders, and queues again those whose sender keeps no copy.
+func (b *LogBuffer) giveBack(failed []*pendingBatch, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	var kept []*pendingBatch
+	pending, returned := 0, 0
+	for _, batch := range append(failed, b.queue...) {
+		if batch.result == nil {
+			kept = append(kept, batch)
+			pending += len(batch.records)
+			continue
+		}
+		batch.result <- err
+		returned += len(batch.records)
+	}
+	b.queue = kept
+	b.setPending(pending)
+	metrics.BufferFlushErrors.Inc()
+	log.Printf("log buffer flush error, %d entries given back to their agents, %d kept: %v", returned, pending, err)
+}
+
 // Close stops the buffer and flushes remaining entries.
 // Returns an error if the final flush fails, indicating potential data loss.
 func (b *LogBuffer) Close() error {
-	if b.stopped.Swap(true) {
+	b.mu.Lock()
+	if b.stopped {
+		b.mu.Unlock()
 		return nil // Already stopped
 	}
+	b.stopped = true
+	b.mu.Unlock()
+
 	close(b.stopCh)
 	<-b.doneCh
 	return b.flushErr
@@ -205,28 +276,27 @@ func (b *LogBuffer) Close() error {
 // Stats returns buffer statistics.
 func (b *LogBuffer) Stats() LogBufferStats {
 	b.mu.Lock()
-	pending := len(b.buffer)
-	b.mu.Unlock()
+	defer b.mu.Unlock()
 
 	return LogBufferStats{
-		Pending:  pending,
-		Dropped:  b.dropped.Load(),
-		Flushed:  b.flushed.Load(),
-		Inserted: b.inserted.Load(),
+		Pending:  b.pending,
+		Dropped:  b.dropped,
+		Flushed:  b.flushed,
+		Inserted: b.inserted,
 	}
 }
 
 // LogBufferStats contains buffer statistics.
 type LogBufferStats struct {
-	// Pending is the number of entries waiting to be flushed.
+	// Pending is the number of entries not stored yet.
 	Pending int
 
-	// Dropped is the total number of entries dropped due to backpressure.
+	// Dropped is the total number of entries dropped because the buffer was full.
 	Dropped int64
 
 	// Flushed is the total number of flush operations.
 	Flushed int64
 
-	// Inserted is the total number of entries successfully inserted.
+	// Inserted is the total number of entries stored, repeated ones included.
 	Inserted int64
 }

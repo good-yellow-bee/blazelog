@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -181,15 +183,26 @@ func (h *Handler) Register(ctx context.Context, req *blazelogv1.RegisterRequest)
 const (
 	maxBatchSize      = 100
 	streamIdleTimeout = 5 * time.Minute
+
+	// maxUnackedBatches is how many batches of a stream may wait for their
+	// result; more are not read until the first ones have it.
+	maxUnackedBatches = 1000
 )
+
+// receivedBatch is a batch waiting for its result.
+type receivedBatch struct {
+	sequence uint64
+	entries  int
+	result   <-chan error
+	refused  bool // the result is final, sending the batch again does not help
+}
 
 // StreamLogs handles bidirectional log streaming from agents.
 //
-// Sequence number limitation: The server acknowledges sequence numbers from batches
-// but does not track or validate ordering/gaps per agent. Agents are expected to
-// handle their own retry logic based on acked sequences. This design is intentional
-// as it keeps the server stateless and simpler. Logs are idempotent (UUID-based IDs)
-// so duplicate delivery is safe.
+// Every batch gets a response with its sequence number, in the order received:
+// without an error once its entries are stored, with one if they are not. The
+// server keeps no state per agent. An agent sends again what was not
+// acknowledged, and the entry IDs keep a repeated entry from being stored twice.
 func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch, blazelogv1.StreamResponse]) error {
 	atomic.AddInt32(&h.activeStreams, 1)
 	metrics.GRPCStreamsActive.Inc()
@@ -201,6 +214,22 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 	if h.verbose {
 		log.Printf("stream started, active streams: %d", atomic.LoadInt32(&h.activeStreams))
 	}
+
+	ctx, cancel := context.WithCancel(stream.Context())
+	received := make(chan receivedBatch, maxUnackedBatches)
+	ackErr := make(chan error, 1)
+	acksDone := make(chan struct{})
+	go func() {
+		defer close(acksDone)
+		if err := h.sendResults(ctx, stream, received); err != nil {
+			ackErr <- err
+		}
+	}()
+	// The stream must not be used after this function returns.
+	defer func() {
+		cancel()
+		<-acksDone
+	}()
 
 	// Idle timeout timer
 	idleTimer := time.NewTimer(streamIdleTimeout)
@@ -224,7 +253,7 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 			}
 			select {
 			case recvCh <- batch:
-			case <-stream.Context().Done():
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -237,6 +266,9 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 
 		case <-h.stopCh:
 			return status.Error(codes.Unavailable, "server is shutting down")
+
+		case err := <-ackErr:
+			return err
 
 		case err := <-errCh:
 			if errors.Is(err, io.EOF) {
@@ -257,37 +289,57 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 			}
 			idleTimer.Reset(streamIdleTimeout)
 
-			// Validate batch size
+			next := receivedBatch{sequence: batch.Sequence, entries: len(batch.Entries)}
 			if len(batch.Entries) > maxBatchSize {
-				return status.Errorf(codes.InvalidArgument, "batch size %d exceeds maximum %d", len(batch.Entries), maxBatchSize)
+				refusal := make(chan error, 1)
+				refusal <- fmt.Errorf("batch size %d exceeds maximum %d", len(batch.Entries), maxBatchSize)
+				next.result, next.refused = refusal, true
+				log.Printf("refused a batch from agent %s: %d entries, maximum %d", batch.AgentId, len(batch.Entries), maxBatchSize)
+			} else {
+				next.result = h.processor.ProcessBatch(batch)
 			}
 
-			// Process the batch
-			if err := h.processor.ProcessBatch(batch); err != nil {
-				log.Printf("process batch error: %v", err)
-				metrics.GRPCBatchProcessErrors.Inc()
-				// Send error response but continue
-				if sendErr := stream.Send(&blazelogv1.StreamResponse{
-					AckedSequence: batch.Sequence,
-					Error:         err.Error(),
-				}); sendErr != nil {
-					return sendErr
-				}
-				continue
-			}
-
-			// Update metrics
-			atomic.AddUint64(&h.totalBatches, 1)
-			atomic.AddUint64(&h.totalEntries, uint64(len(batch.Entries)))
-			metrics.GRPCBatchesTotal.Inc()
-			metrics.GRPCEntriesTotal.Add(float64(len(batch.Entries)))
-
-			// Send acknowledgement
-			if err := stream.Send(&blazelogv1.StreamResponse{
-				AckedSequence: batch.Sequence,
-			}); err != nil {
+			select {
+			case received <- next:
+			case err := <-ackErr:
 				return err
+			case <-h.stopCh:
+				return status.Error(codes.Unavailable, "server is shutting down")
 			}
+		}
+	}
+}
+
+// sendResults answers the received batches in order, as their results come in.
+func (h *Handler) sendResults(ctx context.Context, stream grpc.BidiStreamingServer[blazelogv1.LogBatch, blazelogv1.StreamResponse], received <-chan receivedBatch) error {
+	for {
+		var batch receivedBatch
+		select {
+		case <-ctx.Done():
+			return nil
+		case batch = <-received:
+		}
+
+		var err error
+		select {
+		case <-ctx.Done():
+			return nil
+		case err = <-batch.result:
+		}
+
+		resp := &blazelogv1.StreamResponse{AckedSequence: batch.sequence}
+		if err != nil {
+			metrics.GRPCBatchProcessErrors.Inc()
+			resp.Error = err.Error()
+			resp.Retry = !batch.refused
+		} else {
+			atomic.AddUint64(&h.totalBatches, 1)
+			atomic.AddUint64(&h.totalEntries, uint64(batch.entries))
+			metrics.GRPCBatchesTotal.Inc()
+			metrics.GRPCEntriesTotal.Add(float64(batch.entries))
+		}
+		if err := stream.Send(resp); err != nil {
+			return err
 		}
 	}
 }
@@ -300,6 +352,10 @@ func (h *Handler) Heartbeat(ctx context.Context, req *blazelogv1.HeartbeatReques
 			e := entry.(*agentEntry)
 			e.lastActive.Store(time.Now())
 		}
+	}
+
+	if problems := req.GetStatus().GetErrors(); len(problems) > 0 {
+		log.Printf("agent %s reports: %s", req.AgentId, strings.Join(problems, "; "))
 	}
 
 	if h.verbose {

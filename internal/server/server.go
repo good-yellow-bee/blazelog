@@ -27,7 +27,8 @@ type Config struct {
 
 // LogBuffer interface for log buffering (implemented by storage.LogBuffer).
 type LogBuffer interface {
-	AddBatch(entries []*LogRecord) error
+	// AddBatch takes entries for storing; the channel gets the one result.
+	AddBatch(entries []*LogRecord) <-chan error
 	Close() error
 }
 

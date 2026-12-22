@@ -450,7 +450,7 @@ type logBufferAdapter struct {
 	buffer *storage.LogBuffer
 }
 
-func (a *logBufferAdapter) AddBatch(entries []*server.LogRecord) error {
+func (a *logBufferAdapter) AddBatch(entries []*server.LogRecord) <-chan error {
 	// Convert server.LogRecord to storage.LogRecord
 	records := make([]*storage.LogRecord, len(entries))
 	for i, e := range entries {
