@@ -63,6 +63,7 @@ time-wordpress-zone-name
 server-stop-60s
 server-kill-60s
 database-outage-60s-heavy
+network-silent-5min
 web-nginx-access-main
 web-nginx-error
 web-nginx-error-no-php
