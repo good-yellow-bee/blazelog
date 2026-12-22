@@ -23,7 +23,7 @@ func NewApacheAccessParser(opts *Options) *ApacheAccessParser {
 		BaseParser: NewBaseParser(opts),
 		// %h %l %u %t "%r" %>s %b "%{Referer}i" "%{User-agent}i" ...
 		// Example: 127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/" "Mozilla/5.0"
-		regex: regexp.MustCompile(`^(?:([^\s:]+:\d+) )?([^\s-]\S*) (\S+) (\S.*?) \[([^\]]+)\] ` + quoted + ` (\d{3}) (\d+|-)(?: ` + quoted + ` ` + quoted + `(?: .*)?)?$`),
+		regex: regexp.MustCompile(`^(?:([^\s:]+:\d+) )?(\S+) (\S+) (\S.*?) \[([^\]]+)\] ` + quoted + ` (\d{3}) (\d+|-)(?: ` + quoted + ` ` + quoted + `(?: .*)?)?$`),
 	}
 }
 
