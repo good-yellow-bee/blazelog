@@ -124,10 +124,28 @@ func TestAgent_EntriesOfARemovedSourceKeepTheirProject(t *testing.T) {
 	}
 }
 
+func TestAgent_WaitingEntriesAreSentWhenTheirProjectBecomesTheAgentsOwn(t *testing.T) {
+	server := newStoreServer()
+	addr, _ := server.serve(t, "127.0.0.1:0")
+	server.setAnswer(refuseProject("shop-b"))
+	a := newTestAgent(t, addr)
+	a.cfg.Sources[0].ProjectID = "shop-b"
+	a.start(t)
+	a.write(t, 0, 50)
+	eventually(t, "50 entries are on disk", func() bool { return a.BufferLen() == 50 })
+	a.stop()
+
+	a.cfg.Sources[0].ProjectID = ""
+	a.cfg.ProjectID = "shop-b"
+	server.setAnswer(nil)
+	a.start(t)
+	a.write(t, 50, 80)
+	eventually(t, "all are stored", func() bool { return server.count() == 80 && a.BufferLen() == 0 })
+}
+
 func TestNew_RefusesMoreProjectsThanAServerTakesStreams(t *testing.T) {
 	a := newTestAgent(t, "127.0.0.1:1")
-	a.cfg.ProjectID = "project-0"
-	a.cfg.Sources[0].ProjectID = ""
+	a.cfg.Sources[0].ProjectID = "project-0"
 	for i := 1; i < maxLanes; i++ {
 		a.cfg.Sources = append(a.cfg.Sources, SourceConfig{Name: fmt.Sprint(i), Type: "magento", Path: a.log, ProjectID: fmt.Sprintf("project-%d", i)})
 	}

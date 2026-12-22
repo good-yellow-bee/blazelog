@@ -75,14 +75,20 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 	if _, err := open(cfg.ProjectID, bufCfg.Dir); err != nil {
 		return lanes, err
 	}
-	known := map[string]bool{cfg.ProjectID: true}
+	folders := make(map[string]bool) // opened for the projects of the sources
+	named := make(map[string]bool)
 	for i := range cfg.Sources {
 		project := cfg.projectOf(&cfg.Sources[i])
-		if known[project] {
+		if named[project] {
 			continue
 		}
-		known[project] = true
-		if _, err := open(project, filepath.Join(bufCfg.Dir, laneDirPrefix+url.PathEscape(project))); err != nil {
+		named[project] = true
+		if project == cfg.ProjectID {
+			continue
+		}
+		folder := laneDirPrefix + url.PathEscape(project)
+		folders[folder] = true
+		if _, err := open(project, filepath.Join(bufCfg.Dir, folder)); err != nil {
 			return lanes, err
 		}
 	}
@@ -94,19 +100,12 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 	leftOver := 0
 	for _, dir := range dirs {
 		name, isLane := strings.CutPrefix(dir.Name(), laneDirPrefix)
-		if !isLane || !dir.IsDir() {
+		if !isLane || !dir.IsDir() || folders[dir.Name()] {
 			continue
 		}
 		project, err := url.PathUnescape(name)
 		if err != nil {
 			return lanes, fmt.Errorf("folder %s in the buffer directory: %w", dir.Name(), err)
-		}
-		used := false
-		for i := range cfg.Sources {
-			used = used || cfg.projectOf(&cfg.Sources[i]) == project
-		}
-		if used {
-			continue
 		}
 		l, err := open(project, filepath.Join(bufCfg.Dir, dir.Name()))
 		if err != nil {
@@ -118,11 +117,15 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 			continue
 		}
 		leftOver++
-		log.Printf("[agent] %d entries of %s, which no source names any more, still wait on disk", l.buffer.Len(), l)
+		log.Printf("[agent] %d entries of %s from an earlier configuration still wait on disk", l.buffer.Len(), l)
 	}
-	if len(lanes) > maxLanes {
-		return lanes, fmt.Errorf("%d projects in this agent, %d of them only with entries still on disk: one agent can serve %d, move some sources to another agent",
-			len(lanes), leftOver, maxLanes)
+	used := len(lanes)
+	if !named[cfg.ProjectID] && lanes[0].buffer.Len() == 0 {
+		used-- // without entries it opens no stream
+	}
+	if used > maxLanes {
+		return lanes, fmt.Errorf("%d projects in this agent, %d of them only with entries of an earlier configuration: one agent can serve %d, move some sources to another agent",
+			used, leftOver, maxLanes)
 	}
 	return lanes, nil
 }
