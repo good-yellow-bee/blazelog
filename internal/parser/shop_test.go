@@ -182,6 +182,12 @@ func TestMonologExceptionKeepsMessageAndTraceApart(t *testing.T) {
 		{"message that starts with a number", "#100000123 is wrong\nStack trace:\n#0 {main} {" + object + `"} []`, "#100000123 is wrong", "Stack trace:\n#0 {main}", origin},
 		{"line break at the end", `one {"exception":"[object] (A\\Boom(code: 0): one at /srv/a.php:5)\n\n"} []`, "one", "", origin},
 		{"cut behind a dump of an array", dump + " {" + object + "\n[stacktrace]\n#0 /srv/b" + cut, dump, "[stacktrace]\n#0 /srv/b" + cut, origin},
+		{"line after the context and its trace", "one {" + object + "\n[stacktrace]\n#0 /srv/b.php(1): f()\n\"} []\nPHP Warning: foo", "one", "[stacktrace]\n#0 /srv/b.php(1): f()\nPHP Warning: foo", origin},
+		{"space after the context", "one {\"id\":7} \n#0 {main}", "one", "#0 {main}", map[string]any{"context": map[string]any{"id": 7.0}}},
+		{"cut, two JSON values in the message", "API {\"order_id\":7} {\"b\":2}\nfor x {" + object + "\n[stacktrace]\n#0 /srv/b" + cut, "API {\"order_id\":7} {\"b\":2}\nfor x", "[stacktrace]\n#0 /srv/b" + cut, map[string]any{"extra": nil, "context": nil, "exception_class": `A\Boom`}},
+		{"cut without a context", "one\nBody: {\"a\":1}\nmore text" + cut, "one", "Body: {\"a\":1}\nmore text" + cut, map[string]any{"context": nil}},
+		{"cut in the trace after the context", "one {\"id\":7} []\n#0 /srv/b.php(1): f()\n#1 /srv" + cut, "one", "#0 /srv/b.php(1): f()\n#1 /srv" + cut, map[string]any{"context": map[string]any{"id": 7.0}}},
+		{"frames of debug_print_backtrace", "one\ntwo\n#1 A->b() called at [x.php:5]\n#2 C->d() called at [y.php:6] [] []", "one\ntwo", "#1 A->b() called at [x.php:5]\n#2 C->d() called at [y.php:6]", nil},
 		{"cut inside an escape", `one {"exception":"[object] (Boom(code: 0): one \u01` + cut, "one", "", map[string]any{"is_exception": true, "exception_class": nil}},
 		{"soap fault", `one {"exception":"[object] (SoapFault(code: 0 faultcode: HTTP detail: a (b)): one at /srv/a.php:5)"} []`, "one", "", map[string]any{"exception_class": "SoapFault", "exception_line": 5}},
 	}
@@ -201,6 +207,16 @@ func TestMonologExceptionKeepsMessageAndTraceApart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLinesShareTheLimitOfContextTries(t *testing.T) {
+	bad := strings.Repeat(" [1,", maxContextTries*6/10) // too many only for two lines together
+	if _, context, _, _ := splitLinesAfterContext(bad + "]\none {\"id\":7} []\nx"); context != nil {
+		t.Errorf("context = %v after %d tries", context, maxContextTries)
+	}
+	if _, context, _, _ := splitLinesAfterContext("a]\none {\"id\":7} []\nx"); context == nil {
+		t.Error("no context on the second line")
 	}
 }
 

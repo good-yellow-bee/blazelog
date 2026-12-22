@@ -41,6 +41,29 @@ type monologRecord struct {
 	Datetime json.RawMessage `json:"datetime"`
 	Context  interface{}     `json:"context"`
 	Extra    interface{}     `json:"extra"`
+	// cut is the exception of an entry that the agent cut inside its context.
+	cut interface{}
+}
+
+// split reads message, context and extra from the text and returns the lines after them.
+func (r *monologRecord) split(text string) []string {
+	var after []string
+	r.Message, r.Context, r.Extra = splitMonologText(text, new(int))
+	if r.Context != nil {
+		return nil
+	}
+	r.Message, r.Context, r.Extra, after = splitLinesAfterContext(text)
+	context, _ := r.Context.(map[string]interface{})
+	if context["exception"] != nil || !cutMark.MatchString(text) {
+		return after
+	}
+	// The context of a cut entry is at its end, unless a trace follows it.
+	message, cut := splitCutException(text)
+	if cut == nil && hasTrace(after) {
+		return after
+	}
+	r.Message, r.Context, r.Extra, r.cut = message, nil, nil, cut
+	return nil
 }
 
 // Parse parses a single line.
@@ -76,7 +99,6 @@ func (p *monologParser) ParseMultiLine(lines []string) (*models.LogEntry, error)
 
 func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 	var record monologRecord
-	var text string
 	var after []string // lines after the record
 	var timestamp time.Time
 	var err error
@@ -92,11 +114,8 @@ func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 			return nil, ErrInvalidFormat
 		}
 		record.Channel, record.Level = m[2], m[3]
-		text = strings.Join(append([]string{m[4]}, lines[1:]...), "\n")
-		record.Message, record.Context, record.Extra = splitMonologText(text)
-		if record.Context == nil {
-			record.Message, record.Context, record.Extra, after = splitLinesAfterContext(text)
-		}
+		text := strings.Join(append([]string{m[4]}, lines[1:]...), "\n")
+		after = record.split(text)
 		timestamp, err = p.parseTime(m[1])
 	}
 	if err != nil {
@@ -113,15 +132,15 @@ func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 
 	context, _ := record.Context.(map[string]interface{})
 	exception := context["exception"]
-	if exception == nil && cutMark.MatchString(text) {
-		if message, cut := splitCutException(text); cut != nil {
-			record.Message, exception = message, cut
-			record.Context, after = nil, nil
-		}
+	if record.cut != nil {
+		exception = record.cut
 	}
 	message, trace := splitTrace(strings.TrimSpace(record.Message), exception != nil)
 	entry.Message = message
-	setTrace(entry, append(trace, after...))
+	if hasTrace(after) {
+		trace, after = append(trace, after...), nil
+	}
+	setTrace(entry, trace)
 	if notEmpty(record.Extra) {
 		entry.SetField("extra", record.Extra)
 	}
@@ -132,6 +151,12 @@ func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 		p.addContext(entry, context)
 	}
 	setOrigin(entry, exception)
+	if len(after) > 0 {
+		if trace := entry.GetFieldString("stack_trace"); trace != "" {
+			after = append(strings.Split(trace, "\n"), after...)
+		}
+		setTrace(entry, after)
+	}
 	return entry, nil
 }
 
@@ -225,13 +250,19 @@ func contextStarts(text string) []int {
 }
 
 // splitMonologText splits "message {context} [extra]". The context begins at the first place
-// from which everything up to the end is JSON.
-func splitMonologText(text string) (message string, context, extra interface{}) {
+// from which everything up to the end is JSON. tries counts the places over several calls.
+func splitMonologText(text string, tries *int) (message string, context, extra interface{}) {
 	if len(text) > maxContextText {
 		return text, nil, nil
 	}
+	escaped := lineBreaks.Replace(text)
 	for _, start := range contextStarts(text) {
-		values, ok := jsonValues(lineBreaks.Replace(text[start+1:]))
+		if *tries++; *tries > maxContextTries {
+			break
+		}
+		// Every line break before the place is one byte longer in the escaped text.
+		breaks := strings.Count(text[:start], "\n") + strings.Count(text[:start], "\r")
+		values, ok := jsonValues(escaped[start+breaks+1:])
 		if !ok {
 			continue
 		}
@@ -247,13 +278,17 @@ func splitMonologText(text string) (message string, context, extra interface{}) 
 
 // splitLinesAfterContext splits an entry with more lines, such as a trace, behind its context.
 func splitLinesAfterContext(text string) (message string, context, extra interface{}, after []string) {
-	tries := 0
-	for at := 1; at < len(text) && tries < maxLineTries; at++ {
-		if text[at] != '\n' || (text[at-1] != ']' && text[at-1] != '}') {
+	lines, tries := 0, 0
+	for at := 1; at < len(text) && lines < maxLineTries; at++ {
+		if text[at] != '\n' {
 			continue
 		}
-		tries++
-		if message, context, extra = splitMonologText(text[:at]); context != nil {
+		record := strings.TrimRight(text[:at], " ")
+		if !strings.HasSuffix(record, "]") && !strings.HasSuffix(record, "}") {
+			continue
+		}
+		lines++
+		if message, context, extra = splitMonologText(record, &tries); context != nil {
 			return message, context, extra, strings.Split(text[at+1:], "\n")
 		}
 	}
@@ -286,7 +321,11 @@ func splitCutException(text string) (message string, exception interface{}) {
 }
 
 // traceStart matches a heading or a real frame; "#1 some text" may be a line of a message.
-var traceStart = regexp.MustCompile(`(?m)^(?:Stack trace:|\[stacktrace\]|\[previous exception\]|\s*#\d+ (?:\{main\}|\[internal function\]|.+\(\d+\): ))`)
+var traceStart = regexp.MustCompile(`(?m)^(?:Stack trace:|\[stacktrace\]|\[previous exception\]|\s*#\d+ (?:\{main\}|\[internal function\]|.+\(\d+\): |.+ called at \[.+:\d+\]))`)
+
+func hasTrace(lines []string) bool {
+	return traceStart.MatchString(strings.Join(lines, "\n"))
+}
 
 // splitTrace splits off the trace. Without one, only an exception keeps more than its first line.
 func splitTrace(text string, isException bool) (message string, trace []string) {
@@ -303,21 +342,29 @@ func splitTrace(text string, isException bool) (message string, trace []string) 
 	return first, strings.Split(rest, "\n")
 }
 
-// jsonValues reads text that holds one or two JSON values and nothing else.
+// jsonValues reads text that holds one or two JSON values and nothing else. It decodes them only
+// after all are found, since most places that are tried are no JSON.
 func jsonValues(text string) ([]interface{}, bool) {
 	dec := json.NewDecoder(strings.NewReader(text))
-	var values []interface{}
+	var found []json.RawMessage
 	for {
-		var value interface{}
-		err := dec.Decode(&value)
+		var raw json.RawMessage
+		err := dec.Decode(&raw)
 		if errors.Is(err, io.EOF) {
-			return values, len(values) > 0
+			break
 		}
-		if err != nil || len(values) == 2 {
+		if err != nil || len(found) == 2 {
 			return nil, false
 		}
-		values = append(values, value)
+		found = append(found, raw)
 	}
+	values := make([]interface{}, len(found))
+	for i, raw := range found {
+		if json.Unmarshal(raw, &values[i]) != nil {
+			return nil, false
+		}
+	}
+	return values, len(values) > 0
 }
 
 // monologException matches "[object] (Class(code: 0): message at /file.php:12)". Monolog 1 puts
