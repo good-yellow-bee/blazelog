@@ -1,105 +1,121 @@
-# BlazeLog Docker Compose Configuration
+# BlazeLog: server, ClickHouse and an optional agent on this machine.
+# Guide: docs/guides/first-run.md
 #
-# Profiles:
-#   dev  - Server + ClickHouse (for development)
-#   prod - Server + ClickHouse (for production)
+#   ./setup.sh                                          secrets and certificates (once)
+#   docker compose up -d --build --wait                 server and database
+#   docker compose --profile agent up -d --build --wait also the agent that reads ./logs
 #
-# Usage:
-#   docker compose --profile dev up -d     # Development (uses server-dev.yaml)
-#   docker compose --profile prod up -d    # Production (uses server-prod.yaml)
-#
-# Required environment variables (see .env.example):
-#   BLAZELOG_MASTER_KEY  - Encryption key for sensitive data
-#   BLAZELOG_JWT_SECRET  - JWT signing secret
-#   CLICKHOUSE_PASSWORD  - ClickHouse password (default: devpassword for dev)
+# Settings: .env (written by setup.sh) and config/.
+
+name: blazelog
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "100m"
+    max-file: "5"
 
 services:
   server:
     build:
       context: ../..
       dockerfile: deployments/docker/Dockerfile.server
-      args:
+      args: &build-args
         VERSION: ${VERSION:-dev}
         COMMIT: ${COMMIT:-unknown}
         BUILD_TIME: ${BUILD_TIME:-unknown}
     image: blazelog/server:${VERSION:-latest}
-    container_name: blazelog-server
     ports:
-      - "${BLAZELOG_HTTP_PORT:-8080}:8080"   # HTTP API / Web UI
-      - "${BLAZELOG_GRPC_PORT:-9443}:9443"   # gRPC (agents)
-      - "${BLAZELOG_METRICS_PORT:-9090}:9090" # Prometheus metrics
+      - "${BLAZELOG_HTTP_PORT:-8080}:8080"              # API and web UI (HTTPS)
+      - "${BLAZELOG_GRPC_PORT:-9443}:9443"              # agents (mTLS)
+      - "127.0.0.1:${BLAZELOG_METRICS_PORT:-9090}:9090" # Prometheus metrics, this machine only
     environment:
-      - BLAZELOG_MASTER_KEY=${BLAZELOG_MASTER_KEY:?required}
-      - BLAZELOG_JWT_SECRET=${BLAZELOG_JWT_SECRET:?required}
-      - BLAZELOG_CSRF_SECRET=${BLAZELOG_CSRF_SECRET:-}
-      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-devpassword}
+      BLAZELOG_MASTER_KEY: ${BLAZELOG_MASTER_KEY:?run ./setup.sh first}
+      BLAZELOG_DB_KEY: ${BLAZELOG_DB_KEY:?run ./setup.sh first}
+      BLAZELOG_JWT_SECRET: ${BLAZELOG_JWT_SECRET:?run ./setup.sh first}
+      BLAZELOG_CSRF_SECRET: ${BLAZELOG_CSRF_SECRET:?run ./setup.sh first}
+      BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD: ${BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD:-}
+      BLAZELOG_WEB_UI_ENABLED: ${BLAZELOG_WEB_UI_ENABLED:-true}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run ./setup.sh first}
     volumes:
-      # Data persistence (SQLite database)
-      - blazelog-data:/data
-      # Configuration
+      - data:/data
       - ./config/server.yaml:/etc/blazelog/server.yaml:ro
-      # mTLS certificates (optional)
-      - blazelog-certs:/etc/blazelog/certs:ro
-      # SSH keys for agentless collection (optional)
-      - blazelog-ssh:/etc/blazelog/ssh:ro
-      # SSH known_hosts
-      - ./config/known_hosts:/etc/blazelog/known_hosts:ro
+      - ./certs/server:/etc/blazelog/certs:ro
     healthcheck:
-      test: ["CMD", "/blazelog-server", "health", "--url", "http://localhost:8080/health/ready"]
-      interval: 30s
+      test: ["CMD", "/blazelog-server", "health", "-c", "/etc/blazelog/server.yaml"]
+      interval: 10s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 30s
+    depends_on:
+      clickhouse:
+        condition: service_healthy
     restart: unless-stopped
+    logging: *logging
     networks:
-      - blazelog
-    profiles:
-      - dev
-      - prod
+      blazelog:
+        aliases: [blazelog-server]
+      database:
 
+  # Not published: only the server can reach it.
   clickhouse:
     image: clickhouse/clickhouse-server:24.3
-    container_name: blazelog-clickhouse
-    ports:
-      - "${CLICKHOUSE_NATIVE_PORT:-9000}:9000"   # Native protocol
-      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"     # HTTP interface
     environment:
-      - CLICKHOUSE_DB=blazelog
-      - CLICKHOUSE_USER=blazelog
-      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-devpassword}
-      - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
+      CLICKHOUSE_DB: blazelog
+      CLICKHOUSE_USER: blazelog
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run ./setup.sh first}
     volumes:
       - clickhouse-data:/var/lib/clickhouse
       - clickhouse-logs:/var/log/clickhouse-server
     healthcheck:
       test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
-      interval: 30s
+      interval: 5s
       timeout: 10s
-      retries: 3
-      start_period: 30s
+      retries: 5
+      start_period: 60s
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
     restart: unless-stopped
+    logging: *logging
+    networks:
+      - database
+
+  # Reads the logs of this machine. Other machines run their own agent, see docs/DEPLOYMENT.md.
+  agent:
+    profiles: [agent]
+    build:
+      context: ../..
+      dockerfile: deployments/docker/Dockerfile.agent
+      args: *build-args
+    image: blazelog/agent:${VERSION:-latest}
+    volumes:
+      - ./config/agent.yaml:/etc/blazelog/agent.yaml:ro
+      - ./certs/agent:/etc/blazelog/certs:ro
+      - ${BLAZELOG_LOG_DIR:-./logs}:/var/log/app:ro
+      - agent-data:/var/lib/blazelog
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: unless-stopped
+    logging: *logging
     networks:
       - blazelog
-    profiles:
-      - dev
-      - prod
-
-  # Agent is deployed separately on app servers, not with the central server.
-  # See deployments/agent/ for standalone agent deployment.
 
 volumes:
-  blazelog-data:
-    name: blazelog-data
-  blazelog-certs:
-    name: blazelog-certs
-  blazelog-ssh:
-    name: blazelog-ssh
+  data:
+    name: ${COMPOSE_PROJECT_NAME}-data
   clickhouse-data:
-    name: blazelog-clickhouse-data
+    name: ${COMPOSE_PROJECT_NAME}-clickhouse-data
   clickhouse-logs:
-    name: blazelog-clickhouse-logs
+    name: ${COMPOSE_PROJECT_NAME}-clickhouse-logs
+  agent-data:
+    name: ${COMPOSE_PROJECT_NAME}-agent-data
 
 networks:
   blazelog:
-    name: blazelog
-    driver: bridge
+    name: ${COMPOSE_PROJECT_NAME}
+  database:
+    name: ${COMPOSE_PROJECT_NAME}-database
+    internal: true

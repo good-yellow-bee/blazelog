@@ -1,0 +1,135 @@
+package main
+
+import (
+	"bytes"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestMain lets the test binary run as the server, see startServer.
+func TestMain(m *testing.M) {
+	if os.Getenv("BLAZELOG_TEST_RUN_SERVER") == "1" {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+func serverCommand(t *testing.T, grpc, http string, extra ...string) *exec.Cmd {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	config := "server: {grpc_address: '" + grpc + "', http_address: '" + http + "', allow_insecure: true}\n" +
+		"metrics: {enabled: false}\ndatabase: {path: '" + filepath.Join(dir, "data", "blazelog.db") + "'}\n"
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-c", path}, extra...)...)
+	cmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
+	return cmd
+}
+
+func TestServerUsesConfiguredAddress(t *testing.T) {
+	setGoodSecrets(t)
+	configured, override := freeAddress(t), freeAddress(t)
+	for name, tt := range map[string]struct {
+		args []string
+		want string
+	}{
+		"config file": {nil, configured},
+		"flag":        {[]string{"-a", override}, override},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var output bytes.Buffer
+			cmd := serverCommand(t, configured, freeAddress(t), tt.args...)
+			cmd.Stdout, cmd.Stderr = &output, &output
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			go func() { cmd.Wait(); close(exited) }()
+			defer func() { cmd.Process.Kill(); <-exited }()
+
+			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+				if conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", tt.want); err == nil {
+					conn.Close()
+					return
+				}
+			}
+			cmd.Process.Kill()
+			<-exited
+			t.Fatalf("nothing listens on %s:\n%s", tt.want, output.String())
+		})
+	}
+}
+
+func TestServerRefusesBadSecretBeforeTouchingData(t *testing.T) {
+	setGoodSecrets(t)
+	t.Setenv("BLAZELOG_JWT_SECRET", "$(openssl rand -base64 32)")
+	cmd := serverCommand(t, freeAddress(t), freeAddress(t))
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("server started")
+	}
+	if !strings.Contains(string(output), "BLAZELOG_JWT_SECRET holds a shell command") {
+		t.Errorf("output = %s", output)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(cmd.Args[2]), "data")); !os.IsNotExist(err) {
+		t.Errorf("data folder was created: %v", err)
+	}
+}
+
+func TestLocalHealthURL(t *testing.T) {
+	for _, tt := range []struct {
+		address string
+		https   bool
+		want    string
+	}{
+		{":8080", false, "http://127.0.0.1:8080/health/ready"},
+		{":8080", true, "https://127.0.0.1:8080/health/ready"},
+		{"0.0.0.0:1", true, "https://127.0.0.1:1/health/ready"},
+		{"[::]:1", true, "https://127.0.0.1:1/health/ready"},
+		{"10.0.0.5:81", false, "http://10.0.0.5:81/health/ready"},
+	} {
+		cfg := DefaultConfig()
+		cfg.Server.HTTPAddress, cfg.Server.HTTPTLS.Enabled = tt.address, tt.https
+		if got, err := localHealthURL(cfg); err != nil || got != tt.want {
+			t.Errorf("%s: got %q, %v, want %q", tt.address, got, err, tt.want)
+		}
+	}
+	cfg := DefaultConfig()
+	cfg.Server.HTTPAddress = "8080"
+	if _, err := localHealthURL(cfg); err == nil {
+		t.Error("address without a colon accepted")
+	}
+}
+
+func TestHealthCheckOverHTTPS(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+
+	if err := healthCmd.Flags().Set("url", server.URL); err != nil {
+		t.Fatal(err)
+	}
+	defer healthCmd.Flags().Set("url", "")
+	if err := runHealthCheck(healthCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+}

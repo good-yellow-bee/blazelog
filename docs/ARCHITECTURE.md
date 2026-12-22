@@ -275,7 +275,7 @@ TTL _date + INTERVAL 30 DAY DELETE;
 - Rate limiting on sensitive endpoints
 - CSRF protection on web forms
 - Password hashing with bcrypt
-- SSH key encryption at rest
+- Stored SSH credentials encrypted with the master key
 
 ---
 
@@ -370,19 +370,7 @@ blazelog-agent (single binary)
 docker-compose.yml
 ├── blazelog-server
 ├── blazelog-agent (optional, for local files)
-├── clickhouse
-└── (nginx reverse proxy)
-```
-
-### Kubernetes Mode
-
-```
-Namespace: blazelog
-├── Deployment: blazelog-server
-├── DaemonSet: blazelog-agent
-├── StatefulSet: clickhouse
-├── Services, ConfigMaps, Secrets
-└── Ingress
+└── clickhouse
 ```
 
 ---

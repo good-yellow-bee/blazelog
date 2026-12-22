@@ -10,8 +10,9 @@ Welcome to BlazeLog! This guide covers setting up the development environment an
 
 | Tool | Version | Installation |
 |------|---------|--------------|
-| Go | 1.21+ | [golang.org](https://golang.org/dl/) |
-| Node.js | 18+ | For Tailwind CSS |
+| Go | 1.27.5+ (see `go.mod`) | [golang.org](https://golang.org/dl/) |
+| C compiler | - | gcc or clang, for SQLite |
+| Node.js | 20+ | For the browser tests in `e2e/` |
 | Docker | 24+ | For ClickHouse |
 | Make | - | Build automation |
 
@@ -32,21 +33,15 @@ make build
 make test
 ```
 
-### Install Development Tools
+### Development Tools
 
-```bash
-# Install Go tools
-make proto-deps          # protoc plugins
-go install github.com/a-h/templ/cmd/templ@latest
+`make` installs every build tool it needs into `.tools/`. The versions are pinned in `tools.mk`, and CI uses the same file.
 
-# Install Tailwind CSS
-curl -sLO https://github.com/tailwindlabs/tailwindcss/releases/latest/download/tailwindcss-linux-x64
-chmod +x tailwindcss-linux-x64
-mv tailwindcss-linux-x64 ~/.local/bin/tailwindcss
+- `make generate`: regenerate the committed protobuf, templ and CSS files
+- `make generate-check`, `make lint`, `make gosec`, `make vulncheck`: the checks CI runs
+- `BLAZELOG_TEST_CLICKHOUSE=localhost:9000 make test-integration`: ClickHouse tests (needs a `blazelog_test` database)
 
-# Install linter (optional)
-go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
-```
+To move to another Go version, change `go.mod` and both Dockerfiles; `make check-versions` compares them.
 
 ---
 
@@ -80,7 +75,7 @@ blazelog/
 │   └── static/             # CSS, JS
 ├── configs/                # Example configs
 ├── docs/                   # Documentation
-├── deployments/            # Docker, K8s
+├── deployments/            # Docker Compose, systemd
 └── scripts/                # Helper scripts
 ```
 
@@ -375,7 +370,7 @@ go test -v ./internal/parser/...
 Test component interactions (requires ClickHouse):
 
 ```bash
-go test -v -tags=integration ./...
+BLAZELOG_TEST_CLICKHOUSE=localhost:9000 make test-integration
 ```
 
 ### Benchmarks
