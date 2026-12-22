@@ -54,21 +54,28 @@ func ToProtoLogEntry(entry *models.LogEntry) *blazelogv1.LogEntry {
 			}
 			protoEntry.Fields.Fields[fitText(k, maxMessageBytes)] = value
 		}
-		if size := proto.Size(protoEntry.Fields); size > maxFieldsBytes {
-			log.Printf("[agent] warning: left out the fields of an entry from %s, %d bytes are over the limit of %d", entry.Source, size, maxFieldsBytes)
-			protoEntry.Fields = nil
-		}
 	}
 
 	return protoEntry
 }
 
+// marshalEntry encodes an entry, without its fields if they make it too large.
+func marshalEntry(entry *blazelogv1.LogEntry) ([]byte, error) {
+	data, err := proto.Marshal(entry)
+	if err != nil || len(data) <= maxEntryBytes || entry.Fields == nil {
+		return data, err
+	}
+	log.Printf("[agent] warning: left out the fields of an entry from %s, its %d bytes are over the limit of %d", entry.Source, len(data), maxEntryBytes)
+	entry.Fields = nil
+	return proto.Marshal(entry)
+}
+
 // The server cuts message and raw to these lengths. Together with the limit on
-// fields they keep every entry well under the size of a gRPC message.
+// an entry they keep it well under the size of a gRPC message.
 const (
 	maxMessageBytes = 64 * 1024
 	maxRawBytes     = 128 * 1024
-	maxFieldsBytes  = 1024 * 1024
+	maxEntryBytes   = 1024 * 1024
 )
 
 // fitText makes text fit for protobuf, which takes only valid UTF-8, and cuts it

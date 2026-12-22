@@ -418,7 +418,6 @@ func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStora
 	return api.New(apiConfig, store, logStore)
 }
 
-// minBufferSize is the least clickhouse.max_buffer_size.
 const minBufferSize = 15000
 
 // initClickHouse initializes ClickHouse storage and returns a LogBuffer and LogStorage.

@@ -607,7 +607,7 @@ func TestToProtoLogEntry_AlwaysFitsInAMessage(t *testing.T) {
 			"broken":  make(chan int),
 		},
 	})
-	data, err := proto.Marshal(entry)
+	data, err := marshalEntry(entry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +632,15 @@ func TestToProtoLogEntry_AlwaysFitsInAMessage(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		many[fmt.Sprint(i)] = huge
 	}
-	if entry := ToProtoLogEntry(&models.LogEntry{Message: "m", Fields: many}); entry.Fields != nil || entry.Message != "m" {
+	data, err = marshalEntry(ToProtoLogEntry(&models.LogEntry{Message: "m", Fields: many}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := &blazelogv1.LogEntry{}
+	if err := proto.Unmarshal(data, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Fields != nil || stored.Message != "m" {
 		t.Error("fields over the limit must be left out, the rest kept")
 	}
 }

@@ -44,7 +44,7 @@ const (
 	maxConvertedSize = 3 * 1024 * 1024
 
 	// compactMin is how many acknowledged bytes are worth rewriting the file for.
-	compactMin = 4 * 1024 * 1024
+	compactMin = 16 * 1024 * 1024
 )
 
 // Config configures the disk buffer.
@@ -78,17 +78,20 @@ type Batch struct {
 type DiskBuffer struct {
 	config Config
 
-	lock    *os.File // held as long as the buffer is open
-	mu      sync.Mutex
-	path    string
-	file    *os.File
-	reader  *bufio.Reader
-	base    int64
-	acked   int64 // position of the first record not acknowledged
-	next    int64 // position of the first record not read
-	ready   int64 // position Next reads up to
-	end     int64 // position after the last record
-	count   int   // entries not acknowledged
+	lock   *os.File // held as long as the buffer is open
+	mu     sync.Mutex
+	path   string
+	file   *os.File
+	reader *bufio.Reader
+	base   int64
+	acked  int64 // position of the first record not acknowledged
+	next   int64 // position of the first record not read
+	ready  int64 // position Next reads up to
+	end    int64 // position after the last record
+
+	compactAt int64 // position from which compacting may be tried
+
+	count   int // entries not acknowledged
 	bad     map[int64]bool
 	damaged int
 	notes   [][]byte
@@ -110,7 +113,7 @@ func NewDiskBuffer(cfg Config) (*DiskBuffer, error) {
 
 	lock, err := lockFile(filepath.Join(cfg.Dir, "buffer.lock"))
 	if err != nil {
-		return nil, fmt.Errorf("buffer directory %s is in use by another agent: %w", cfg.Dir, err)
+		return nil, fmt.Errorf("lock buffer directory %s, is another agent using it? %w", cfg.Dir, err)
 	}
 	b := &DiskBuffer{
 		config: cfg,
@@ -151,7 +154,7 @@ func (b *DiskBuffer) open() error {
 	case n < headerSize && string(header[:min(n, len(magic))]) == magic[:min(n, len(magic))]:
 		// New, or a crash came while it was created.
 		return b.reset()
-	case string(header[:len(magic)]) != magic && firstLength > 0 && firstLength <= maxRecordSize:
+	case string(header[1:len(magic)]) != magic[1:] && firstLength > 0 && firstLength <= maxRecordSize:
 		return b.convert()
 	case n < headerSize:
 		b.damaged++
@@ -193,9 +196,14 @@ func (b *DiskBuffer) openFile() error {
 
 // scan counts the records and collects the notes. It cuts the file after the last
 // write that is complete.
+//
+// Damage in the last write can mean that a crash came before it was synced. Its note
+// is left out then: if its positions were not saved, the agent reads all of it again
+// from the log, and the server recognizes what it gets twice.
 func (b *DiskBuffer) scan() error {
 	pos, whole := b.acked, b.acked
 	count := 0 // entries since whole
+	var bad []int64
 	b.seek(pos)
 	for pos < b.end {
 		rec, err := b.readRecord(pos)
@@ -208,14 +216,18 @@ func (b *DiskBuffer) scan() error {
 		}
 		if rec.data == nil {
 			b.damaged++
-			b.bad[pos] = true
+			bad = append(bad, pos)
 		}
 		pos += rec.size
 		switch {
 		case rec.note:
-			if rec.data != nil {
+			if rec.data != nil && (len(bad) == 0 || pos < b.end) {
 				b.notes = append(b.notes, rec.data)
 			}
+			for _, p := range bad {
+				b.bad[p] = true
+			}
+			bad = nil
 			b.count += count
 			whole, count = pos, 0
 		case rec.data != nil:
@@ -223,7 +235,7 @@ func (b *DiskBuffer) scan() error {
 		}
 	}
 	if whole < b.end {
-		log.Printf("warning: cutting the last %d bytes of %s, they are not a whole write", b.end-whole, b.path)
+		log.Printf("warning: cutting the last %d bytes of %s, from the first write that is not whole", b.end-whole, b.path)
 		if err := b.file.Truncate(whole - b.base); err != nil {
 			return fmt.Errorf("cut damaged records: %w", err)
 		}
@@ -286,12 +298,14 @@ func header(acked int64) []byte {
 	return binary.BigEndian.AppendUint32(h, crc32.ChecksumIEEE(h))
 }
 
+// reset empties the file. If it fails, the records so far stay valid, and at worst
+// acknowledged ones are sent again.
 func (b *DiskBuffer) reset() error {
-	if err := b.file.Truncate(0); err != nil {
-		return fmt.Errorf("empty buffer file: %w", err)
-	}
 	if _, err := b.file.WriteAt(header(headerSize), 0); err != nil {
 		return fmt.Errorf("write buffer header: %w", err)
+	}
+	if err := b.file.Truncate(headerSize); err != nil {
+		return fmt.Errorf("empty buffer file: %w", err)
 	}
 	b.base = max(b.end, headerSize) - headerSize
 	first := b.base + headerSize
@@ -542,12 +556,13 @@ func (b *DiskBuffer) Ack(batch Batch) error {
 	if b.count == 0 {
 		return b.reset()
 	}
-	if done := b.acked - b.base; done > compactMin && done > b.end-b.acked {
-		return b.compact()
-	}
 	// Not synced: after a power failure some entries are sent again.
 	if _, err := b.file.WriteAt(header(b.acked-b.base), 0); err != nil {
 		return fmt.Errorf("save acknowledged position: %w", err)
+	}
+	if done := b.acked - b.base; done > compactMin && done > b.end-b.acked && b.acked >= b.compactAt {
+		b.compactAt = b.acked + compactMin // if it fails, not again for every batch
+		return b.compact()
 	}
 	return nil
 }
@@ -566,10 +581,13 @@ func (b *DiskBuffer) compact() error {
 }
 
 // Notes returns the notes that were in the buffer when it was opened, oldest first.
+// The buffer does not keep them: a second call returns none.
 func (b *DiskBuffer) Notes() [][]byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.notes
+	notes := b.notes
+	b.notes = nil
+	return notes
 }
 
 // Len returns the number of entries not acknowledged.

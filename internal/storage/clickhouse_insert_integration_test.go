@@ -3,7 +3,6 @@
 package storage
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -16,22 +15,21 @@ import (
 )
 
 // openEmptyDatabase returns a storage on a database of its own, not migrated yet.
-// The server is CLICKHOUSE_TEST_ADDR, or localhost:9000.
 func openEmptyDatabase(t *testing.T) *ClickHouseStorage {
 	t.Helper()
+	address := os.Getenv("BLAZELOG_TEST_CLICKHOUSE")
+	if address == "" {
+		t.Fatal("BLAZELOG_TEST_CLICKHOUSE is not set")
+	}
 	config := ClickHouseConfig{
-		Addresses:     []string{cmp.Or(os.Getenv("CLICKHOUSE_TEST_ADDR"), "localhost:9000")},
+		Addresses:     []string{address},
 		Database:      "default",
-		Username:      cmp.Or(os.Getenv("CLICKHOUSE_TEST_USER"), "default"),
-		Password:      os.Getenv("CLICKHOUSE_TEST_PASSWORD"),
+		Username:      "default",
 		RetentionDays: 3650,
 	}
 	admin := NewClickHouseStorage(&config)
 	if err := admin.Open(); err != nil {
-		if os.Getenv("CLICKHOUSE_TEST_ADDR") != "" {
-			t.Fatal(err)
-		}
-		t.Skipf("ClickHouse not available: %v", err)
+		t.Fatal(err)
 	}
 	name := "insert_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	mustExec(t, admin, "CREATE DATABASE "+name)
@@ -80,7 +78,7 @@ func recordsAt(start time.Time, step time.Duration, n int) []*LogRecord {
 	return records
 }
 
-func TestInsertBatch_StoresRepeatedEntriesOnce(t *testing.T) {
+func TestInsertBatch_StoresRepeatedEntriesOnce_Integration(t *testing.T) {
 	store := openEmptyDatabase(t)
 	if err := store.Migrate(); err != nil {
 		t.Fatal(err)
@@ -104,7 +102,7 @@ func TestInsertBatch_StoresRepeatedEntriesOnce(t *testing.T) {
 	}
 }
 
-func TestInsertBatch_WaitsForAnInsertLeftRunning(t *testing.T) {
+func TestInsertBatch_WaitsForAnInsertLeftRunning_Integration(t *testing.T) {
 	store := openEmptyDatabase(t)
 	if err := store.Migrate(); err != nil {
 		t.Fatal(err)
@@ -119,7 +117,16 @@ func TestInsertBatch_WaitsForAnInsertLeftRunning(t *testing.T) {
 			SELECT '`+record[0].ID+`', 'p', 'a', 'error', toDateTime64('2026-12-01 00:00:00', 3, 'UTC') FROM numbers(1) WHERE sleep(2) = 0`)
 		left <- err
 	}()
+	deadline := time.Now().Add(10 * time.Second)
 	for running := 0; running == 0; time.Sleep(10 * time.Millisecond) {
+		select {
+		case err := <-left:
+			t.Fatalf("the insert ended before it was seen running: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the insert does not show up as running")
+		}
 		if err := store.db.QueryRow("SELECT toInt64(count()) FROM system.processes WHERE startsWith(query_id, ?) AND current_database = currentDatabase()", insertQueryPrefix).Scan(&running); err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +144,7 @@ func TestInsertBatch_WaitsForAnInsertLeftRunning(t *testing.T) {
 	}
 }
 
-func TestInsertBatch_FailedInsertIsNotSettled(t *testing.T) {
+func TestInsertBatch_FailedInsertIsNotSettled_Integration(t *testing.T) {
 	store := openEmptyDatabase(t)
 	if err := store.Migrate(); err != nil {
 		t.Fatal(err)
@@ -178,7 +185,7 @@ const firstLogsTable = `
 	PARTITION BY toYYYYMM(_date)
 	ORDER BY (agent_id, type, level, timestamp, id)`
 
-func TestInsertBatch_ExistingDatabase(t *testing.T) {
+func TestInsertBatch_ExistingDatabase_Integration(t *testing.T) {
 	store := openEmptyDatabase(t)
 	mustExec(t, store, firstLogsTable)
 	mustExec(t, store, `INSERT INTO logs (timestamp, level, message, agent_id)

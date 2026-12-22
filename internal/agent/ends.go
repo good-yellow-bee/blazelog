@@ -16,8 +16,8 @@ type savedEnd struct {
 
 func encodeEnds(ends []position.Position) ([]byte, error) {
 	saved := make([]savedEnd, len(ends))
-	for i, end := range ends {
-		saved[i] = savedEnd{end.Source, end.Pattern, end}
+	for i := range ends {
+		saved[i] = savedEnd{ends[i].Source, ends[i].Pattern, ends[i]}
 	}
 	return json.Marshal(saved)
 }
@@ -31,9 +31,9 @@ func decodeEnds(note []byte) ([]position.Position, error) {
 		return nil, err
 	}
 	ends := make([]position.Position, len(saved))
-	for i, s := range saved {
-		ends[i] = s.Position
-		ends[i].Source, ends[i].Pattern = s.Source, s.Pattern
+	for i := range saved {
+		ends[i] = saved[i].Position
+		ends[i].Source, ends[i].Pattern = saved[i].Source, saved[i].Pattern
 	}
 	return ends, nil
 }
@@ -46,14 +46,15 @@ func lastEnds(ends []position.Position) []position.Position {
 	}
 	index := make(map[file]int)
 	var last []position.Position
-	for _, end := range ends {
+	for i := range ends {
+		end := &ends[i]
 		key := file{end.Source, end.Pattern, end.File}
 		if i, ok := index[key]; ok {
-			last[i] = end
+			last[i] = *end
 			continue
 		}
 		index[key] = len(last)
-		last = append(last, end)
+		last = append(last, *end)
 	}
 	return last
 }

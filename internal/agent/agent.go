@@ -20,7 +20,6 @@ import (
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/good-yellow-bee/blazelog/pkg/config"
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/proto"
 )
 
 // Config contains agent configuration.
@@ -65,7 +64,8 @@ type Agent struct {
 
 const (
 	// storeEntries and storeBytes end the collecting of entries for one buffer write.
-	storeEntries = 1000
+	// A write waits for the disk twice, so small ones would limit the speed.
+	storeEntries = 5000
 	storeBytes   = 4 * 1024 * 1024
 
 	// drainTimeout is how long a stopping agent goes on sending. It is longer than
@@ -119,15 +119,18 @@ func New(cfg *Config) (*Agent, error) {
 		return fail(err)
 	}
 	// A crash can come between writing entries and saving their read positions.
+	// Per lane: the last note of one can be older than the last of another.
 	for _, l := range lanes {
+		var ends []position.Position
 		for _, note := range l.buffer.Notes() {
-			ends, err := decodeEnds(note)
-			if err == nil {
-				err = positions.Commit(ends...)
-			}
+			noted, err := decodeEnds(note)
 			if err != nil {
 				return fail(fmt.Errorf("restore read positions: %w", err))
 			}
+			ends = append(ends, noted...)
+		}
+		if err := positions.Commit(lastEnds(ends)...); err != nil {
+			return fail(fmt.Errorf("restore read positions: %w", err))
 		}
 	}
 	if lanes, err = sortEntries(cfg, bufCfg, lanes); err != nil {
@@ -435,7 +438,7 @@ func (a *Agent) storeCollected(ctx context.Context, l *lane) {
 			if entry.Position != nil {
 				ends = append(ends, *entry.Position)
 			}
-			data, err := proto.Marshal(protoEntry)
+			data, err := marshalEntry(protoEntry)
 			if err != nil {
 				// ToProtoLogEntry leaves nothing that cannot be marshaled.
 				atomic.AddUint64(&a.errorCount, 1)
