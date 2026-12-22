@@ -24,8 +24,10 @@ The Magento samples were written by Magento's own logger classes, without a shop
 
 ## Capture
 
-These scripts made the Magento, nginx and Apache 2.4.57 samples. The other samples were copied by
-hand from throwaway containers; `shop.sh` captures the older shop versions the same way.
+`magento.sh` made the Magento samples, `web.sh` those of nginx and Apache 2.4.57, and `shop.sh` those of
+WordPress 6.4 with WooCommerce 8.9, PrestaShop 1.7.8.11 and 8.0.5, and Shopware 6.6.10.34. The last one
+needs a local image, named in `SHOPWARE_IMAGE`. All other samples were copied by hand from throwaway
+containers.
 
 ```bash
 test/bench/samples/capture/magento.sh /tmp/capture/magento

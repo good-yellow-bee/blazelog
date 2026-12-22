@@ -1,0 +1,8 @@
+{
+  "type": "prestashop",
+  "zone": "Europe/Warsaw",
+  "entries": [
+    {"lines": [1, 1], "time": "2026-12-22T22:37:01.000Z", "level": "error", "class": "Symfony\\Component\\Console\\Exception\\CommandNotFoundException", "file": "/var/www/html/vendor/symfony/symfony/src/Symfony/Component/Console/Application.php", "line": 579},
+    {"lines": [2, 2], "time": "2026-12-22T22:37:01.000Z", "level": "error", "class": "Symfony\\Component\\Console\\Exception\\CommandNotFoundException", "file": "/var/www/html/vendor/symfony/symfony/src/Symfony/Component/Console/Application.php", "line": 579}
+  ]
+}

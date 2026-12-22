@@ -23,7 +23,9 @@ func (id FileID) String() string {
 	return fmt.Sprintf("%x:%x:%s:%d:%d", id.Device, id.Inode, id.Head, id.HeadLen, id.Generation)
 }
 
-// Position says that everything of a file before Offset has been read.
+// Position says that everything of a file before Offset has been read. In the Store, one
+// without File.Head is a note about a path: that it had no content yet, or with an Offset,
+// that its file could not be read at the first start and is to be read from there.
 type Position struct {
 	Source  string `json:"-"` // name of the source
 	Pattern string `json:"-"` // configured path of the source
@@ -38,7 +40,7 @@ type Position struct {
 	// Seen is the modification time of the file at Path when files were last looked for.
 	// A rotated file changed after it may not have been noticed yet.
 	Seen time.Time `json:"seen"`
-	// Gone is when the file was first not found anymore.
+	// Gone is when the file was first not found anymore; zero once it is back.
 	Gone time.Time `json:"gone,omitzero"`
 }
 

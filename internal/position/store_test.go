@@ -108,6 +108,44 @@ func TestForgetKeepsPathWithoutFiles(t *testing.T) {
 	}
 }
 
+func TestFoundIsSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+	s := reopen(t, path)
+	file := at("a", 1, 10).File
+	for _, step := range []func() error{
+		func() error { return s.Commit(at("a", 1, 10)) },
+		func() error { return s.Forget("a", "/logs/*.log", file) },
+		func() error { return s.Found("a", "/logs/*.log", file) },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files, _ := reopen(t, path).Files("a", "/logs/*.log"); len(files) != 1 || !files[0].Gone.IsZero() {
+		t.Errorf("after Found: %+v", files)
+	}
+}
+
+func TestFailedSaveIsTriedAgain(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "later")
+	path := filepath.Join(dir, "positions.json")
+	s := reopen(t, path)
+	for range 2 {
+		if err := s.Commit(at("a", 1, 10)); err == nil {
+			t.Fatal("Commit reported a save without a directory")
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(at("a", 1, 10)); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if got := offsets(t, reopen(t, path), "a"); got[1] != 10 {
+		t.Errorf("after the repeated commit: %v", got)
+	}
+}
+
 func TestOpenRefusesDamagedFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "positions.json")
 	for _, content := range []string{"", "{", `{"version":99}`} {

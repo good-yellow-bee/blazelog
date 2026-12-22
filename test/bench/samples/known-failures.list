@@ -1,3 +1,2 @@
 # Checks of a captured sample that fail on the current code, as <sample>/<check>.
 # A check that starts to pass must be taken off, else the test fails.
-
