@@ -160,7 +160,8 @@ generate-check: proto-clean generate
 check-versions:
 	@go_version=$$(awk '$$1 == "go" {print $$2}' go.mod); \
 	for file in deployments/docker/Dockerfile.agent deployments/docker/Dockerfile.server; do \
-		grep -q "golang:$$go_version-" $$file || { echo "ERROR: $$file doesn't use Go $$go_version from go.mod"; exit 1; }; \
+		images=$$(grep 'golang:' $$file | grep -v "golang:$$go_version-" || true); \
+		grep -q "golang:$$go_version-" $$file && test -z "$$images" || { echo "ERROR: $$file doesn't use Go $$go_version from go.mod"; exit 1; }; \
 	done
 
 ## templ-generate: Generate Go code from .templ files

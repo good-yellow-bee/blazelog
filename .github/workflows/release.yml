@@ -4,7 +4,7 @@ on:
   push:
     tags:
       - "v*"
-  # Pull requests that touch the release build only build and start the binaries.
+  # Pull requests that change Go code or the release build only build and start the binaries.
   pull_request:
     paths:
       - .github/workflows/release.yml
