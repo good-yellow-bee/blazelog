@@ -74,8 +74,9 @@ server:
     client_ca_file: "/etc/blazelog/certs/ca.crt"
 
 api:
-  # Maximum allowed query range for /api/v1/logs and /api/v1/logs/stats
-  max_query_range: "24h"
+  # Maximum query range for /api/v1/logs and /api/v1/logs/stats,
+  # and how far back start may lie for /api/v1/logs/stream
+  max_query_range: "168h"
 
   # Timeout for storage-backed queries
   query_timeout: "10s"
