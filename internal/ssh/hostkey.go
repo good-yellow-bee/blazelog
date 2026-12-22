@@ -188,7 +188,7 @@ func (s *FileHostKeyStore) Remove(host string) error {
 		}
 	}
 
-	if err := os.WriteFile(s.path, []byte(strings.Join(newLines, "\n")+"\n"), 0600); err != nil {
+	if err := os.WriteFile(s.path, []byte(strings.Join(newLines, "\n")+"\n"), 0600); err != nil { // #nosec G703 -- path comes from the server's own config
 		return fmt.Errorf("write known_hosts: %w", err)
 	}
 

@@ -11,7 +11,8 @@ echo "Starting ClickHouse container..."
 docker run -d --name $CONTAINER_NAME \
     -p $CH_PORT:9000 \
     -p 8123:8123 \
-    clickhouse/clickhouse-server:latest
+    -e CLICKHOUSE_SKIP_USER_SETUP=1 \
+    clickhouse/clickhouse-server:24.3
 
 echo "Waiting for ClickHouse to be ready..."
 for i in {1..30}; do
@@ -33,7 +34,7 @@ docker exec $CONTAINER_NAME clickhouse-client --query "CREATE DATABASE IF NOT EX
 
 # Run integration tests
 echo "Running integration tests..."
-go test -tags=integration ./internal/storage/... -v
+BLAZELOG_TEST_CLICKHOUSE=localhost:$CH_PORT make test-integration
 
 # Cleanup
 echo "Cleaning up..."

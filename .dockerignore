@@ -7,6 +7,13 @@
 build/
 bin/
 dist/
+.tools/
+
+# Local secrets
+.env*
+*.env
+**/*.pem
+**/*.key
 
 # IDE
 .idea/
@@ -47,8 +54,9 @@ e2e/
 .DS_Store
 Thumbs.db
 
-# Docker files (avoid recursive context)
-deployments/
+# Deployment files (the images need only the entrypoint scripts)
+deployments/*
+!deployments/docker/scripts
 
 # Temporary files
 tmp/

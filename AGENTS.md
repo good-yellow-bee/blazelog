@@ -12,7 +12,7 @@
 ## Build, Test, and Development Commands
 - `make build` builds all binaries into `build/` (`blazelog`, `blazelog-agent`, `blazelog-server`).
 - `make test` runs `go test -race` with coverage output at `coverage.out`.
-- `make lint` runs `go vet` and `golangci-lint` if installed.
+- `make lint` runs `go vet` and the pinned `golangci-lint`.
 - `make fmt` applies `gofmt` across the repo.
 - `make templ-generate` and `make web-build` regenerate Templ and Tailwind artifacts.
 - `make dev-web` runs Templ + Tailwind watchers for UI work.

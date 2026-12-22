@@ -1,7 +1,5 @@
 version: v2
 name: buf.build/good-yellow-bee/blazelog
-deps:
-  - buf.build/googleapis/googleapis
 lint:
   use:
     - STANDARD

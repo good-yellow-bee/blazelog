@@ -55,7 +55,7 @@ BlazeLog is a universal log analyzer built in Go that provides real-time streami
 
 ### Prerequisites
 
-- Go 1.22+
+- Go 1.27.5+ (the version in `go.mod`), a C compiler
 
 ### Build
 
@@ -203,7 +203,7 @@ See [docs/CLI.md](docs/CLI.md) for full reference.
 
 | Component | Technology |
 |-----------|------------|
-| Language | Go 1.22+ |
+| Language | Go 1.27 |
 | Agent-Server | gRPC with mTLS |
 | Log Storage | ClickHouse |
 | Config Storage | SQLite |

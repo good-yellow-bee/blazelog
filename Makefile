@@ -3,12 +3,12 @@
 
 .PHONY: all build build-agent build-server build-cli test lint clean install help \
 	proto proto-deps proto-lint proto-generate proto-clean \
-	proto-check \
+	proto-check generate generate-check check-versions gosec vulncheck secret-scan test-integration \
 	templ-generate templ-watch web-build web-watch dev-web \
 	docker-build docker-push install-systemd benchmark
 
 # Go parameters
-GOCMD=/opt/homebrew/bin/go
+GOCMD?=go
 GOBUILD=$(GOCMD) build
 GOTEST=$(GOCMD) test
 GOGET=$(GOCMD) get
@@ -24,6 +24,9 @@ BINARY_SERVER=blazelog-server
 # Build directories
 BUILD_DIR=build
 CMD_DIR=cmd
+
+# Generated files kept in git
+GENERATED=internal/proto internal/web/templates internal/web/static/css/output.css
 
 # Version info (can be overridden)
 VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
@@ -43,6 +46,8 @@ SQLCIPHER_TAGS=-tags sqlcipher
 
 # Default target
 all: build
+
+include tools.mk
 
 ## build: Build all binaries
 build: build-cli build-agent build-server
@@ -87,6 +92,10 @@ test: proto-check
 	@echo "Running tests..."
 	$(GOTEST) -v -race -coverprofile=coverage.out ./...
 
+## test-integration: Run ClickHouse tests against the server in BLAZELOG_TEST_CLICKHOUSE (host:port)
+test-integration:
+	$(GOTEST) -race -tags=integration -run Integration ./internal/storage/
+
 ## test-coverage: Run tests with coverage report
 test-coverage: test
 	@echo "Generating coverage report..."
@@ -94,14 +103,22 @@ test-coverage: test
 	@echo "Coverage report: coverage.html"
 
 ## lint: Run linters
-lint:
+lint: $(GOLANGCI_LINT)
 	@echo "Running linters..."
 	$(GOVET) ./...
-	@if command -v golangci-lint >/dev/null 2>&1; then \
-		golangci-lint run; \
-	else \
-		echo "golangci-lint not installed, skipping"; \
-	fi
+	$(GOLANGCI_LINT) run --timeout=5m $(LINT_FLAGS)
+
+## gosec: Run the security linter (fails on high severity)
+gosec: $(GOSEC)
+	$(GOSEC) -quiet -exclude=G104,G106,G115,G201,G304,G402,G404,G407 -severity=high -confidence=medium -exclude-generated ./...
+
+## vulncheck: Report known vulnerabilities reachable from the code
+vulncheck: $(GOVULNCHECK)
+	$(GOVULNCHECK) ./...
+
+## secret-scan: Search the git history for secrets
+secret-scan: $(GITLEAKS)
+	$(GITLEAKS) detect --source . --config .gitleaks.toml --verbose
 
 ## fmt: Format code
 fmt:
@@ -130,30 +147,40 @@ deps:
 	@echo "Downloading dependencies..."
 	$(GOMOD) download
 
-## generate: Run go generate
-generate:
-	@echo "Running go generate..."
-	$(GOCMD) generate ./...
+## generate: Regenerate all committed generated files
+generate: proto-generate templ-generate web-build
+
+## generate-check: Fail if a committed generated file is out of date
+generate-check: generate
+	@git diff --exit-code -- $(GENERATED)
+	@test -z "$$(git status --porcelain -- $(GENERATED))" || { git status --short -- $(GENERATED); exit 1; }
+
+## check-versions: Fail if a Dockerfile uses another Go version than go.mod
+check-versions:
+	@go_version=$$(awk '$$1 == "go" {print $$2}' go.mod); \
+	if grep -n 'golang:' deployments/docker/Dockerfile.* | grep -v "golang:$$go_version-"; then \
+		echo "ERROR: go.mod wants Go $$go_version"; exit 1; \
+	fi
 
 ## templ-generate: Generate Go code from .templ files
-templ-generate:
+templ-generate: $(TEMPL)
 	@echo "Generating templ components..."
-	$(HOME)/go/bin/templ generate
+	$(TEMPL) generate
 
 ## templ-watch: Watch and regenerate templ files (development)
-templ-watch:
+templ-watch: $(TEMPL)
 	@echo "Watching templ files..."
-	$(HOME)/go/bin/templ generate --watch
+	$(TEMPL) generate --watch
 
 ## web-build: Build Tailwind CSS
-web-build:
+web-build: $(TAILWINDCSS)
 	@echo "Building Tailwind CSS..."
-	$(HOME)/.local/bin/tailwindcss -i web/static/css/input.css -o internal/web/static/css/output.css --minify
+	$(TAILWINDCSS) -i web/static/css/input.css -o internal/web/static/css/output.css --minify
 
 ## web-watch: Watch and rebuild Tailwind CSS (development)
-web-watch:
+web-watch: $(TAILWINDCSS)
 	@echo "Watching Tailwind CSS..."
-	$(HOME)/.local/bin/tailwindcss -i web/static/css/input.css -o internal/web/static/css/output.css --watch
+	$(TAILWINDCSS) -i web/static/css/input.css -o internal/web/static/css/output.css --watch
 
 ## dev-web: Start web development watchers
 dev-web:
@@ -173,23 +200,17 @@ help:
 PROTO_DIR=proto
 
 ## proto-deps: Install buf and protoc plugins
-proto-deps:
-	@echo "Installing buf..."
-	@$(GOCMD) install github.com/bufbuild/buf/cmd/buf@latest
-	@echo "Installing protoc-gen-go..."
-	@$(GOCMD) install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-	@echo "Installing protoc-gen-go-grpc..."
-	@$(GOCMD) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+proto-deps: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC)
 
 ## proto-lint: Lint proto files
-proto-lint:
+proto-lint: $(BUF)
 	@echo "Linting proto files..."
-	@cd $(PROTO_DIR) && buf lint
+	@cd $(PROTO_DIR) && $(BUF) lint
 
 ## proto-generate: Generate Go code from proto files
-proto-generate:
+proto-generate: proto-deps
 	@echo "Generating Go code from protos..."
-	@cd $(PROTO_DIR) && buf generate
+	@cd $(PROTO_DIR) && PATH="$(dir $(PROTOC_GEN_GO)):$(dir $(PROTOC_GEN_GO_GRPC)):$$PATH" $(BUF) generate
 
 ## proto-check: Verify generated proto files exist
 proto-check:
