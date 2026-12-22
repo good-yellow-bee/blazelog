@@ -63,7 +63,7 @@ func (c *Config) SetDefaults() {
 		c.LockoutDuration = 30 * time.Minute
 	}
 	if c.MaxQueryRange == 0 {
-		c.MaxQueryRange = 24 * time.Hour
+		c.MaxQueryRange = 7 * 24 * time.Hour
 	}
 	if c.QueryTimeout == 0 {
 		c.QueryTimeout = 10 * time.Second
