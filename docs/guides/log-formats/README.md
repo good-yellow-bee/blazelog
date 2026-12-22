@@ -33,7 +33,8 @@ sources:
 
 1. The first line of each entry is tested by the built-in parsers, then by your own
 2. The first parser that knows the line reads the entry
-3. If no parser does, the line is kept with level `unknown`
+3. If no parser does, the line belongs to the open entry as a line of its trace; with no open entry,
+   or after an access log line, it is kept as an entry with level `unknown`
 
 ### Detection Order
 
