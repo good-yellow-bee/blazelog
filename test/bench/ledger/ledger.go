@@ -228,7 +228,7 @@ func sameLines(written, raw string) bool {
 }
 
 // messageStart matches what may stand before a whole message in its log line.
-var messageStart = regexp.MustCompile(`(^|[\]:"]\s*|\*\d+ |\b(DEBUG|INFO|NOTICE|WARNING|ERROR|CRITICAL|ALERT|EMERGENCY) )$`)
+var messageStart = regexp.MustCompile(`(^|[\]:"][ \t]*|\*\d+ |\b(DEBUG|INFO|NOTICE|WARNING|ERROR|CRITICAL|ALERT|EMERGENCY) )$`)
 
 // messageEnd matches what may follow a whole message in its log line.
 var messageEnd = regexp.MustCompile(`^(\s*$|\s*\n|\s+[\[{]|"\s*[,}]|"? while |, (client|server|referer|upstream|request): |\s+in /| CONTEXT: )`)
@@ -277,7 +277,10 @@ func composed(written, message string) bool {
 	return message == request+" "+m[2]
 }
 
-var framePattern = regexp.MustCompile(`^\s*#\d+ `)
+var (
+	framePattern = regexp.MustCompile(`^\s*#\d+ `)
+	quotedFrame  = regexp.MustCompile(`"(#\d+ )`)
+)
 
 // wholeTrace reports whether the trace is one whole piece of the written entry and does not begin or
 // end between two frames. It may be missing: Raw holds it too.
@@ -290,7 +293,7 @@ func wholeTrace(written, trace string) bool {
 		written, got = ascii(written), lines(ascii(trace))
 	}
 	// Some formats hold the trace in one line: escaped, or as a JSON list.
-	return holds(lines(written), got) || holds(lines(unescape(strings.ReplaceAll(written, `","`, "\n"))), got)
+	return holds(lines(written), got) || holds(lines(quotedFrame.ReplaceAllString(unescape(written), "\"\n$1")), got)
 }
 
 func holds(want, got []string) bool {
@@ -311,7 +314,7 @@ func holds(want, got []string) bool {
 // sameTraceLine allows the log format to go on behind a frame, after a quotation mark.
 func sameTraceLine(want, got string) bool {
 	want, got = strings.TrimSpace(want), strings.TrimSpace(got)
-	if framePattern.MatchString(want) {
+	if framePattern.MatchString(want) || framePattern.MatchString(got) {
 		rest, ok := strings.CutPrefix(want, got)
 		return ok && (rest == "" || rest[0] == '"')
 	}

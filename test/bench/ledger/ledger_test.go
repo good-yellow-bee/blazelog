@@ -88,6 +88,13 @@ func TestSameText(t *testing.T) {
 		{"trace field without its first frame", "head\n#0 a\n#1 b", Row{Raw: "head\n#0 a\n#1 b", Message: "head", Trace: "#1 b"}, false},
 		{"trace from an escaped line", `head\nStack trace:\n#0 a\n#1 b`, Row{Raw: `head\nStack trace:\n#0 a\n#1 b`, Message: `head\nStack trace:\n#0 a\n#1 b`, Trace: "#0 a\n#1 b"}, true},
 		{"trace from a JSON list", `head {"backtrace":["#0 a","#1 b"]}`, Row{Raw: `head {"backtrace":["#0 a","#1 b"]}`, Message: "head", Trace: "#0 a\n#1 b"}, true},
+		{"trace from an escaped line, without its first frame", `head\nStack trace:\n#0 abc\n#1 b`, Row{Raw: `head\nStack trace:\n#0 abc\n#1 b`, Message: `head\nStack trace:\n#0 abc\n#1 b`, Trace: "#1 b"}, false},
+		{"trace from an escaped line, without its last frame", `head\nStack trace:\n#0 abc\n#1 b`, Row{Raw: `head\nStack trace:\n#0 abc\n#1 b`, Message: `head\nStack trace:\n#0 abc\n#1 b`, Trace: "#0 abc"}, false},
+		{"trace from an escaped line, cut inside a frame", `head\nStack trace:\n#0 abc\n#1 b`, Row{Raw: `head\nStack trace:\n#0 abc\n#1 b`, Message: `head\nStack trace:\n#0 abc\n#1 b`, Trace: "#0 a"}, false},
+		{"trace from a JSON list, without its first frame", `head {"backtrace":["#0 abc","#1 b"]}`, Row{Raw: `head {"backtrace":["#0 abc","#1 b"]}`, Message: `head {"backtrace":["#0 abc","#1 b"]}`, Trace: "#1 b"}, false},
+		{"trace from a JSON list, without its last frame", `head {"backtrace":["#0 abc","#1 b"]}`, Row{Raw: `head {"backtrace":["#0 abc","#1 b"]}`, Message: `head {"backtrace":["#0 abc","#1 b"]}`, Trace: "#0 abc"}, false},
+		{"trace from a JSON list, cut inside a frame", `head {"backtrace":["#0 abc","#1 b"]}`, Row{Raw: `head {"backtrace":["#0 abc","#1 b"]}`, Message: `head {"backtrace":["#0 abc","#1 b"]}`, Trace: "#0 a"}, false},
+		{"trace line as message behind a colon", "head\nStack trace:\n#0 a", Row{Raw: "head\nStack trace:\n#0 a", Message: "#0 a"}, false},
 		{"trace line as message", "head\n#0 a", Row{Raw: "head\n#0 a", Message: "#0 a"}, false},
 		{"trace before a quotation mark", "head {\"x\n#0 a\n#1 b\"} []", Row{Raw: "head {\"x\n#0 a\n#1 b\"} []", Message: "head", Trace: "#0 a\n#1 b"}, true},
 
