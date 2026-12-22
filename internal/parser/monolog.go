@@ -95,7 +95,8 @@ func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 		record.Message, record.Context, record.Extra = splitMonologText(text)
 		if record.Context == nil && len(lines) > 1 { // a trace may also follow the context
 			if message, context, extra := splitMonologText(m[4]); context != nil {
-				record.Message, record.Context, record.Extra = message+"\n"+strings.Join(lines[1:], "\n"), context, extra
+				record.Message = message + "\n" + strings.Join(lines[1:], "\n")
+				record.Context, record.Extra = context, extra
 			}
 		}
 		timestamp, err = p.parseTime(m[1])
@@ -216,8 +217,7 @@ func splitMonologText(text string) (message string, context, extra interface{}) 
 	return text, nil, nil
 }
 
-// splitCutException splits the text of an entry that the agent cut inside its context, which is
-// no JSON then. The exception ends where its trace begins.
+// splitCutException splits an entry that the agent cut inside its context, which is no JSON then.
 func splitCutException(text string) (message string, exception interface{}) {
 	message, rest, found := strings.Cut(text, ` {"exception":"[object] `)
 	if !found {
@@ -236,8 +236,7 @@ func splitCutException(text string) (message string, exception interface{}) {
 
 var traceStart = regexp.MustCompile(`(?m)^(?:Stack trace:|\s*#\d+ |\[stacktrace\]|\[previous exception\])`)
 
-// splitTrace splits a text into the message and the lines after it. The text of an exception is
-// whole, with its line breaks; of any other text the first line is the message.
+// splitTrace splits off the trace. Without one, only an exception keeps more than its first line.
 func splitTrace(text string, isException bool) (message string, trace []string) {
 	if at := traceStart.FindStringIndex(text); at != nil && at[0] > 0 {
 		return strings.TrimSpace(text[:at[0]]), strings.Split(text[at[0]:], "\n")
