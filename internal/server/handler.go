@@ -189,6 +189,9 @@ const (
 	maxUnackedBatches = 1000
 )
 
+// errShuttingDown ends a stream when the handler stops.
+var errShuttingDown = status.Error(codes.Unavailable, "server is shutting down")
+
 // receivedBatch is a batch waiting for its result.
 type receivedBatch struct {
 	sequence uint64
@@ -265,7 +268,7 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 			return status.Error(codes.DeadlineExceeded, "stream idle timeout")
 
 		case <-h.stopCh:
-			return status.Error(codes.Unavailable, "server is shutting down")
+			return errShuttingDown
 
 		case err := <-ackErr:
 			return err
@@ -304,7 +307,7 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 			case err := <-ackErr:
 				return err
 			case <-h.stopCh:
-				return status.Error(codes.Unavailable, "server is shutting down")
+				return errShuttingDown
 			}
 		}
 	}

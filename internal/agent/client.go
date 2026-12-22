@@ -141,7 +141,6 @@ func (c *Client) SendBatch(entries [][]byte) (uint64, error) {
 // entriesNumber is the field number of LogBatch.entries.
 var entriesNumber = (&blazelogv1.LogBatch{}).ProtoReflect().Descriptor().Fields().ByName("entries").Number()
 
-// entriesField encodes the entries field of a LogBatch.
 func entriesField(entries [][]byte) []byte {
 	size := 0
 	for _, data := range entries {

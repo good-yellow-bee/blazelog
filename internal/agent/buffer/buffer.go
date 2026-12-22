@@ -273,7 +273,6 @@ func header(acked int64) []byte {
 	return binary.BigEndian.AppendUint32(h, crc32.ChecksumIEEE(h))
 }
 
-// reset empties the file.
 func (b *DiskBuffer) reset() error {
 	if err := b.file.Truncate(0); err != nil {
 		return fmt.Errorf("empty buffer file: %w", err)
@@ -282,7 +281,8 @@ func (b *DiskBuffer) reset() error {
 		return fmt.Errorf("write buffer header: %w", err)
 	}
 	b.base = max(b.end, headerSize) - headerSize
-	b.acked, b.next, b.ready, b.end = b.base+headerSize, b.base+headerSize, b.base+headerSize, b.base+headerSize
+	first := b.base + headerSize
+	b.acked, b.next, b.ready, b.end = first, first, first, first
 	b.bad = make(map[int64]bool)
 	return nil
 }
@@ -495,7 +495,6 @@ func (b *DiskBuffer) Ack(batch Batch) error {
 	return nil
 }
 
-// compact removes the acknowledged records from the file.
 func (b *DiskBuffer) compact() error {
 	old := io.NewSectionReader(b.file, b.acked-b.base, b.end-b.acked)
 	err := b.replaceFile(func(w io.Writer) error {
