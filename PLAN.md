@@ -957,7 +957,7 @@ rules:
 ## Technology Stack
 
 ### Backend
-- **Language:** Go 1.22+
+- **Language:** Go 1.27
 - **gRPC:** google.golang.org/grpc
 - **HTTP Router:** chi or gin
 - **Database:** SQLite (dev/config), ClickHouse (logs - handles billions of rows with full-text search)

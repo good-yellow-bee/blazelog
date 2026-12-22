@@ -4,18 +4,24 @@ package storage
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 )
 
-// Integration tests require running ClickHouse.
-// Run with: go test -tags=integration ./internal/storage/...
+// Integration tests require running ClickHouse with a blazelog_test database.
+// Run with: BLAZELOG_TEST_CLICKHOUSE=localhost:9000 make test-integration
 
 func setupClickHouseTest(t *testing.T) (*ClickHouseStorage, func()) {
 	t.Helper()
 
+	address := os.Getenv("BLAZELOG_TEST_CLICKHOUSE")
+	if address == "" {
+		t.Fatal("BLAZELOG_TEST_CLICKHOUSE is not set")
+	}
+
 	config := &ClickHouseConfig{
-		Addresses:     []string{"localhost:9000"},
+		Addresses:     []string{address},
 		Database:      "blazelog_test",
 		Username:      "default",
 		Password:      "",
@@ -23,12 +29,12 @@ func setupClickHouseTest(t *testing.T) (*ClickHouseStorage, func()) {
 		MaxIdleConns:  2,
 		DialTimeout:   5 * time.Second,
 		Compression:   true,
-		RetentionDays: 1,
+		RetentionDays: 30, // longer than the oldest test entry, or ClickHouse expires it on insert
 	}
 
 	storage := NewClickHouseStorage(config)
 	if err := storage.Open(); err != nil {
-		t.Skipf("ClickHouse not available: %v", err)
+		t.Fatalf("open: %v", err)
 	}
 
 	if err := storage.Migrate(); err != nil {

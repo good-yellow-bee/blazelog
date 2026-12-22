@@ -94,3 +94,9 @@ configs/server-dev.yaml
 
 # Generated Tailwind CSS
 web/static/css/output.css
+
+# Pinned build tools installed by make
+/.tools/
+
+# Node packages of the browser tests
+/e2e/node_modules/

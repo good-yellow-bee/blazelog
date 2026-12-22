@@ -1,10 +1,5 @@
 # Build stage
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
-
-# Install buf and protoc plugins
-RUN go install github.com/bufbuild/buf/cmd/buf@latest && \
-    go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && \
-    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24 AS builder
 
 WORKDIR /build
 
@@ -12,11 +7,8 @@ WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Copy source
+# Copy source (generated files are committed, CI checks they are current)
 COPY . .
-
-# Generate proto files
-RUN cd proto && buf generate
 
 # Build static binary
 ARG VERSION=dev
@@ -32,22 +24,23 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -o /blazelog-agent ./cmd/agent
 
 # Runtime stage - Alpine for filesystem access (needed for log collection)
-FROM alpine:3.23
+FROM alpine:3.24 AS runtime
 
 # Install ca-certificates, tzdata, and netcat for health checks
-RUN apk add --no-cache ca-certificates tzdata netcat-openbsd \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates tzdata netcat-openbsd \
     && addgroup -g 1000 blazelog \
-    && adduser -u 1000 -G blazelog -s /bin/sh -D blazelog
+    && adduser -u 1000 -G blazelog -s /bin/sh -D blazelog \
+    && mkdir /etc/blazelog
 
 # Copy binary
 COPY --from=builder /blazelog-agent /usr/local/bin/blazelog-agent
 
-# Copy default config
-COPY --from=builder /build/configs/agent.yaml /etc/blazelog/agent.yaml
+# Copy default config (--chmod would also apply to a folder that COPY creates)
+COPY --chmod=644 configs/agent.yaml /etc/blazelog/agent.yaml
 
 # Copy entrypoint script
-COPY deployments/docker/scripts/agent-entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY --chmod=755 deployments/docker/scripts/agent-entrypoint.sh /usr/local/bin/entrypoint.sh
 
 # Config volume
 VOLUME /etc/blazelog
