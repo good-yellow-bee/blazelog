@@ -19,13 +19,24 @@ Example:
 [2024-01-15 10:30:00] prestashop.ERROR: Cart rule validation failed {"cart_rule_id":42} []
 ```
 
-### Symfony/Debug Format
-
-PrestaShop may also output Symfony-style logs:
+PrestaShop 9 writes the time with its zone:
 
 ```
-[2024-01-15T10:30:00+00:00] app.ERROR: Error message
+[2026-01-15T10:30:00.405560+01:00] app.ERROR: Error message [] []
 ```
+
+Older versions write the local time of the shop without a zone: set `timezone` of the source,
+else it is read as UTC.
+
+### Exception File
+
+`<YYYYMMDD>_exception.log`, in all versions with local time and no zone:
+
+```
+*ERROR* 	v8.2.9	2026/01/15 - 10:30:00: Error message at line 2 in file src/File.php
+```
+
+Letters written for HTML (`&oacute;`) are put back in `message` and `stack_trace`.
 
 ---
 
@@ -33,9 +44,13 @@ PrestaShop may also output Symfony-style logs:
 
 | File | Purpose |
 |------|---------|
-| `var/logs/prod.log` | Production logs |
+| `var/logs/prod.log` | Production logs, 1.7 and 8.0 |
+| `var/logs/prod-<date>.log` | Production logs since 8.1, a new file every day |
+| `var/logs/<YYYYMMDD>_exception.log` | Exceptions of the classic part of the shop |
 | `var/logs/dev.log` | Development logs |
 | `var/logs/*.log` | Various module logs |
+
+"Advanced Parameters > Logs" shows the database table `ps_log`, which is not read.
 
 ### Default Locations
 
@@ -56,12 +71,14 @@ sources:
   - name: "prestashop-prod"
     path: "/var/www/prestashop/var/logs/prod.log"
     type: "prestashop"
+    timezone: "Europe/Warsaw"  # for versions before 9
     follow: true
 
   # All logs
   - name: "prestashop-all"
     path: "/var/www/prestashop/var/logs/*.log"
     type: "prestashop"
+    timezone: "Europe/Warsaw"
     follow: true
 
 labels:
@@ -79,7 +96,10 @@ labels:
 | `prestashop_level` | string | Original level |
 | `context` | object | Structured context |
 | `extra` | array | Extra data |
-| `module` | string | Module name (if present) |
+| `is_exception` | bool | The context holds an exception |
+| `prestashop_version` | string | Version (exception file) |
+| `exception_file`, `exception_line` | string, int | Place of the error (exception file) |
+| `stack_trace` | string | Lines after the first one |
 
 ### Log Level Mapping
 

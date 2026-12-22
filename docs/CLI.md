@@ -233,7 +233,7 @@ blazectl ssh delete --id <uuid> --force
 blazectl parse <format> <file> [flags]
 ```
 
-**Formats:** `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `wordpress`, `auto`
+**Formats:** `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, `auto`
 
 **Flags:**
 - `--output`, `-o` — Output format: `table`, `json`, `plain`

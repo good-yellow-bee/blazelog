@@ -7,7 +7,7 @@ own collector. All of them come from throwaway shops and test containers with in
   `192.0.2.10`, start-up lines without a date and most debug lines were left out.
 - `<sample>.json`: what the agent should make of it. `lines` are the first and last line of an entry,
   `time` is in UTC, `class`, `file` and `line` belong to the outer exception. `zone` is the zone of a
-  shop whose log names none; the agent has no setting for it yet.
+  shop whose log names none; it becomes the `timezone` of the source.
 - `known-failures.list`: checks that fail today, as `<sample>/<check>`. A check that starts to pass
   must be taken off.
 
@@ -18,8 +18,7 @@ own collector. All of them come from throwaway shops and test containers with in
 | level | the right level? |
 | origin | `exception_class`, `exception_file` and `exception_line` filled? |
 
-`type` is the closest type the agent has today. A new type (for example for WooCommerce or PHP)
-changes it in the sample files.
+`type` is the type of the source in the agent's settings.
 
 The Magento samples were written by Magento's own logger classes, without a shop.
 

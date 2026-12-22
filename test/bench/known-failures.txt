@@ -55,8 +55,6 @@ multiline-apache-error-named
 one-line-prestashop-iso-time
 
 # Time zones
-time-prestashop-local
-time-wordpress-short-name
 time-wordpress-zone-name
 
 # Full part

@@ -68,6 +68,12 @@ func ToProtoLogType(logType models.LogType) blazelogv1.LogType {
 		return blazelogv1.LogType_LOG_TYPE_PRESTASHOP
 	case models.LogTypeWordPress:
 		return blazelogv1.LogType_LOG_TYPE_WORDPRESS
+	case models.LogTypeShopware:
+		return blazelogv1.LogType_LOG_TYPE_SHOPWARE
+	case models.LogTypePHP:
+		return blazelogv1.LogType_LOG_TYPE_PHP
+	case models.LogTypeWooCommerce:
+		return blazelogv1.LogType_LOG_TYPE_WOOCOMMERCE
 	default:
 		return blazelogv1.LogType_LOG_TYPE_UNSPECIFIED
 	}

@@ -140,7 +140,10 @@ internal/parser/
 ├── apache_error.go    # Apache error log
 ├── magento.go         # Magento Monolog
 ├── prestashop.go      # PrestaShop logs
+├── shopware.go        # Shopware 6 logs
 ├── wordpress.go       # WordPress debug.log
+├── woocommerce.go     # WooCommerce logs
+├── php.go             # PHP error log and PHP-FPM output
 └── raw.go             # Fallback (raw line)
 ```
 

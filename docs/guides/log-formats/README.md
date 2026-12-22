@@ -13,6 +13,9 @@ BlazeLog supports multiple log formats with automatic detection and intelligent 
 | [`magento`](magento.md) | Magento 2 system/exception logs | Yes |
 | [`prestashop`](prestashop.md) | PrestaShop application logs | As Magento |
 | [`wordpress`](wordpress.md) | WordPress debug.log | Yes |
+| [`woocommerce`](woocommerce.md) | WooCommerce logs | Yes |
+| [`shopware`](shopware.md) | Shopware 6 logs | As Magento |
+| [`php`](php.md) | PHP error log and PHP-FPM output | Yes, PHP errors as WordPress |
 | [`auto`](custom.md) | Automatic detection | - |
 
 ---
@@ -37,9 +40,10 @@ sources:
 
 ### Detection Order
 
-1. Magento, 2. PrestaShop, 3. WordPress, 4. nginx, 5. Apache, 6. your own `parsers`
+1. Magento, 2. PrestaShop, 3. Shopware, 4. WordPress, 5. PHP, 6. WooCommerce, 7. nginx, 8. Apache,
+9. your own `parsers`
 
-PrestaShop logs look like Magento ones and Apache access logs like nginx ones, so name the type
+PrestaShop and Shopware logs look like Magento ones and Apache access logs like nginx ones, so name the type
 for these.
 
 ---
@@ -213,6 +217,9 @@ rules:
 - [Magento Logs](magento.md) - Monolog format with multiline support
 - [PrestaShop Logs](prestashop.md) - PrestaShop application logs
 - [WordPress Logs](wordpress.md) - debug.log and PHP errors
+- [WooCommerce Logs](woocommerce.md) - Payment and plugin logs
+- [Shopware Logs](shopware.md) - Shopware 6 logs
+- [PHP Logs](php.md) - PHP error log and PHP-FPM output
 - [Custom Patterns](custom.md) - Auto-detection and custom formats
 
 ---

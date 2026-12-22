@@ -43,6 +43,9 @@ func TestToProtoLogType(t *testing.T) {
 		want  blazelogv1.LogType
 	}{
 		{models.LogTypeNginx, blazelogv1.LogType_LOG_TYPE_NGINX},
+		{models.LogTypeShopware, blazelogv1.LogType_LOG_TYPE_SHOPWARE},
+		{models.LogTypePHP, blazelogv1.LogType_LOG_TYPE_PHP},
+		{models.LogTypeWooCommerce, blazelogv1.LogType_LOG_TYPE_WOOCOMMERCE},
 		{models.LogTypeApache, blazelogv1.LogType_LOG_TYPE_APACHE},
 		{models.LogTypeMagento, blazelogv1.LogType_LOG_TYPE_MAGENTO},
 		{models.LogTypePrestaShop, blazelogv1.LogType_LOG_TYPE_PRESTASHOP},

@@ -205,14 +205,17 @@ labels:
 | `apache` | access or error log, told apart line by line | `apache` |
 | `apache-access`, `apache-error` | only that log | `apache` |
 | `magento` | `var/log/*.log` | `magento` |
-| `prestashop` | `var/logs/*.log` | `prestashop` |
+| `prestashop` | `var/logs/*.log`, the exception file included | `prestashop` |
+| `shopware` | Shopware 6 `var/log/*.log` | `shopware` |
 | `wordpress` | `wp-content/debug.log` | `wordpress` |
+| `woocommerce` | `wp-content/uploads/wc-logs/*.log` | `woocommerce` |
+| `php` | PHP error log, PHP-FPM log and container output | `php` |
 | `auto` | any of these, told apart entry by entry | that of the format |
 | a name from `parsers` | your own format | `unknown` |
 
 The agent does not start with another name. Text that does not fit the type is kept with level
 `unknown`. Name the type where you know it: some formats look the same, so `auto` takes a
-PrestaShop log for a Magento one and an Apache access log for an nginx one. Fields per format:
+PrestaShop or Shopware log for a Magento one and an Apache access log for an nginx one. Fields per format:
 [Log Formats Guide](guides/log-formats/README.md).
 
 ### Time Zones
@@ -226,8 +229,11 @@ A zone written in the log always wins over the setting.
 |-----|-----------------|
 | nginx and Apache access log | yes |
 | nginx and Apache error log | no: set the zone of the server |
-| Magento 2.4 | yes |
+| Magento 2.4, PrestaShop 9, Shopware 6, WooCommerce | yes |
+| WordPress debug.log, PHP error log | yes |
 | Magento 2.3 | no, Magento writes UTC: keep the default |
+| PrestaShop 1.7 and 8, exception file in all versions | no: set the zone of the shop |
+| PHP-FPM log | no: set the zone of the server |
 
 In the hour that repeats when summer time ends, a time without a zone is ambiguous and may be
 one hour off. A wrong `timezone` name stops the agent at start.

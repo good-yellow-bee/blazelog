@@ -1,5 +1,5 @@
 {
-  "type": "wordpress",
+  "type": "php",
   "entries": [
     {"lines": [1, 6], "time": "2026-12-22T19:50:04.000Z", "level": "fatal"},
     {"lines": [7, 15], "time": "2026-12-22T19:50:04.000Z", "level": "fatal"},

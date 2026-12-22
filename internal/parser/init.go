@@ -10,7 +10,10 @@ import (
 var builtin = []func(*Options) Parser{
 	func(o *Options) Parser { return NewMagentoParser(o) },
 	func(o *Options) Parser { return NewPrestaShopParser(o) },
+	NewShopwareParser,
 	func(o *Options) Parser { return NewWordPressParser(o) },
+	NewPHPParser,
+	NewWooCommerceParser,
 	NewNginxParser,
 	func(o *Options) Parser { return NewNginxAccessParser(o) },
 	func(o *Options) Parser { return NewNginxErrorParser(o) },
