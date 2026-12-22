@@ -570,7 +570,7 @@ ls /var/log/nginx/*.log
 
 ### Parser Errors
 
-**Symptom:** "failed to parse log line"
+**Symptom:** "entries not understood (kept with level unknown)" in the agent's log
 
 **Check 1: Correct parser type**
 ```yaml
@@ -581,8 +581,7 @@ sources:
 ```
 
 **Check 2: Custom log format**
-- If using custom Nginx/Apache format, try `type: "auto"`
-- Consider custom regex parser
+- For your own Nginx/Apache format, add a custom regex parser
 
 **Check 3: Log file content**
 ```bash
