@@ -75,8 +75,8 @@ func (s *Store) Commit(positions ...Position) error {
 	defer s.mu.Unlock()
 
 	changed := false
-	for _, p := range positions {
-		if s.put(p) {
+	for i := range positions {
+		if s.put(&positions[i]) {
 			changed = true
 		}
 	}
@@ -87,7 +87,7 @@ func (s *Store) Commit(positions ...Position) error {
 }
 
 // put stores p unless the file was already read further, and reports a change.
-func (s *Store) put(p Position) bool {
+func (s *Store) put(p *Position) bool {
 	key := sourceKey{p.Source, p.Pattern}
 	files := s.sources[key]
 	for i := range files {
@@ -95,13 +95,13 @@ func (s *Store) put(p Position) bool {
 			if files[i].Offset >= p.Offset {
 				return false
 			}
-			files[i] = p
+			files[i] = *p
 			return true
 		}
 	}
 	// The real file takes over from the note that Begin left for its path.
 	files = slices.DeleteFunc(files, func(old Position) bool { return old.File.HeadLen == 0 && old.Path == p.Path })
-	s.sources[key] = append(files, p)
+	s.sources[key] = append(files, *p)
 	return true
 }
 
@@ -136,11 +136,12 @@ func (s *Store) Forget(source, pattern string, files ...FileID) error {
 	key := sourceKey{source, pattern}
 	present := make(map[string]bool)
 	saved := slices.Clone(s.sources[key])
-	for i, p := range saved {
+	for i := range saved {
+		p := &saved[i]
 		if p.Gone.IsZero() && slices.Contains(files, p.File) {
-			saved[i].Gone = time.Now()
+			p.Gone = time.Now()
 		}
-		if p.File.HeadLen > 0 && saved[i].Gone.IsZero() {
+		if p.File.HeadLen > 0 && p.Gone.IsZero() {
 			present[p.Path] = true
 		}
 	}

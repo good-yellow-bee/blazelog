@@ -69,7 +69,7 @@ func testLogrotate(t *testing.T, logrotate, options, pattern string) {
 		if restart {
 			s.stop(true)
 		}
-		out, err := exec.Command(logrotate, "-f", "-s", config+".state", config).CombinedOutput() // #nosec G204 -- test
+		out, err := exec.CommandContext(t.Context(), logrotate, "-f", "-s", config+".state", config).CombinedOutput() // #nosec G204 -- test
 		if err != nil {
 			t.Fatalf("logrotate: %v\n%s", err, out)
 		}

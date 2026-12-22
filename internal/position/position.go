@@ -43,6 +43,6 @@ type Position struct {
 }
 
 // Key identifies an entry within one agent: a repeated read of it gives the same key.
-func (p Position) Key() string {
+func (p Position) Key() string { //nolint:gocritic // a value works for every caller
 	return fmt.Sprintf("%q@%s@%d", p.Source, p.File, p.Offset)
 }
