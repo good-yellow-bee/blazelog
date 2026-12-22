@@ -26,9 +26,10 @@ main() {
   mkdir -p "$BENCH_OUT"
   : "${BENCH_GO_IMAGE:=golang:$(awk '$1 == "go" {print $2}' ../../go.mod)}"
   export BENCH_GO_IMAGE
-  local name
+  local name value
   for name in BLAZELOG_MASTER_KEY BLAZELOG_DB_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD; do
-    export "$name=$(openssl rand -base64 32)"
+    value=$(openssl rand -base64 32) # apart from export, which would hide a failure
+    export "$name=$value"
   done
   BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD="$(openssl rand -base64 24)Aa1!" # every kind of character the server asks for
   export BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD

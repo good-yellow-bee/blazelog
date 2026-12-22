@@ -1200,6 +1200,203 @@ func TestOldArchiveAfterUnreadableFirstStart(t *testing.T) {
 	d.tail("app.log", false, options).collect(store, 1, 10)
 }
 
+func TestOldArchiveAfterLateFirstFile(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("app.log.1", 900, 903)
+	yesterday := time.Now().Add(-24 * time.Hour)
+	d.must(os.Chtimes(d.file("app.log.1"), yesterday, yesterday))
+	l := d.tail("app.log", false, options)
+	l.collect(store, 1, 0)
+	d.add("app.log", 1, 10)
+	l.collect(store, 1, 10)
+	l.mt.Stop()
+	d.tail("app.log", false, options).collect(store, 1, 0)
+}
+
+func TestUnreadableAtFirstStartAndReplacedBeforeRestart(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("app.log", 1, 10)
+	d.deny("app.log", 0o200)
+	l := d.tail("app.log", true, options)
+	l.collect(store, 1, 0)
+	d.add("app.log", 11, 12)
+	d.rename("app.log", "app.log.1")
+	d.add("app.log", 13, 20)
+	l.collect(store, 13, 20)
+	l.mt.Stop()
+	d.must(os.Chmod(d.file("app.log.1"), 0o600))
+	d.tail("app.log", true, options).collect(store, 11, 12)
+}
+
+func TestNoteIsOnlyForItsFile(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, path string
+		inode      func(inode uint64) uint64
+		first      int
+	}{
+		{"same file", "app.log", func(inode uint64) uint64 { return inode }, 6},
+		{"inode not known", "app.log", func(uint64) uint64 { return 0 }, 6},
+		{"inode used again", "shop.log", func(inode uint64) uint64 { return inode }, 1},
+		{"other file", "app.log", func(inode uint64) uint64 { return inode + 1 }, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := newLogDir(t)
+			store, options := d.store()
+			d.add("app.log", 1, 10)
+			f, info, err := openFile(d.path)
+			d.must(err)
+			defer f.Close()
+			device, inode, err := position.Inode(f)
+			d.must(err)
+			note := position.Position{Path: d.file(c.path), Offset: info.Size() / 2, Seen: info.ModTime()}
+			note.File.Device, note.File.Inode = device, c.inode(inode)
+			d.must(store.Begin("test", d.file("*.log"), []position.Position{note}))
+			d.tail("*.log", true, options).collect(store, c.first, 10)
+		})
+	}
+}
+
+func TestDirectoryThatCannotBeEnteredIsReportedOnce(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.path = d.file("logs/app.log")
+	d.must(os.Mkdir(d.file(""), 0o700))
+	d.add("app.log.1", 1, 5)
+	d.add("app.log", 6, 10)
+	l := d.tail("app.log*", false, nil)
+	store, _ := d.store()
+	l.numbers(store, 10)
+	d.deny("", 0o600)
+	l.collect(nil, 1, 0) // fails when reports do not end
+}
+
+func TestCopyThatCannotBeReadMayBeOne(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 11, 20)
+	d.add("app.log.1", 1, 10)
+	r := d.reader("app.log")
+	f, info, err := openFile(d.file("app.log.1"))
+	d.must(err)
+	f.Close() // reading fails
+	c := newStream(d.file("app.log.1"), f, info)
+	p := position.Position{Path: d.path, File: position.FileID{Head: "x", HeadLen: 5}}
+	if !r.hasCopy([]*stream{c}, &p) {
+		t.Error("taken for no copy")
+	}
+}
+
+func TestUnreadableArchiveOlderThanFirstStart(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("app.log", 1, 10)
+	yesterday := time.Now().Add(-24 * time.Hour)
+	d.must(os.Chtimes(d.path, yesterday, yesterday))
+	allow := d.deny("app.log", 0)
+	l := d.tail("app.log*", false, options)
+	l.collect(store, 1, 0)
+	allow()
+	l.collect(store, 1, 10)
+	d.rename("app.log", "app.log.1")
+	d.add("app.log", 11, 20)
+	l.collect(store, 11, 20)
+	allow = d.deny("app.log.1", 0)
+	for range 2 {
+		l.mt.Stop()
+		l = d.tail("app.log*", false, options)
+		l.collect(store, 1, 0)
+	}
+	allow()
+	l.collect(store, 1, 0)
+}
+
+func TestUnreadableAtFirstStartAndEmptied(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("app.log", 1, 10)
+	allow := d.deny("app.log", 0o200)
+	l := d.tail("app.log", true, options)
+	l.collect(store, 1, 0)
+	d.must(os.Truncate(d.path, 0))
+	allow()
+	d.add("app.log", 11, 15)
+	l.collect(store, 11, 15)
+}
+
+func TestDirectoryThatCannotBeListedAtRestart(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	store, options := d.store()
+	d.path = d.file("logs/app.log")
+	d.must(os.Mkdir(filepath.Dir(d.path), 0o700))
+	d.add("app.log", 1, 10)
+	l := d.tail("app.log", false, options)
+	l.collect(store, 1, 10)
+	d.rename("app.log", "app.log.1")
+	d.add("app.log", 11, 20)
+	l.collect(store, 11, 20)
+	l.mt.Stop()
+	d.deny("", 0o300)
+	l = d.tail("app.log", false, options)
+	l.collect(store, 1, 0)
+	if files, _ := store.Files("test", d.path); len(files) != 2 || !files[0].Gone.IsZero() || !files[1].Gone.IsZero() {
+		t.Errorf("positions: %+v", files)
+	}
+}
+
+func TestTruncatedWhileDirectoryCannotBeListed(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.path = d.file("logs/app.log")
+	d.must(os.Mkdir(filepath.Dir(d.path), 0o700))
+	d.add("app.log", 1, 10)
+	r := d.reader("app.log")
+	r.collect(1, 10)
+	d.add("app.log", 11, 20)
+	d.copy("app.log", "app.log.1")
+	r.discover() // finds the copy, then the file is emptied before it is read
+	d.must(os.Truncate(d.path, 0))
+	allow := d.deny("", 0o300)
+	r.pass()
+	allow()
+	r.pass()
+	r.collect(11, 20)
+}
+
+func TestLargestKnownCopyIsUsed(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.path = d.file("logs/app.log")
+	d.must(os.Mkdir(filepath.Dir(d.path), 0o700))
+	d.add("app.log", 1, 10)
+	r := d.reader("app.log")
+	r.collect(1, 10)
+	d.copy("app.log", "app.log.bak")
+	d.add("app.log", 11, 20)
+	d.copy("app.log", "app.log.1")
+	r.discover()
+	d.must(os.Truncate(d.path, 0))
+	allow := d.deny("", 0o300)
+	r.pass()
+	allow()
+	r.pass()
+	r.collect(11, 20)
+}
+
 func TestIsRotated(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]bool{
