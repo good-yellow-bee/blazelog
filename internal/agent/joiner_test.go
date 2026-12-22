@@ -100,7 +100,7 @@ func TestLinesNotUnderstoodAreKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer buf.Close()
-	a := &Agent{collectors: []*Collector{c}, buffer: buf}
+	a := &Agent{collectors: []*Collector{c}, lanes: []*lane{{buffer: buf}}}
 	if status := a.buildStatus(); len(status.Errors) != 1 || status.Errors[0] != c.Problems() {
 		t.Errorf("status errors: %v", status.Errors)
 	}

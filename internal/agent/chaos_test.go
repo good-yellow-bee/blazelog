@@ -175,6 +175,7 @@ func TestConnManagerReconnect(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     500 * time.Millisecond,
@@ -218,6 +219,7 @@ func TestConnManagerRetry(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 50 * time.Millisecond,
 		MaxBackoff:     200 * time.Millisecond,
@@ -279,6 +281,7 @@ func TestHeartbeatMissedCount(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     500 * time.Millisecond,
@@ -338,6 +341,7 @@ func TestStreamDisconnectTriggersBuffer(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     500 * time.Millisecond,
@@ -358,11 +362,16 @@ func TestStreamDisconnectTriggersBuffer(t *testing.T) {
 		t.Fatal("no client")
 	}
 
+	stream, err := client.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Send a batch - should succeed
 	batch := []*blazelogv1.LogEntry{
 		{Message: "test entry 1"},
 	}
-	if _, err := client.SendBatch(batch); err != nil {
+	if _, err := stream.Send("", batch); err != nil {
 		t.Errorf("first batch should succeed, got %v", err)
 	}
 

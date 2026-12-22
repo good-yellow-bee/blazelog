@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/good-yellow-bee/blazelog/internal/api/agents"
 	"github.com/good-yellow-bee/blazelog/internal/api/alerts"
 	"github.com/good-yellow-bee/blazelog/internal/api/auth"
 	"github.com/good-yellow-bee/blazelog/internal/api/connections"
@@ -185,6 +186,21 @@ func (s *Server) setupRouter() *chi.Mux {
 					r.Delete("/users/{userId}", projectsHandler.RemoveUser)
 				})
 			})
+		})
+
+		// Agent routes (admin only)
+		r.Route("/agents", func(r chi.Router) {
+			r.Use(hybridAuth)
+			r.Use(middleware.RateLimitByUser(userLimiter))
+			r.Use(middleware.RequireRole(models.RoleAdmin))
+
+			agentsHandler := agents.NewHandler(s.storage.Agents())
+
+			r.Get("/", agentsHandler.List)
+			r.Post("/", agentsHandler.Create)
+			r.Put("/{id}/projects", agentsHandler.SetProjects)
+			r.Post("/{id}/key", agentsHandler.RenewKey)
+			r.Delete("/{id}", agentsHandler.Delete)
 		})
 
 		// Connection routes (protected)

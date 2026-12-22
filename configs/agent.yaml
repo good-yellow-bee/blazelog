@@ -10,7 +10,8 @@ server:
 
 agent:
   name: ""  # empty: host name
-  # project_id: ""  # ID of the project the logs belong to
+  key_file: "/etc/blazelog/certs/blazelog-key"  # the agent's key, see docs/DEPLOYMENT.md#agents
+  # project_id: ""  # ID of the project; not needed when the agent has one
   batch_size: 100
   flush_interval: 1s
 
@@ -28,6 +29,7 @@ sources:
     type: "nginx"
     path: "/var/log/nginx/access.log"
     # start_at: "beginning"
+    # project_id: ""  # needed for each source when the agent has several projects
 
   # More examples. The file must exist when the agent starts.
   # - name: "magento-system"

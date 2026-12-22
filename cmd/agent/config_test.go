@@ -153,6 +153,16 @@ func TestLoadConfigValidation(t *testing.T) {
 			config:  "server:\n  address: localhost:9443\n  tls: {enabled: false}\nsources:\n  - name: test\n    path: /tmp/test.log",
 			wantErr: "sources[0].type is required",
 		},
+		{
+			name:    "certificate without its key",
+			config:  "server:\n  address: localhost:9443\n  tls: {ca_file: ca.crt, cert_file: agent.crt}\nsources:\n  - {name: a, type: nginx, path: a.log}",
+			wantErr: "belong together",
+		},
+		{
+			name:    "one source name for two projects",
+			config:  "server:\n  address: localhost:9443\n  tls: {enabled: false}\nsources:\n  - {name: a, type: nginx, path: a.log, project_id: one}\n  - {name: a, type: nginx, path: b.log, project_id: two}",
+			wantErr: "used twice with different project_id",
+		},
 	}
 
 	for _, tt := range tests {
@@ -177,8 +187,8 @@ func TestLoadConfigValidation(t *testing.T) {
 
 func TestLoadConfigEncryptsByDefault(t *testing.T) {
 	_, err := loadConfig(t, "server:\n  address: localhost:9443\nsources:\n  - {name: a, type: nginx, path: /tmp/a.log}")
-	if err == nil || !strings.Contains(err.Error(), "server.tls.cert_file is required") {
-		t.Fatalf("error = %v, want a missing certificate", err)
+	if err == nil || !strings.Contains(err.Error(), "server.tls.ca_file is required") {
+		t.Fatalf("error = %v, want a missing CA", err)
 	}
 }
 

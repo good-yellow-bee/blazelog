@@ -1,0 +1,158 @@
+package agent
+
+import (
+	"fmt"
+	"log"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+
+	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
+	"github.com/good-yellow-bee/blazelog/internal/models"
+	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
+)
+
+// laneDirPrefix starts the name of a project's folder in the buffer directory.
+const laneDirPrefix = "project-"
+
+// lane carries the entries of one project from its sources over a disk buffer of
+// its own to the server, so a project the server refuses does not hold up others.
+type lane struct {
+	project    string // "" lets the server take the agent's only project
+	collectors []*Collector
+	buffer     *buffer.DiskBuffer
+
+	entries chan *models.LogEntry
+	stored  chan struct{} // signals new entries in the buffer
+	freed   chan struct{} // signals new room in the buffer
+
+	refusal atomic.Pointer[string] // why the server does not store the entries now
+}
+
+func (l *lane) String() string {
+	if l.project == "" {
+		return "the agent's project"
+	}
+	return fmt.Sprintf("project %q", l.project)
+}
+
+// openLanes opens a lane for each project of the configuration. A project no longer
+// there keeps its lane as long as entries wait in it. The first lane belongs to the
+// agent's own project and has its buffer directly in the buffer directory.
+func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
+	defer func() {
+		if err != nil {
+			closeLanes(lanes)
+			lanes = nil
+		}
+	}()
+
+	open := func(project, dir string) (*lane, error) {
+		laneCfg := bufCfg
+		laneCfg.Dir = dir
+		buf, err := buffer.NewDiskBuffer(laneCfg)
+		if err != nil {
+			return nil, fmt.Errorf("create buffer: %w", err)
+		}
+		l := &lane{
+			project: project,
+			buffer:  buf,
+			entries: make(chan *models.LogEntry, 1000),
+			stored:  make(chan struct{}, 1),
+			freed:   make(chan struct{}, 1),
+		}
+		lanes = append(lanes, l)
+		return l, nil
+	}
+
+	if _, err := open(cfg.ProjectID, bufCfg.Dir); err != nil {
+		return lanes, err
+	}
+	known := map[string]bool{cfg.ProjectID: true}
+	for _, src := range cfg.Sources {
+		project := cfg.projectOf(src)
+		if known[project] {
+			continue
+		}
+		known[project] = true
+		if _, err := open(project, filepath.Join(bufCfg.Dir, laneDirPrefix+url.PathEscape(project))); err != nil {
+			return lanes, err
+		}
+	}
+
+	dirs, err := os.ReadDir(bufCfg.Dir)
+	if err != nil {
+		return lanes, fmt.Errorf("read buffer directory: %w", err)
+	}
+	for _, dir := range dirs {
+		name, isLane := strings.CutPrefix(dir.Name(), laneDirPrefix)
+		if !isLane || !dir.IsDir() {
+			continue
+		}
+		project, err := url.PathUnescape(name)
+		if err != nil {
+			return lanes, fmt.Errorf("folder %s in the buffer directory: %w", dir.Name(), err)
+		}
+		used := false
+		for _, src := range cfg.Sources {
+			used = used || cfg.projectOf(src) == project
+		}
+		if used {
+			continue
+		}
+		l, err := open(project, filepath.Join(bufCfg.Dir, dir.Name()))
+		if err != nil {
+			return lanes, err
+		}
+		if l.buffer.Len() == 0 {
+			l.buffer.Close()
+			lanes = lanes[:len(lanes)-1]
+			continue
+		}
+		log.Printf("[agent] %d entries of %s, which no source names any more, still wait on disk", l.buffer.Len(), l)
+	}
+	return lanes, nil
+}
+
+func closeLanes(lanes []*lane) {
+	for _, l := range lanes {
+		l.buffer.Close()
+	}
+}
+
+// projectOf returns the project the entries of a source belong to.
+func (c *Config) projectOf(src SourceConfig) string {
+	if src.ProjectID != "" {
+		return src.ProjectID
+	}
+	return c.ProjectID
+}
+
+// projectBatch is what of a batch goes to one project.
+type projectBatch struct {
+	project string
+	entries []*blazelogv1.LogEntry
+}
+
+// byProject splits entries by the project their source has now. That is more than
+// one only after a change of the configuration: entries go where it says today.
+func (a *Agent) byProject(l *lane, entries []*blazelogv1.LogEntry) []projectBatch {
+	var batches []projectBatch
+	index := make(map[string]int, 1)
+	for _, entry := range entries {
+		project, ok := a.projects[entry.Source]
+		if !ok {
+			project = l.project
+		}
+		i, ok := index[project]
+		if !ok {
+			i = len(batches)
+			index[project] = i
+			batches = append(batches, projectBatch{project: project})
+		}
+		batches[i].entries = append(batches[i].entries, entry)
+	}
+	return batches
+}

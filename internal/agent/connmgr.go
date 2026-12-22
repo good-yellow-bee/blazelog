@@ -46,6 +46,7 @@ func (s ConnState) String() string {
 type ConnManagerConfig struct {
 	ServerAddress string
 	TLS           *TLSConfig
+	Key           Key
 	AgentInfo     *blazelogv1.AgentInfo
 
 	// Retry settings
@@ -145,6 +146,7 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	cm.setState(ConnStateConnecting)
 
 	attempts := 0
+	lastFailure := ""
 	for {
 		select {
 		case <-ctx.Done():
@@ -157,11 +159,19 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 		if err == nil {
 			cm.backoff.Reset()
 			cm.setState(ConnStateConnected)
+			if lastFailure != "" {
+				log.Printf("[agent] connected to the server")
+			}
 			cm.logf("connected successfully, agent_id=%s", cm.agentID)
 			if cm.onConnected != nil {
 				cm.onConnected()
 			}
 			return nil
+		}
+
+		if err.Error() != lastFailure && ctx.Err() == nil {
+			lastFailure = err.Error()
+			log.Printf("[agent] cannot connect to the server, trying again: %v", err)
 		}
 
 		attempts++
@@ -182,10 +192,13 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	}
 }
 
-// TriggerReconnect signals that the current connection has to be replaced.
-func (cm *ConnManager) TriggerReconnect() {
+// TriggerReconnect signals that the client has to be replaced, unless it already is.
+func (cm *ConnManager) TriggerReconnect(broken *Client) {
+	if broken == nil || broken != cm.Client() {
+		return
+	}
 	select {
-	case cm.reconnectCh <- cm.Client():
+	case cm.reconnectCh <- broken:
 	default:
 		// Already pending
 	}
@@ -250,7 +263,7 @@ func (cm *ConnManager) doConnect(ctx context.Context) error {
 	}
 
 	// Create new client
-	client, err := NewClient(cm.config.ServerAddress, cm.config.TLS)
+	client, err := NewClient(cm.config.ServerAddress, cm.config.TLS, cm.config.Key)
 	if err != nil {
 		return fmt.Errorf("create client: %w", err)
 	}
@@ -279,16 +292,8 @@ func (cm *ConnManager) doConnect(ctx context.Context) error {
 		return fmt.Errorf("register: %w", err)
 	}
 
-	// Check context again before starting stream
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-
-	// Start stream
-	if err := client.StartStream(ctx); err != nil {
-		return fmt.Errorf("start stream: %w", err)
+	for _, refused := range resp.RefusedSources {
+		log.Printf("[agent] ERROR: %s; its entries wait on disk", refused)
 	}
 
 	cm.mu.Lock()

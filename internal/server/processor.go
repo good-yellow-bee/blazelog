@@ -45,11 +45,7 @@ func NewProcessor(verbose bool, logBuffer LogBuffer) *Processor {
 
 // ProcessBatch processes a batch of log entries.
 //
-// Project validation: The processor does not validate that batch.ProjectId exists
-// in the projects table. This is intentional - logs can be received before project
-// configuration, and validation would require a database lookup per batch. Invalid
-// project IDs will simply result in logs that are orphaned until the project is
-// created, or filtered out by project-scoped queries.
+// The batch carries the ID and project that Handler.admit gave it.
 //
 // The channel gets one result: nil once the entries are stored, or why they are not.
 func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) <-chan error {

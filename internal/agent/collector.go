@@ -22,11 +22,12 @@ const countInterval = time.Minute
 
 // SourceConfig defines a log source to collect.
 type SourceConfig struct {
-	Name    string
-	Type    string
-	Path    string // file path or glob pattern
-	Follow  bool
-	StartAt string // where the first start begins: StartAtBeginning, else at the end
+	Name      string
+	Type      string
+	Path      string // file path or glob pattern
+	Follow    bool
+	ProjectID string // project of this source; empty: the agent's
+	StartAt   string // where the first start begins: StartAtBeginning, else at the end
 }
 
 // Collector collects log entries from a single source.

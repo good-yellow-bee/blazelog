@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -23,6 +24,7 @@ type Config struct {
 	Verbose     bool
 	TLS         *TLSConfig // nil = insecure mode
 	LogBuffer   LogBuffer  // nil = no ClickHouse storage
+	Agents      AgentStore // the agents that may connect
 }
 
 // LogBuffer interface for log buffering (implemented by storage.LogBuffer).
@@ -56,7 +58,7 @@ type LogRecord struct {
 type TLSConfig struct {
 	CertFile     string
 	KeyFile      string
-	ClientCAFile string
+	ClientCAFile string // empty: agents need no certificate, only their key
 }
 
 // Server is the BlazeLog gRPC server.
@@ -69,8 +71,9 @@ type Server struct {
 
 // New creates a new BlazeLog server.
 func New(cfg *Config) (*Server, error) {
-	processor := NewProcessor(cfg.Verbose, cfg.LogBuffer)
-	handler := NewHandler(processor, cfg.Verbose)
+	if cfg.Agents == nil {
+		return nil, errors.New("an agent store is required")
+	}
 
 	// Message size limits to prevent DoS via memory exhaustion
 	const (
@@ -102,12 +105,18 @@ func New(cfg *Config) (*Server, error) {
 			return nil, fmt.Errorf("load server TLS: %w", err)
 		}
 		opts = append(opts, grpc.Creds(creds))
-		log.Printf("mTLS enabled for gRPC server")
+		if cfg.TLS.ClientCAFile != "" {
+			log.Printf("TLS enabled for gRPC server, agents need a certificate and a key")
+		} else {
+			log.Printf("TLS enabled for gRPC server, agents need a key")
+		}
 	} else {
 		opts = append(opts, grpc.Creds(insecure.NewCredentials()))
 		log.Printf("WARNING: gRPC server running in insecure mode (no TLS)")
 	}
 
+	processor := NewProcessor(cfg.Verbose, cfg.LogBuffer)
+	handler := NewHandler(processor, cfg.Agents, cfg.Verbose)
 	grpcServer := grpc.NewServer(opts...)
 	blazelogv1.RegisterLogServiceServer(grpcServer, handler)
 

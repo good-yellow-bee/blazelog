@@ -242,6 +242,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	serverCfg := &server.Config{
 		GRPCAddress: cfg.Server.GRPCAddress,
 		Verbose:     cfg.Verbose,
+		Agents:      store.Agents(),
 	}
 
 	// Pass LogBuffer to server if ClickHouse enabled

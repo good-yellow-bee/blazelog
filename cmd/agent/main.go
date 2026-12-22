@@ -82,11 +82,12 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	sources := make([]agent.SourceConfig, len(cfg.Sources))
 	for i, src := range cfg.Sources {
 		sources[i] = agent.SourceConfig{
-			Name:    src.Name,
-			Type:    src.Type,
-			Path:    src.Path,
-			Follow:  src.Follow,
-			StartAt: src.StartAt,
+			Name:      src.Name,
+			Type:      src.Type,
+			Path:      src.Path,
+			Follow:    src.Follow,
+			ProjectID: src.ProjectID,
+			StartAt:   src.StartAt,
 		}
 	}
 
@@ -99,6 +100,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		ID:            cfg.Agent.ID,
 		Name:          cfg.Agent.Name,
 		ProjectID:     cfg.Agent.ProjectID,
+		Key:           agent.Key{File: cfg.Agent.KeyFile, Value: os.Getenv("BLAZELOG_AGENT_KEY")},
 		ServerAddress: cfg.Server.Address,
 		BatchSize:     cfg.Agent.BatchSize,
 		FlushInterval: cfg.Agent.FlushInterval,

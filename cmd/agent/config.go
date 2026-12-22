@@ -31,13 +31,13 @@ type Config struct {
 // ServerConfig contains server connection settings.
 type ServerConfig struct {
 	Address string    `yaml:"address"` // host:port
-	TLS     TLSConfig `yaml:"tls"`     // TLS configuration for mTLS
+	TLS     TLSConfig `yaml:"tls"`     // TLS configuration
 }
 
 // TLSConfig contains TLS settings for the agent.
 type TLSConfig struct {
-	Enabled            bool   `yaml:"enabled"`              // mTLS, on unless set to false (local trials only)
-	CertFile           string `yaml:"cert_file"`            // Agent certificate file
+	Enabled            bool   `yaml:"enabled"`              // on unless set to false (local trials only)
+	CertFile           string `yaml:"cert_file"`            // Agent certificate file, if the server asks for one
 	KeyFile            string `yaml:"key_file"`             // Agent private key file
 	CAFile             string `yaml:"ca_file"`              // CA certificate for verifying server cert
 	InsecureSkipVerify bool   `yaml:"insecure_skip_verify"` // Skip server cert verification (dev only)
@@ -47,7 +47,8 @@ type TLSConfig struct {
 type AgentConfig struct {
 	ID            string        `yaml:"id"`             // optional; if empty, one is generated and kept in the buffer directory
 	Name          string        `yaml:"name"`           // human-readable name
-	ProjectID     string        `yaml:"project_id"`     // project this agent belongs to
+	KeyFile       string        `yaml:"key_file"`       // file with the agent's key; without it BLAZELOG_AGENT_KEY is used
+	ProjectID     string        `yaml:"project_id"`     // project of the sources that name none
 	BatchSize     int           `yaml:"batch_size"`     // entries per batch (default: 100)
 	FlushInterval time.Duration `yaml:"flush_interval"` // batch flush interval (default: 1s)
 }
@@ -67,6 +68,9 @@ type SourceConfig struct {
 	Type   string `yaml:"type"`   // parser type: nginx, apache, magento, prestashop, wordpress
 	Path   string `yaml:"path"`   // file path or glob pattern
 	Follow bool   `yaml:"follow"` // always on, false has no effect
+
+	// ProjectID is the project of this source, needed when the agent has several.
+	ProjectID string `yaml:"project_id"`
 
 	// StartAt is where the first start of the source begins: "end" (default) or "beginning".
 	StartAt string `yaml:"start_at"`
@@ -155,14 +159,11 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("server.address is required")
 	}
 	if c.Server.TLS.Enabled {
-		if c.Server.TLS.CertFile == "" {
-			return fmt.Errorf("server.tls.cert_file is required (for a local trial without encryption set server.tls.enabled: false)")
-		}
-		if c.Server.TLS.KeyFile == "" {
-			return fmt.Errorf("server.tls.key_file is required when TLS is enabled")
-		}
 		if !c.Server.TLS.InsecureSkipVerify && c.Server.TLS.CAFile == "" {
-			return fmt.Errorf("server.tls.ca_file is required when TLS is enabled and insecure_skip_verify is false")
+			return fmt.Errorf("server.tls.ca_file is required (for a local trial without encryption set server.tls.enabled: false)")
+		}
+		if (c.Server.TLS.CertFile == "") != (c.Server.TLS.KeyFile == "") {
+			return fmt.Errorf("server.tls.cert_file and server.tls.key_file belong together: set both or none")
 		}
 	}
 	if _, err := parseBufferSize(c.Reliability.BufferMaxSize); err != nil {
@@ -171,6 +172,7 @@ func (c *Config) Validate() error {
 	if len(c.Sources) == 0 {
 		return fmt.Errorf("at least one source is required")
 	}
+	projects := make(map[string]string)
 	for i, src := range c.Sources {
 		if src.Name == "" {
 			return fmt.Errorf("sources[%d].name is required", i)
@@ -181,6 +183,10 @@ func (c *Config) Validate() error {
 		if src.Type == "" {
 			return fmt.Errorf("sources[%d].type is required", i)
 		}
+		if project, ok := projects[src.Name]; ok && project != src.ProjectID {
+			return fmt.Errorf("sources[%d].name %q is used twice with different project_id values", i, src.Name)
+		}
+		projects[src.Name] = src.ProjectID
 		switch src.StartAt {
 		case "", "end", agent.StartAtBeginning:
 		default:

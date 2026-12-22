@@ -250,7 +250,7 @@ func TestClientRegister(t *testing.T) {
 	defer server.Stop()
 
 	// Create client
-	client, err := NewClient(lis.Addr().String(), nil)
+	client, err := NewClient(lis.Addr().String(), nil, Key{Value: "k"})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -320,8 +320,9 @@ func TestClientSendBatch(t *testing.T) {
 	}
 
 	// Start stream
-	if err := client.StartStream(ctx); err != nil {
-		t.Fatalf("StartStream: %v", err)
+	stream, err := client.OpenStream(ctx)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
 	}
 
 	// Send batch
@@ -329,13 +330,16 @@ func TestClientSendBatch(t *testing.T) {
 		{Message: "test log 1"},
 		{Message: "test log 2"},
 	}
-	if _, err := client.SendBatch(entries); err != nil {
-		t.Fatalf("SendBatch: %v", err)
+	if _, err := stream.Send("shop-a", entries); err != nil {
+		t.Fatalf("Send: %v", err)
 	}
 
 	// Verify batch was received
 	select {
 	case batch := <-mockServer.batches:
+		if batch.ProjectId != "shop-a" {
+			t.Errorf("project = %q, want shop-a", batch.ProjectId)
+		}
 		if len(batch.Entries) != 2 {
 			t.Errorf("batch size = %d, want 2", len(batch.Entries))
 		}
@@ -362,7 +366,7 @@ func TestAgentConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer agent.buffer.Close()
+	defer closeLanes(agent.lanes)
 
 	// Check defaults
 	if agent.config.BatchSize != 100 {
