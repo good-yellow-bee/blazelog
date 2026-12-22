@@ -5,38 +5,32 @@
 set -e
 
 CONTAINER_NAME="blazelog-clickhouse-test"
-CH_PORT=9000
+CH_PORT="${CH_PORT:-9000}"
 
 echo "Starting ClickHouse container..."
-docker run -d --name $CONTAINER_NAME \
-    -p $CH_PORT:9000 \
-    -p 8123:8123 \
-    clickhouse/clickhouse-server:latest
+docker create --name $CONTAINER_NAME \
+    -p "127.0.0.1:$CH_PORT:9000" \
+    -e CLICKHOUSE_DB=blazelog_test \
+    -e CLICKHOUSE_SKIP_USER_SETUP=1 \
+    clickhouse/clickhouse-server:24.3
+trap 'echo "Cleaning up..."; docker rm -f -v $CONTAINER_NAME' EXIT
+docker start $CONTAINER_NAME
 
 echo "Waiting for ClickHouse to be ready..."
 for i in {1..30}; do
-    if docker exec $CONTAINER_NAME clickhouse-client --query "SELECT 1" > /dev/null 2>&1; then
+    # The temporary server of the image's first start listens on loopback only, so ask by host name.
+    if docker exec $CONTAINER_NAME sh -c 'clickhouse-client --host "$(hostname)" --database blazelog_test --query "SELECT 1"' > /dev/null 2>&1; then
         echo "ClickHouse is ready"
         break
     fi
     if [ $i -eq 30 ]; then
         echo "Timeout waiting for ClickHouse"
-        docker rm -f $CONTAINER_NAME
         exit 1
     fi
     sleep 1
 done
 
-# Create test database
-echo "Creating test database..."
-docker exec $CONTAINER_NAME clickhouse-client --query "CREATE DATABASE IF NOT EXISTS blazelog_test"
-
-# Run integration tests
 echo "Running integration tests..."
-go test -tags=integration ./internal/storage/... -v
-
-# Cleanup
-echo "Cleaning up..."
-docker rm -f $CONTAINER_NAME
+BLAZELOG_TEST_CLICKHOUSE="127.0.0.1:$CH_PORT" make test-integration
 
 echo "Done!"

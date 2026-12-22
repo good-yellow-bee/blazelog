@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Start a server with throwaway secrets, wait until it reports healthy, then stop it.
+# Usage: smoke-server.sh <server binary>
+#        smoke-server.sh --image <server image>
+
+set -euo pipefail
+
+export BLAZELOG_MASTER_KEY BLAZELOG_DB_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD
+BLAZELOG_MASTER_KEY=$(openssl rand -base64 32)
+BLAZELOG_DB_KEY=$(openssl rand -base64 32)
+BLAZELOG_JWT_SECRET=$(openssl rand -base64 32)
+BLAZELOG_CSRF_SECRET=$(openssl rand -base64 32)
+BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD="Aa1!$(openssl rand -hex 16)"
+
+if [ "$1" = "--image" ]; then
+    container=$(docker run -d \
+        -e BLAZELOG_MASTER_KEY -e BLAZELOG_DB_KEY -e BLAZELOG_JWT_SECRET \
+        -e BLAZELOG_CSRF_SECRET -e BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD "$2")
+    trap 'docker logs "$container"; docker rm -f -v "$container" >/dev/null' EXIT
+    check() { docker exec "$container" /blazelog-server health; }
+    alive() { [ "$(docker inspect -f '{{.State.Running}}' "$container")" = "true" ]; }
+else
+    binary=$(realpath "$1")
+    if "$binary" health >/dev/null 2>&1; then
+        echo "another server already answers on port 8080" >&2
+        exit 1
+    fi
+    cd "$(mktemp -d)"
+    "$binary" -c "$OLDPWD/configs/server.yaml" >server.log 2>&1 &
+    pid=$!
+    trap 'cat server.log; kill "$pid" 2>/dev/null || true' EXIT
+    check() { "$binary" health; }
+    alive() { kill -0 "$pid" 2>/dev/null; }
+fi
+
+for _ in $(seq 60); do
+    alive || { echo "server stopped before it became healthy" >&2; exit 1; }
+    if check >/dev/null 2>&1 && alive; then
+        echo "server is healthy"
+        exit 0
+    fi
+    sleep 1
+done
+echo "server did not become healthy in 60 seconds" >&2
+exit 1
