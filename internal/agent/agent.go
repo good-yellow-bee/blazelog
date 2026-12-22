@@ -62,6 +62,7 @@ type Agent struct {
 	entriesSent      uint64
 	entriesRefused   uint64
 	bufferFull       uint64 // how often reading had to wait for room in the buffer
+	saveFailures     uint64 // how often reading had to wait because of a disk error
 	errorCount       uint64
 }
 
@@ -120,6 +121,16 @@ func New(cfg *Config) (*Agent, error) {
 	if err != nil {
 		return fail(err)
 	}
+	// A crash can come between writing entries and saving their read positions.
+	for _, note := range buf.Notes() {
+		ends, err := decodeEnds(note)
+		if err == nil {
+			err = positions.Commit(ends...)
+		}
+		if err != nil {
+			return fail(fmt.Errorf("restore read positions: %w", err))
+		}
+	}
 	if cfg.ID == "" {
 		if cfg.ID, err = savedAgentID(filepath.Join(bufCfg.Dir, "agent_id")); err != nil {
 			return fail(err)
@@ -148,10 +159,30 @@ func savedAgentID(path string) (string, error) {
 		return "", fmt.Errorf("read agent ID: %w", err)
 	}
 	id := uuid.NewString()
-	if err := os.WriteFile(path, []byte(id+"\n"), 0600); err != nil {
+	if err := writeSynced(path, id+"\n"); err != nil {
 		return "", fmt.Errorf("save agent ID: %w", err)
 	}
 	return id, nil
+}
+
+// writeSynced writes a file that is whole or missing after a power failure.
+func writeSynced(path, content string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // fails after the rename, as it should
+	_, err = tmp.WriteString(content)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // Run starts the agent and blocks until the context is canceled.
@@ -208,8 +239,8 @@ func (a *Agent) Run(ctx context.Context) error {
 			select {
 			case <-sendCtx.Done():
 				return
-			case <-hbReconnectCh:
-				a.connMgr.TriggerReconnect()
+			case broken := <-hbReconnectCh:
+				a.connMgr.TriggerReconnect(broken)
 			}
 		}
 	}()
@@ -291,6 +322,9 @@ func (a *Agent) problems() []string {
 	if n := atomic.LoadUint64(&a.bufferFull); n > 0 {
 		problems = append(problems, fmt.Sprintf("disk buffer was full %d times, reading waited", n))
 	}
+	if n := atomic.LoadUint64(&a.saveFailures); n > 0 {
+		problems = append(problems, fmt.Sprintf("entries could not be saved on disk %d times, reading waited", n))
+	}
 	if n := a.buffer.Damaged(); n > 0 {
 		problems = append(problems, fmt.Sprintf("%d damaged records skipped in the disk buffer", n))
 	}
@@ -352,7 +386,6 @@ func (a *Agent) storeCollected(ctx context.Context) {
 	ticker := time.NewTicker(a.config.FlushInterval)
 	defer ticker.Stop()
 
-	recent := a.buffer.Recent()
 	var entries [][]byte
 	var ends []position.Position
 	size := 0
@@ -369,9 +402,6 @@ func (a *Agent) storeCollected(ctx context.Context) {
 			protoEntry.Id = entryID(a.config.ID, entry.Position)
 			if entry.Position != nil {
 				ends = append(ends, *entry.Position)
-			}
-			if recent[protoEntry.Id] {
-				continue
 			}
 			data, err := proto.Marshal(protoEntry)
 			if err != nil {
@@ -400,17 +430,26 @@ func (a *Agent) storeCollected(ctx context.Context) {
 	}
 }
 
-// store writes entries to the disk buffer, saves how far the files were read, and only
-// then lets the entries be sent. So an entry read again after a crash is still in the
-// buffer and is recognized there, even if it has no time of its own and got a new one.
+// store writes entries and how far the files were read to the disk buffer, saves the
+// same positions in their own file, and only then lets the entries be sent: once they
+// have left the buffer, their positions must be known. So no crash makes the agent
+// read an entry again that it has on disk.
 // While the buffer is full or the disk fails, store waits, and reading waits with it.
 // It returns false if ctx ended before that.
 func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Position) bool {
+	ends = lastEnds(ends)
+	note, err := encodeEnds(ends)
+	if err != nil {
+		log.Printf("[agent] ERROR: cannot encode read positions: %v", err)
+		return false
+	}
 	written := len(entries) == 0
-	for attempt := 0; ; attempt++ {
+	var full, failed bool
+	var logged time.Time
+	for {
 		var err error
 		if !written {
-			err = a.buffer.Write(entries)
+			err = a.buffer.Write(entries, note)
 			written = err == nil
 		}
 		if written {
@@ -418,13 +457,22 @@ func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Pos
 				break
 			}
 		}
-		if attempt == 0 {
-			atomic.AddUint64(&a.errorCount, 1)
-			if errors.Is(err, buffer.ErrBufferFull) {
+		if errors.Is(err, buffer.ErrBufferFull) {
+			if !full {
+				full = true
+				atomic.AddUint64(&a.errorCount, 1)
 				total := atomic.AddUint64(&a.bufferFull, 1)
 				log.Printf("[agent] warning: disk buffer is full (%d entries), reading waits for room; %d times since start", a.buffer.Len(), total)
-			} else {
-				log.Printf("[agent] ERROR: cannot save %d entries and their read positions, trying again: %v", len(entries), err)
+			}
+		} else {
+			if !failed {
+				failed = true
+				atomic.AddUint64(&a.errorCount, 1)
+				atomic.AddUint64(&a.saveFailures, 1)
+			}
+			if time.Since(logged) >= repeatLogAfter {
+				logged = time.Now()
+				log.Printf("[agent] ERROR: cannot save %d entries and their read positions, reading waits: %v", len(entries), err)
 			}
 		}
 		select {
@@ -435,6 +483,9 @@ func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Pos
 		}
 	}
 
+	if failed {
+		log.Printf("[agent] entries can be saved again")
+	}
 	a.buffer.Release()
 	notify(a.stored)
 	return true

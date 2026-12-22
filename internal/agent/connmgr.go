@@ -14,6 +14,9 @@ import (
 // registerTimeout ends a registration on a connection that has gone silent.
 const registerTimeout = 15 * time.Second
 
+// repeatLogAfter is how often a failure that lasts is logged again.
+const repeatLogAfter = time.Minute
+
 // ConnState represents the connection state.
 type ConnState int32
 
@@ -145,6 +148,7 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	cm.setState(ConnStateConnecting)
 
 	attempts := 0
+	var logged time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -158,6 +162,9 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 			cm.backoff.Reset()
 			cm.setState(ConnStateConnected)
 			cm.logf("connected successfully, agent_id=%s", cm.agentID)
+			if attempts > 0 {
+				log.Printf("[agent] connected to %s after %d failed attempts", cm.config.ServerAddress, attempts)
+			}
 			if cm.onConnected != nil {
 				cm.onConnected()
 			}
@@ -170,6 +177,10 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 			return fmt.Errorf("max retries (%d) exceeded: %w", cm.config.MaxRetries, err)
 		}
 
+		if time.Since(logged) >= repeatLogAfter && ctx.Err() == nil {
+			logged = time.Now()
+			log.Printf("[agent] cannot connect to %s, trying again: %v", cm.config.ServerAddress, err)
+		}
 		delay := cm.backoff.Next()
 		cm.logf("connect failed (attempt %d): %v, retrying in %v", attempts, err, delay)
 
@@ -182,10 +193,11 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	}
 }
 
-// TriggerReconnect signals that the current connection has to be replaced.
-func (cm *ConnManager) TriggerReconnect() {
+// TriggerReconnect signals that the connection of the broken client has to be
+// replaced. It does nothing if that has happened already.
+func (cm *ConnManager) TriggerReconnect(broken *Client) {
 	select {
-	case cm.reconnectCh <- cm.Client():
+	case cm.reconnectCh <- broken:
 	default:
 		// Already pending
 	}

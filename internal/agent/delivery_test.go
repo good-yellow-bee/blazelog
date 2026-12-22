@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -37,13 +38,18 @@ func newStoreServer() *storeServer {
 
 func (s *storeServer) serve(t *testing.T, addr string) (string, *grpc.Server) {
 	t.Helper()
+	return serve(t, s, addr)
+}
+
+func serve(t *testing.T, service blazelogv1.LogServiceServer, addr string) (string, *grpc.Server) {
+	t.Helper()
 	var lc net.ListenConfig
 	lis, err := lc.Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := grpc.NewServer()
-	blazelogv1.RegisterLogServiceServer(server, s)
+	blazelogv1.RegisterLogServiceServer(server, service)
 	go server.Serve(lis)
 	t.Cleanup(server.Stop)
 	return lis.Addr().String(), server
@@ -91,6 +97,18 @@ func (s *storeServer) setAnswer(answer func(*blazelogv1.LogBatch) *blazelogv1.St
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.answer = answer
+}
+
+// expectOnce checks that no entry was sent again. It is for tests without broken streams.
+func (s *storeServer) expectOnce(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for message, n := range s.stored {
+		if n != 1 {
+			t.Errorf("%s came %d times", message, n)
+		}
+	}
 }
 
 func (s *storeServer) count() int {
@@ -172,15 +190,19 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-func TestAgent_ReadsBeforeTheServerIsThere(t *testing.T) {
+func freeAddr(t *testing.T) string {
+	t.Helper()
 	var lc net.ListenConfig
 	lis, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := lis.Addr().String()
-	lis.Close()
+	defer lis.Close()
+	return lis.Addr().String()
+}
 
+func TestAgent_ReadsBeforeTheServerIsThere(t *testing.T) {
+	addr := freeAddr(t)
 	a := newTestAgent(t, addr)
 	a.start(t)
 	a.write(t, 0, 250)
@@ -189,6 +211,7 @@ func TestAgent_ReadsBeforeTheServerIsThere(t *testing.T) {
 	server := newStoreServer()
 	server.serve(t, addr)
 	eventually(t, "all are stored", func() bool { return server.count() == 250 && a.BufferLen() == 0 })
+	server.expectOnce(t)
 }
 
 func TestAgent_KeepsEntriesUntilAcknowledged(t *testing.T) {
@@ -302,10 +325,14 @@ func TestAgent_RefusedBatchIsCountedAndDoesNotBlock(t *testing.T) {
 	a.start(t)
 	a.write(t, 0, 1)
 	eventually(t, "the refused entry is counted", func() bool {
-		return strings.Contains(strings.Join(a.problems(), ";"), "1 entries refused")
+		return atomic.LoadUint64(&a.entriesRefused) == 1
 	})
 	a.write(t, 1, 11)
 	eventually(t, "the next entries are stored", func() bool { return server.count() == 10 })
+	a.stop()
+	if problems := strings.Join(a.problems(), ";"); !strings.Contains(problems, "1 entries refused") {
+		t.Errorf("problems %q", problems)
+	}
 }
 
 func TestAgent_FullBufferPausesReading(t *testing.T) {
@@ -322,14 +349,15 @@ func TestAgent_FullBufferPausesReading(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 	}
 	eventually(t, "the full buffer is reported", func() bool {
-		return strings.Contains(strings.Join(a.problems(), ";"), "disk buffer was full")
+		return atomic.LoadUint64(&a.bufferFull) > 0
 	})
 	server.setAnswer(nil)
 	eventually(t, "all are stored", func() bool { return server.count() == 5000 && a.BufferLen() == 0 })
 }
 
 func TestAgent_StopWhileBufferIsFull(t *testing.T) {
-	a := newTestAgent(t, "127.0.0.1:1")
+	addr := freeAddr(t)
+	a := newTestAgent(t, addr)
 	a.cfg.BufferMaxSize = 20 * 1024
 	a.start(t)
 	for i := 0; i < 5000; i += 500 {
@@ -343,6 +371,117 @@ func TestAgent_StopWhileBufferIsFull(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the agent does not stop while its buffer is full")
 	}
+
+	server := newStoreServer()
+	server.serve(t, addr)
+	a.start(t)
+	eventually(t, "all are stored", func() bool { return server.count() == 5000 && a.BufferLen() == 0 })
+	server.expectOnce(t)
+}
+
+func TestAgent_CrashBeforePositionsAreSaved(t *testing.T) {
+	a := newTestAgent(t, freeAddr(t))
+	positions := filepath.Join(a.cfg.BufferDir, "positions.json")
+	a.start(t)
+	a.write(t, 0, 10)
+	eventually(t, "10 entries are on disk", func() bool { return a.BufferLen() == 10 })
+	time.Sleep(200 * time.Millisecond)
+	old, err := os.ReadFile(positions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.write(t, 10, 100)
+	eventually(t, "100 entries are on disk", func() bool { return a.BufferLen() == 100 })
+	a.stop()
+	if err := os.WriteFile(positions, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	a.start(t)
+	a.write(t, 100, 110)
+	eventually(t, "the new entries are on disk", func() bool { return a.BufferLen() >= 110 })
+	time.Sleep(300 * time.Millisecond)
+	if n := a.BufferLen(); n != 110 {
+		t.Errorf("%d entries on disk, want 110", n)
+	}
+}
+
+// staleServer refuses the first of 500 entries, and answers the resent ones with
+// acknowledgements of the first sending.
+type staleServer struct {
+	*storeServer
+	resent chan struct{}
+}
+
+func (s *staleServer) StreamLogs(stream blazelogv1.LogService_StreamLogsServer) error {
+	var sequences []uint64
+	for entries := 0; entries < 500; {
+		batch, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		entries += len(batch.Entries)
+		sequences = append(sequences, batch.Sequence)
+	}
+	if err := stream.Send(&blazelogv1.StreamResponse{AckedSequence: sequences[0], Error: "away", Retry: true}); err != nil {
+		return err
+	}
+	if _, err := stream.Recv(); err != nil {
+		return err
+	}
+	for _, sequence := range sequences[1:] {
+		if err := stream.Send(&blazelogv1.StreamResponse{AckedSequence: sequence}); err != nil {
+			return err
+		}
+	}
+	close(s.resent)
+	<-stream.Context().Done()
+	return nil
+}
+
+func TestAgent_IgnoresAcknowledgementsFromBeforeARetry(t *testing.T) {
+	server := &staleServer{newStoreServer(), make(chan struct{})}
+	addr, grpcServer := serve(t, server, "127.0.0.1:0")
+	a := newTestAgent(t, addr)
+	a.start(t)
+	a.write(t, 0, 500)
+	select {
+	case <-server.resent:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the entries were not sent again")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := a.BufferLen(); n != 500 {
+		t.Errorf("%d entries on disk, want 500", n)
+	}
+	grpcServer.Stop()
+}
+
+func TestAgent_LeavesAServerThatDoesNotAnswer(t *testing.T) {
+	old := ackTimeout
+	ackTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { ackTimeout = old })
+	server := &silentServer{storeServer: newStoreServer()}
+	addr, _ := serve(t, server, "127.0.0.1:0")
+	a := newTestAgent(t, addr)
+	a.start(t)
+	t.Cleanup(a.stop)
+	a.write(t, 0, 50)
+	eventually(t, "all are stored", func() bool { return server.count() == 50 && a.BufferLen() == 0 })
+}
+
+// silentServer never answers on the first stream.
+type silentServer struct {
+	*storeServer
+	streams atomic.Int32
+}
+
+func (s *silentServer) StreamLogs(stream blazelogv1.LogService_StreamLogsServer) error {
+	if s.streams.Add(1) == 1 {
+		<-stream.Context().Done()
+		return nil
+	}
+	return s.storeServer.StreamLogs(stream)
 }
 
 func TestAgent_BatchSizeLimits(t *testing.T) {
@@ -440,5 +579,27 @@ func TestToProtoLogEntry_AlwaysFitsInAMessage(t *testing.T) {
 	}
 	if entry := ToProtoLogEntry(&models.LogEntry{Message: "m", Fields: many}); entry.Fields != nil || entry.Message != "m" {
 		t.Error("fields over the limit must be left out, the rest kept")
+	}
+}
+
+func TestConnManager_KeepsAConnectionThatReplacedTheBrokenOne(t *testing.T) {
+	server := newStoreServer()
+	addr, _ := server.serve(t, "127.0.0.1:0")
+	cm := NewConnManager(ConnManagerConfig{ServerAddress: addr, AgentInfo: &blazelogv1.AgentInfo{AgentId: "a"},
+		InitialBackoff: 10 * time.Millisecond, MaxBackoff: 20 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go cm.Run(ctx)
+	defer cm.Close()
+	eventually(t, "connected", cm.IsConnected)
+
+	first := cm.Client()
+	cm.TriggerReconnect(first)
+	eventually(t, "the connection is replaced", func() bool { return cm.IsConnected() && cm.Client() != first })
+	second := cm.Client()
+	cm.TriggerReconnect(first)
+	time.Sleep(100 * time.Millisecond)
+	if cm.Client() != second {
+		t.Error("a late report about the old connection replaced the new one")
 	}
 }

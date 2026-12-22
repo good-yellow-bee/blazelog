@@ -31,6 +31,7 @@ const (
 type agentEntry struct {
 	info       *blazelogv1.AgentInfo
 	lastActive atomic.Value // stores time.Time
+	problems   atomic.Value // stores string, the last ones logged
 }
 
 // Handler implements the LogServiceServer gRPC interface.
@@ -183,6 +184,7 @@ func (h *Handler) Register(ctx context.Context, req *blazelogv1.RegisterRequest)
 const (
 	maxBatchSize      = 100
 	streamIdleTimeout = 5 * time.Minute
+	maxProblemsLen    = 2000
 
 	// maxUnackedBatches is how many batches of a stream may wait for their
 	// result; more are not read until the first ones have it.
@@ -306,6 +308,8 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 			case received <- next:
 			case err := <-ackErr:
 				return err
+			case <-ctx.Done():
+				return ctx.Err()
 			case <-h.stopCh:
 				return errShuttingDown
 			}
@@ -354,11 +358,11 @@ func (h *Handler) Heartbeat(ctx context.Context, req *blazelogv1.HeartbeatReques
 		if entry, ok := h.agents.Load(req.AgentId); ok {
 			e := entry.(*agentEntry)
 			e.lastActive.Store(time.Now())
+			problems := truncateString(strings.Join(req.GetStatus().GetErrors(), "; "), maxProblemsLen)
+			if old := e.problems.Swap(problems); problems != "" && problems != old {
+				log.Printf("agent %q reports: %q", req.AgentId, problems)
+			}
 		}
-	}
-
-	if problems := req.GetStatus().GetErrors(); len(problems) > 0 {
-		log.Printf("agent %s reports: %s", req.AgentId, strings.Join(problems, "; "))
 	}
 
 	if h.verbose {

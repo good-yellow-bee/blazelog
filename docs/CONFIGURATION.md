@@ -162,7 +162,7 @@ server:
 # Agent settings
 agent:
   # Unique ID of the agent. If empty, one is made at the first start and kept in
-  # buffer_dir. Do not change it: entries are recognized by it when they are sent again.
+  # buffer_dir. Do not change it: entries read again after a crash are recognized by it.
   id: ""
 
   # Agent name (defaults to hostname)
@@ -177,9 +177,11 @@ agent:
 # Entries stay here until the server has stored them
 reliability:
   # Holds the entries, the read positions and the generated agent ID
-  buffer_dir: "~/.blazelog/buffer"  # default
+  # and belongs to one agent. Give an absolute path. Default: .blazelog/buffer in the home directory
+  buffer_dir: "/var/lib/blazelog/buffer"
 
-  # When this is reached, nothing is dropped: reading waits
+  # Entries waiting for the server. When this is reached, nothing is dropped: reading waits.
+  # Plan three times this size of free disk, the file is rewritten now and then
   buffer_max_size: "100MB"  # default
 
 # Log sources to collect
@@ -337,13 +339,15 @@ clickhouse:
   username: "blazelog"
   password_env: "CLICKHOUSE_PASSWORD"
 
-  # Entries per insert (default: 1000, at most 10000)
+  # Waiting entries that start an insert (default: 1000, at most 10000)
   batch_size: 1000
 
-  # Longest wait before an insert
+  # Longest wait before an insert. Keep it under 1 minute, agents wait 2 for an answer
   flush_interval: "5s"  # default
 
-  # Entries waiting in memory; at the limit agents are asked to send again later
+  # Entries waiting in memory; at the limit agents are asked to send again
+  # later. Older agents cannot do that: their oldest entries are dropped. At least 15000;
+  # better 15000 for each agent
   max_buffer_size: 100000  # default
 ```
 

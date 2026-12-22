@@ -1,6 +1,7 @@
 package buffer
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -32,6 +33,16 @@ func numbered(from, to int) []*blazelogv1.LogEntry {
 	return entries
 }
 
+// size is what an entry takes in the file.
+func size(entry *blazelogv1.LogEntry) int64 { return recordHeaderSize + int64(proto.Size(entry)) }
+
+// reopen opens the buffer again as after a crash: Close writes nothing.
+func reopen(t *testing.T, b *DiskBuffer) *DiskBuffer {
+	t.Helper()
+	b.Close()
+	return open(t, b.config)
+}
+
 func marshal(t *testing.T, entries ...*blazelogv1.LogEntry) [][]byte {
 	t.Helper()
 	var out [][]byte
@@ -60,7 +71,7 @@ func unmarshal(t *testing.T, batch Batch) []*blazelogv1.LogEntry {
 
 func write(t *testing.T, b *DiskBuffer, from, to int) {
 	t.Helper()
-	if err := b.Write(marshal(t, numbered(from, to)...)); err != nil {
+	if err := b.Write(marshal(t, numbered(from, to)...), nil); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	b.Release()
@@ -115,16 +126,12 @@ func TestDiskBuffer_RestartGoesOnAfterAcknowledged(t *testing.T) {
 	ack(t, b, expect(t, b, 0, 400))
 	expect(t, b, 400, 600) // sent, not acknowledged
 
-	// No Close: the agent was killed.
-	b = open(t, cfg)
+	b = reopen(t, b)
 	if b.Len() != 600 {
 		t.Errorf("Len = %d after restart, want 600", b.Len())
 	}
-	if recent := b.Recent(); len(recent) != 600 || !recent["id-999"] || recent["id-399"] {
-		t.Errorf("%d recent IDs, want those of the 600 entries left", len(recent))
-	}
 	ack(t, b, expect(t, b, 400, 1000))
-	if b = open(t, cfg); b.Len() != 0 {
+	if b = reopen(t, b); b.Len() != 0 {
 		t.Errorf("Len = %d after restart, want 0", b.Len())
 	}
 }
@@ -142,7 +149,7 @@ func TestDiskBuffer_NextWaitsForRelease(t *testing.T) {
 	cfg := Config{Dir: t.TempDir()}
 	b := open(t, cfg)
 	write(t, b, 0, 5)
-	if err := b.Write(marshal(t, numbered(5, 10)...)); err != nil {
+	if err := b.Write(marshal(t, numbered(5, 10)...), nil); err != nil {
 		t.Fatal(err)
 	}
 	batch, err := b.Next(100, 1<<20)
@@ -150,17 +157,91 @@ func TestDiskBuffer_NextWaitsForRelease(t *testing.T) {
 		t.Fatalf("Next returned %d entries, error %v; want the 5 released", len(batch.Entries), err)
 	}
 	ack(t, b, batch)
-	b = open(t, cfg)
-	if recent := b.Recent(); len(recent) != 5 || !recent["id-5"] {
-		t.Errorf("recent IDs after a restart: %v, want the 5 not released", recent)
-	}
+	b = reopen(t, b)
 	expect(t, b, 5, 10)
+}
+
+func TestDiskBuffer_KeepsNotesWithTheirEntries(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	for i, note := range []string{"first", "second", "torn"} {
+		if err := b.Write(marshal(t, numbered(10*i, 10*i+10)...), []byte(note)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Release()
+	path := b.path
+	b.Close()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, info.Size()-1); err != nil {
+		t.Fatal(err)
+	}
+
+	b = open(t, b.config)
+	if got := string(bytes.Join(b.Notes(), []byte(","))); got != "first,second" {
+		t.Errorf("notes %q", got)
+	}
+	expect(t, b, 0, 20) // the last write is not whole: none of it may stay
+	if b.Len() != 20 {
+		t.Errorf("Len %d, want 20", b.Len())
+	}
+}
+
+func TestDiskBuffer_DamagedRecordsDoNotFillIt(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir(), MaxSize: 1000})
+	write(t, b, 0, 20)
+	for pos := int64(headerSize); pos < b.end; pos += size(numbered(10, 11)[0]) - 1 {
+		if _, err := b.file.WriteAt([]byte{0xff, 0xff, 0xff}, pos+recordHeaderSize); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for b.Len() > 0 {
+		before := b.Len()
+		batch, err := b.Next(100, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batch.Entries) > 0 {
+			ack(t, b, batch)
+		}
+		if b.Len() == before {
+			t.Fatalf("%d entries never leave the buffer", before)
+		}
+	}
+	if b.Size() != 0 {
+		t.Errorf("%d bytes are still used", b.Size())
+	}
+}
+
+func TestDiskBuffer_DamagedHeaderKeepsEntries(t *testing.T) {
+	for name, offset := range map[string]int64{"format": 2, "position": 15} {
+		t.Run(name, func(t *testing.T) {
+			b := open(t, Config{Dir: t.TempDir()})
+			write(t, b, 0, 4)
+			ack(t, b, expect(t, b, 0, 2))
+			if _, err := b.file.WriteAt([]byte{0xff}, offset); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, reopen(t, b), 0, 4)
+		})
+	}
+}
+
+func TestDiskBuffer_OneAgentPerDirectory(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	if second, err := NewDiskBuffer(b.config); err == nil {
+		second.Close()
+		t.Fatal("a second agent opened the same directory")
+	}
+	reopen(t, b)
 }
 
 func TestDiskBuffer_NextLimitsBytes(t *testing.T) {
 	b := open(t, Config{Dir: t.TempDir()})
 	big := func(n int) *blazelogv1.LogEntry { return &blazelogv1.LogEntry{Message: strings.Repeat("x", n)} }
-	if err := b.Write(marshal(t, big(400), big(400), big(400), big(5000), big(10))); err != nil {
+	if err := b.Write(marshal(t, big(400), big(400), big(400), big(5000), big(10)), nil); err != nil {
 		t.Fatal(err)
 	}
 	b.Release()
@@ -179,7 +260,7 @@ func TestDiskBuffer_FullTakesNothingAndDropsNothing(t *testing.T) {
 	b := open(t, Config{Dir: t.TempDir(), MaxSize: 2000})
 	written := 0
 	for {
-		err := b.Write(marshal(t, numbered(written, written+10)...))
+		err := b.Write(marshal(t, numbered(written, written+10)...), nil)
 		if errors.Is(err, ErrBufferFull) {
 			break
 		}
@@ -204,7 +285,7 @@ func TestDiskBuffer_CompactsWhileReading(t *testing.T) {
 	for _, entry := range entries {
 		entry.Raw = strings.Repeat("r", 4000)
 	}
-	if err := b.Write(marshal(t, entries...)); err != nil {
+	if err := b.Write(marshal(t, entries...), nil); err != nil {
 		t.Fatal(err)
 	}
 	b.Release()
@@ -222,12 +303,11 @@ func TestDiskBuffer_CompactsWhileReading(t *testing.T) {
 	}
 	write(t, b, 3000, 3010)
 	expect(t, b, 2500, 3010)
-	b = open(t, cfg)
+	b = reopen(t, b)
 	expect(t, b, 2500, 3010)
 }
 
 func TestDiskBuffer_SkipsDamagedRecords(t *testing.T) {
-	size := func(entry *blazelogv1.LogEntry) int64 { return recordHeaderSize + int64(proto.Size(entry)) }
 	tests := map[string]struct {
 		damage func(t *testing.T, f *os.File, length int64)
 		want   []string
@@ -237,7 +317,9 @@ func TestDiskBuffer_SkipsDamagedRecords(t *testing.T) {
 			[]string{"entry 0", "entry 1", "entry 2"},
 		},
 		"last record cut in its length": {
-			func(t *testing.T, f *os.File, length int64) { truncate(t, f, length-size(numbered(3, 4)[0])+2) },
+			func(t *testing.T, f *os.File, length int64) {
+				truncate(t, f, length-recordHeaderSize-size(numbered(3, 4)[0])+2)
+			},
 			[]string{"entry 0", "entry 1", "entry 2"},
 		},
 		"zeros at the end": {
@@ -246,7 +328,7 @@ func TestDiskBuffer_SkipsDamagedRecords(t *testing.T) {
 		},
 		"changed byte in the middle": {
 			func(t *testing.T, f *os.File, _ int64) {
-				if _, err := f.WriteAt([]byte{0xff}, headerSize+size(numbered(0, 1)[0])+recordHeaderSize+4); err != nil {
+				if _, err := f.WriteAt([]byte{0xff}, headerSize+size(numbered(0, 1)[0])+recordHeaderSize+recordHeaderSize+4); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -257,7 +339,9 @@ func TestDiskBuffer_SkipsDamagedRecords(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := Config{Dir: t.TempDir()}
 			b := open(t, cfg)
-			write(t, b, 0, 4)
+			for i := 0; i < 4; i++ {
+				write(t, b, i, i+1)
+			}
 			b.Close()
 
 			f, err := os.OpenFile(b.path, os.O_RDWR, 0)
@@ -325,7 +409,7 @@ func TestDiskBuffer_ConvertsFirstFormat(t *testing.T) {
 	if ids[0].Id == "" || ids[0].Id == ids[1].Id {
 		t.Errorf("IDs %q and %q, want two different ones", ids[0].Id, ids[1].Id)
 	}
-	again := unmarshal(t, expect(t, open(t, cfg), 0, 19))
+	again := unmarshal(t, expect(t, reopen(t, b), 0, 19))
 	if again[0].Id != ids[0].Id {
 		t.Error("the entry has another ID after a restart")
 	}
@@ -350,7 +434,7 @@ func TestDiskBuffer_FileMode(t *testing.T) {
 func TestDiskBuffer_Closed(t *testing.T) {
 	b := open(t, Config{Dir: t.TempDir()})
 	b.Close()
-	if err := b.Write(marshal(t, numbered(0, 1)...)); !errors.Is(err, ErrBufferClosed) {
+	if err := b.Write(marshal(t, numbered(0, 1)...), nil); !errors.Is(err, ErrBufferClosed) {
 		t.Errorf("Write after Close: %v", err)
 	}
 	if _, err := b.Next(1, 1); !errors.Is(err, ErrBufferClosed) {

@@ -47,7 +47,8 @@ reliability:
 ```
 
 **Size.** Count 2 to 3.5 times the size of the log lines, the most for short access log
-lines. A log growing by 1 MB per minute fills 100 MB in about half an hour. **When the buffer is full, nothing is dropped:** the agent
+lines. A log growing by 1 MB per minute fills 100 MB in about half an hour. Plan three
+times `buffer_max_size` of free disk: sent entries stay in the file until it is rewritten. **When the buffer is full, nothing is dropped:** the agent
 stops reading and goes on when there is room. The log files themselves then hold the rest,
 so entries are lost only if a file is deleted or compressed by rotation before the agent
 gets to it. See [Agent Buffer Full](TROUBLESHOOTING.md#agent-buffer-full).
@@ -102,7 +103,7 @@ BlazeLog handles multiple agent connections efficiently. For very high agent cou
 The server batches inserts to ClickHouse:
 - Default: 1000 rows or 5 seconds, whichever comes first (`clickhouse.batch_size`, `clickhouse.flush_interval`)
 - For high volume: 10000 rows, the maximum; a larger value is reduced with a warning
-- Agents get their answer after the insert, so a longer `flush_interval` keeps entries on their disk longer
+- Agents get their answer after the insert, so a longer `flush_interval` keeps entries on their disk longer. Keep it under 1 minute: an agent without an answer for 2 minutes reconnects and sends again
 
 #### Partitioning
 
@@ -257,6 +258,7 @@ scrape_configs:
 | `blazelog_logs_processed_total` | Logs stored | < received |
 | `blazelog_grpc_connections` | Active agents | < expected |
 | `blazelog_buffer_pending_entries` | Entries waiting for ClickHouse | > 80% of `clickhouse.max_buffer_size` |
+| `blazelog_buffer_flush_errors_total` | Failed inserts, the entries go back to the agents | > 0 |
 | `blazelog_clickhouse_insert_duration_seconds` | Insert latency | > 5s |
 
 ### Grafana Dashboard

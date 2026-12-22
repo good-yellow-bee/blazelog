@@ -112,7 +112,11 @@ func TestLogBuffer_FailedInsertGivesEntriesBack(t *testing.T) {
 	b := NewLogBuffer(repo, &LogBufferConfig{BatchSize: 1, FlushInterval: time.Hour})
 
 	inserting := b.AddBatch(batchOf("1"))
-	time.Sleep(20 * time.Millisecond)
+	for queued := 1; queued > 0; time.Sleep(time.Millisecond) { // until the insert has begun
+		b.mu.Lock()
+		queued = len(b.queue)
+		b.mu.Unlock()
+	}
 	waiting := b.AddBatch(batchOf("2"))
 	repo.gate <- struct{}{}
 
@@ -176,5 +180,19 @@ func TestLogBuffer_LimitsBatchSize(t *testing.T) {
 	defer b.Close()
 	if b.batchSize != maxInsertRows {
 		t.Errorf("batch size %d, want %d", b.batchSize, maxInsertRows)
+	}
+}
+
+func TestLogBuffer_CountsWhatIsLostAtShutdown(t *testing.T) {
+	repo := &fakeRepo{err: errors.New("database is away")}
+	b := NewLogBuffer(repo, &LogBufferConfig{FlushInterval: time.Hour})
+	if err := result(t, b.AddBatch([]*LogRecord{{Message: "old agent"}, {Message: "old agent"}})); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Close(); err == nil {
+		t.Error("Close hides the failed flush")
+	}
+	if s := b.Stats(); s.Dropped != 2 || s.Pending != 0 {
+		t.Errorf("stats %+v, want 2 dropped", s)
 	}
 }

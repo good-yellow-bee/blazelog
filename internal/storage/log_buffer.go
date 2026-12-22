@@ -169,6 +169,20 @@ func (b *LogBuffer) dropOldestKept(excess int) {
 	log.Printf("warning: log buffer overflow, dropped %d oldest entries", dropped)
 }
 
+// dropKept counts what is lost when the buffer stops without having stored it.
+func (b *LogBuffer) dropKept() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pending == 0 {
+		return
+	}
+	log.Printf("ERROR: %d entries of agents that do not resend are lost at shutdown", b.pending)
+	b.dropped += int64(b.pending)
+	metrics.BufferDroppedTotal.Add(float64(b.pending))
+	b.queue = nil
+	b.setPending(0)
+}
+
 func (b *LogBuffer) setPending(n int) {
 	b.pending = n
 	metrics.BufferPending.Set(float64(n))
@@ -188,6 +202,7 @@ func (b *LogBuffer) flushLoop() {
 			_ = b.flush(b.batchSize)
 		case <-b.stopCh:
 			b.flushErr = b.flush(1)
+			b.dropKept()
 			return
 		}
 	}
