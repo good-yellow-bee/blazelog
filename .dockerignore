@@ -17,7 +17,8 @@ dist/
 **/*.crt
 **/*.p12
 **/*.pfx
-configs/agent-inpost.yaml
+configs/agent-*.yaml
+!configs/agent-local.yaml
 configs/server-dev.yaml
 
 # IDE
