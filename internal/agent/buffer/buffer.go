@@ -225,7 +225,11 @@ func (b *DiskBuffer) scan() error {
 				b.notes = append(b.notes, rec.data)
 			case rec.data != nil:
 				wrong := binary.BigEndian.AppendUint32(nil, ^crc32.ChecksumIEEE(rec.data))
-				if _, err := b.file.WriteAt(wrong, pos-rec.size+4-b.base); err != nil {
+				_, err := b.file.WriteAt(wrong, pos-rec.size+4-b.base)
+				if err == nil {
+					err = b.file.Sync()
+				}
+				if err != nil {
 					return fmt.Errorf("mark damaged write: %w", err)
 				}
 			}
