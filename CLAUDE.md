@@ -90,8 +90,8 @@ Templates in `internal/web/templates/`: layouts, components, pages
 ## E2E Tests
 
 ```bash
-cd e2e
-npm install
-npm test           # Run Playwright tests
-npm run test:ui    # Interactive mode
+cd e2e && npm ci && cd ..
+make build-server
+./scripts/run-e2e.sh                 # Run Playwright tests against a fresh server
+./scripts/run-e2e.sh -- --ui         # Interactive mode
 ```
