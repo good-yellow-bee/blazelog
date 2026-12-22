@@ -99,8 +99,13 @@ func (s *Store) put(p *Position) bool {
 			return true
 		}
 	}
-	// The real file takes over from the note that Begin left for its path.
-	files = slices.DeleteFunc(files, func(old Position) bool { return old.File.HeadLen == 0 && old.Path == p.Path })
+	// The real file takes over from the note that Begin left for its path, but not from one about another file.
+	files = slices.DeleteFunc(files, func(old Position) bool {
+		if old.Offset == 0 || old.File.Inode == 0 {
+			return old.File.HeadLen == 0 && old.Path == p.Path
+		}
+		return old.File.HeadLen == 0 && old.File.Device == p.File.Device && old.File.Inode == p.File.Inode
+	})
 	s.sources[key] = append(files, *p)
 	return true
 }

@@ -108,6 +108,23 @@ func TestForgetKeepsPathWithoutFiles(t *testing.T) {
 	}
 }
 
+func TestNoteOfReadFileIsDropped(t *testing.T) {
+	s := reopen(t, filepath.Join(t.TempDir(), "positions.json"))
+	note := at("a", 1, 10)
+	note.File.Head, note.File.HeadLen = "", 0
+	if err := s.Begin(note.Source, note.Pattern, []Position{note}); err != nil {
+		t.Fatal(err)
+	}
+	read := at("a", 1, 20)
+	read.Path += ".1" // rotated before it could be read
+	if err := s.Commit(read); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := s.Files(note.Source, note.Pattern); len(files) != 1 {
+		t.Errorf("positions: %+v", files)
+	}
+}
+
 func TestFoundIsSaved(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "positions.json")
 	s := reopen(t, path)

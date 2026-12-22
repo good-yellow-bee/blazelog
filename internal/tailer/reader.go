@@ -49,14 +49,14 @@ type reader struct {
 	unsure    map[string]unfinished    // possible copies still being written, by path
 	nextGen   map[position.FileID]int  // by file without its generation
 
-	seen     map[string]time.Time                  // Position.Seen by path
-	skip     map[position.FileID]position.Position // what files not readable at the first start held then
-	blind    bool                                  // something could not be looked at, so nothing counts as gone or new
-	since    time.Time                             // stands in for paths not in seen: files changed before are not ours
-	links    map[string]string                     // where paths that are symbolic links lead
-	reported map[string]string                     // current problem by path
-	missing  map[string]time.Time                  // patterns without a file, since when
-	outbox   []Line                                // reports to send
+	seen     map[string]time.Time         // Position.Seen by path
+	skip     map[string]position.Position // what files not readable at the first start held then, by path
+	blind    bool                         // something could not be looked at, so nothing counts as gone or new
+	since    time.Time                    // stands in for paths not in seen: files changed before are not ours
+	links    map[string]string            // where paths that are symbolic links lead
+	reported map[string]string            // current problem by path
+	missing  map[string]time.Time         // patterns without a file, since when
+	outbox   []Line                       // reports to send
 	buf      []byte
 }
 
@@ -93,7 +93,7 @@ func (r *reader) open(fromEnd bool) error {
 	r.seen = make(map[string]time.Time)
 	r.missing = make(map[string]time.Time)
 	r.links = make(map[string]string)
-	r.skip = make(map[position.FileID]position.Position)
+	r.skip = make(map[string]position.Position)
 
 	for _, pattern := range r.mt.patterns {
 		if _, err := filepath.Match(pattern, ""); err != nil && !r.mt.literal {
@@ -166,10 +166,10 @@ func (r *reader) begin(files []file, fromEnd bool) {
 				if fromEnd {
 					p.Offset = found.info.Size()
 				}
-				if p.File.Device, p.File.Inode, err = position.InodeOf(found.info); err != nil {
-					r.report(found.at, err)
+				if device, inode, err := position.InodeOf(found.info); err == nil { // else the path has to do
+					p.File.Device, p.File.Inode = device, inode
 				}
-				r.skip[p.File] = p
+				r.skip[p.Path] = p
 			}
 			continue
 		}
@@ -195,7 +195,7 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 		r.countGeneration(p.File)
 		newest[p.Path], r.since = p, p.Seen
 		if p.File.HeadLen == 0 && p.Offset > 0 {
-			r.skip[p.File] = *p
+			r.skip[p.Path] = *p
 		}
 	}
 
@@ -313,12 +313,14 @@ func (r *reader) candidates(saved []position.Position, matched []file) (candidat
 	return candidates, hidden
 }
 
-// mayBeIn reports whether one of the hidden files may hold the content of p. A file that
-// was last changed before the content was seen does not.
+// mayBeIn reports whether one of the hidden files may hold the content of p. Another file
+// than the one read before does not if it was last changed before the content was seen.
 func (r *reader) mayBeIn(hidden []hiddenFile, p *position.Position) bool {
 	target := r.target(p.Path)
 	return slices.ContainsFunc(hidden, func(h hiddenFile) bool {
-		if h.at != p.Path && h.at != target && !isRotated(target, h.at) || h.info.ModTime().Before(p.Seen) {
+		device, inode, err := position.InodeOf(h.info)
+		same := err == nil && device == p.File.Device && inode == p.File.Inode
+		if h.at != p.Path && h.at != target && !isRotated(target, h.at) || !same && h.info.ModTime().Before(p.Seen) {
 			return false
 		}
 		r.report(h.at, h.err)
@@ -326,10 +328,10 @@ func (r *reader) mayBeIn(hidden []hiddenFile, p *position.Position) bool {
 	})
 }
 
-// hasCopy reports whether a file may hold a shorter copy of the content.
+// hasCopy reports whether a file may hold a shorter copy of the content. One that cannot be read may.
 func (r *reader) hasCopy(candidates []*stream, p *position.Position) bool {
 	for _, c := range candidates {
-		if c.f != nil && isRotated(r.target(p.Path), c.at) && r.hasHead(c.f, p) {
+		if c.f != nil && isRotated(r.target(p.Path), c.at) && (r.hasHead(c.f, p) || r.blind) {
 			return true
 		}
 	}
@@ -571,11 +573,14 @@ func (r *reader) watchRotation(path string) {
 			return
 		}
 	}
-	since, ok := r.seen[path]
-	if !ok {
-		since = r.since
+	r.rotations = append(r.rotations, rotation{path: path, since: r.seenAt(path), until: until})
+}
+
+func (r *reader) seenAt(path string) time.Time {
+	if seen, ok := r.seen[path]; ok {
+		return seen
 	}
-	r.rotations = append(r.rotations, rotation{path: path, since: since, until: until})
+	return r.since
 }
 
 // rotatedFiles lists the files that log rotation left of the one at path.
@@ -710,18 +715,21 @@ func (r *reader) place(s *stream) error {
 			return errLater
 		}
 	}
-	if len(r.skip) > 0 {
-		var id position.FileID
-		var err error
-		id.Device, id.Inode, err = position.Inode(s.f)
-		if p, ok := r.skip[id]; err == nil && ok && s.info.Size() >= p.Offset {
-			err = s.skipTo(p.Offset)
+	for path, p := range r.skip { //nolint:gocritic // there are few
+		fits := s.at == path
+		if p.File.Inode != 0 {
+			fits = (fits || isRotated(r.target(path), s.at)) && sameInode(s, &p)
 		}
-		if err != nil {
-			r.unseen(s.at, err)
-			return errLater
+		if !fits {
+			continue
 		}
-		delete(r.skip, id)
+		if s.info.Size() >= p.Offset {
+			if err := s.skipTo(p.Offset); err != nil {
+				r.unseen(s.at, err)
+				return errLater
+			}
+		}
+		delete(r.skip, path)
 	}
 	delete(r.unsure, s.at)
 	if s.copied = copied; s.isCopy() {
@@ -982,7 +990,7 @@ func (r *reader) read(s *stream) (got, ok bool) {
 // confirm notes that the file at the path still held the content of s when it was last looked at.
 // While rotated files are searched, those found late must still count as new after a restart.
 func (r *reader) confirm(s *stream) {
-	if !s.orphan && !r.searching(s.path) && s.linkTime.After(r.seen[s.path]) {
+	if !s.orphan && !r.searching(s.path) && s.linkTime.After(r.seenAt(s.path)) {
 		r.seen[s.path] = s.linkTime
 	}
 }
@@ -1100,7 +1108,20 @@ func (r *reader) findCopy(s *stream) *stream {
 		}
 		best = newStream(found.at, f, info)
 	}
-	return best
+	if best != nil {
+		return best
+	}
+	for _, o := range r.streams { // the directory may not be readable now
+		if o.isCopy() && o.f != nil && isRotated(r.target(s.path), o.at) && r.holds(o.f, s) && (best == nil || o.info.Size() > best.info.Size()) {
+			best = o
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	known := *best
+	best.f = nil // owned by known now
+	return &known
 }
 
 func (r *reader) sendText(s *stream, offset int64, tail []byte) bool {
@@ -1149,7 +1170,7 @@ func (r *reader) at(s *stream, offset int64, tail []byte) position.Position {
 	return position.Position{
 		Source: r.opts.Source, Pattern: r.mt.key(),
 		File: s.id, Path: s.path, Offset: offset,
-		Tail: crc32.Checksum(tail, castagnoli), TailLen: len(tail), Seen: r.seen[s.path],
+		Tail: crc32.Checksum(tail, castagnoli), TailLen: len(tail), Seen: r.seenAt(s.path),
 	}
 }
 
@@ -1194,10 +1215,14 @@ func (r *reader) unseen(path string, err error) {
 
 // report tells about a problem with a path once, until it changes or is solved.
 func (r *reader) report(path string, err error) {
-	if r.reported[path] == err.Error() {
+	reason := err.Error()
+	if pathErr := (*fs.PathError)(nil); errors.As(err, &pathErr) {
+		reason = pathErr.Err.Error() // the same for stat, lstat and open
+	}
+	if r.reported[path] == reason {
 		return
 	}
-	r.reported[path] = err.Error()
+	r.reported[path] = reason
 	r.outbox = append(r.outbox, Line{FilePath: path, Time: time.Now(), Err: fmt.Errorf("%s: %w", path, err)})
 }
 
