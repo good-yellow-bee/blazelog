@@ -274,10 +274,9 @@ other. Prefer rotation by rename where the program supports it.
 When the pattern also matches the copies (`app.log*`), a file that looks like an unfinished
 copy is read only after it has not grown for 10 seconds.
 
-**Entries of several lines.** For `magento`, `prestashop`, `wordpress` and custom parsers,
-lines that do not start a new entry, such as a stack trace, belong to the entry before them:
-`message` is the first line, `fields.stack_trace` the rest. With other types each line is an
-entry. The last entry of a file is sent after one second without new lines, a last line
+**Entries of several lines.** Lines that do not start a new entry, such as a stack trace,
+belong to the entry before them: `message` is the first line, `fields.stack_trace` the rest.
+An access log line is always an entry of its own. The last entry of a file is sent after one second without new lines, a last line
 without a line end after five; what is added to them later becomes an entry of its own.
 
 **Limits.** `message`, `raw` and `fields.stack_trace` hold at most 65,536 bytes each. Longer
