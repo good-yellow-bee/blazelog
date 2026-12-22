@@ -33,8 +33,6 @@ type Options struct {
 	Follow bool
 	// PollInterval is how often files are checked when no file events arrive.
 	PollInterval time.Duration
-	// ReOpen indicates whether to go on with the new file when a file is rotated.
-	ReOpen bool
 	// MustExist indicates whether the file must exist at startup.
 	MustExist bool
 
@@ -49,6 +47,9 @@ type Options struct {
 	Positions *position.Store
 	// Source names the reader in Positions.
 	Source string
+
+	closeAfter time.Duration // a file this long without new data is closed, but still checked
+	copyAfter  time.Duration // how long a file that does not grow may look like an unfinished copy
 }
 
 // DefaultOptions returns Options with sensible defaults.
@@ -56,7 +57,6 @@ func DefaultOptions() *Options {
 	return &Options{
 		Follow:       true,
 		PollInterval: 250 * time.Millisecond,
-		ReOpen:       true,
 		MustExist:    true,
 		PartialAfter: 5 * time.Second,
 	}

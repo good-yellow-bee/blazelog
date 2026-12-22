@@ -164,6 +164,18 @@ func TestTwoRotationsBetweenChecks(t *testing.T) {
 	l.expect(11, 30)
 }
 
+func TestOldArchiveOfNewLogIsNotRead(t *testing.T) {
+	t.Parallel()
+	for _, pattern := range []string{"app.log", "*.log"} {
+		d := newLogDir(t)
+		d.add("app.log.1", 1, 10) // the log itself was not created again yet
+		time.Sleep(20 * time.Millisecond)
+		l := d.tail(pattern, true, nil)
+		d.add("app.log", 11, 20)
+		l.expect(11, 20)
+	}
+}
+
 func TestCopytruncate(t *testing.T) {
 	t.Parallel()
 	for name, size := range map[string]int{"less": 50, "same": 100, "more": 150} {
@@ -428,6 +440,121 @@ func TestPositionsOfGoneFilesAreForgotten(t *testing.T) {
 	if files, _ := store.Files("test", d.path); len(files) != 1 {
 		t.Errorf("saved positions: %+v", files)
 	}
+}
+
+// away moves the files of the log to another directory and returns what brings them back.
+func (d *logDir) away(names ...string) (back func()) {
+	d.t.Helper()
+	d.must(os.MkdirAll(d.file("away"), 0o700))
+	for _, name := range names {
+		d.rename(name, "away/"+name)
+	}
+	return func() {
+		d.t.Helper()
+		for _, name := range names {
+			d.rename("away/"+name, name)
+		}
+	}
+}
+
+func TestFilesOutOfReachAtStartAreNotReadAgain(t *testing.T) {
+	t.Parallel()
+	for _, running := range []bool{false, true} {
+		for _, pattern := range []string{"app.log", "app.log*"} {
+			t.Run(fmt.Sprintf("%s back while running %v", pattern, running), func(t *testing.T) {
+				d := newLogDir(t)
+				d.add("app.log", 1, 10)
+				d.restart(pattern, false, 1, 10)
+				d.rename("app.log", "app.log.1")
+				d.add("app.log", 11, 20)
+				d.restart(pattern, false, 11, 20)
+
+				back := d.away("app.log.1", "app.log") // as on a disk that is mounted late
+				store, err := position.Open(d.file("positions.json"))
+				d.must(err)
+				l := d.tail(pattern, false, func(o *Options) { o.Positions, o.Source = store, "test" })
+				if line, _ := l.next(5 * time.Second); line.Err == nil {
+					t.Errorf("missing file not reported: %+v", line)
+				}
+				if running {
+					back()
+					d.add("app.log", 21, 30)
+					for n := 21; n <= 30; {
+						line, ok := l.next(5 * time.Second)
+						if !ok || line.Err == nil && line.Text != fmt.Sprintf("line %05d", n) {
+							t.Fatalf("got %q (any %v), want line %d", line.Text, ok, n)
+						}
+						if line.Err == nil {
+							n++
+						}
+					}
+					l.expectNothing()
+					return
+				}
+				l.mt.Stop()
+				back()
+				d.add("app.log", 21, 30)
+				d.restart(pattern, false, 21, 30)
+			})
+		}
+	}
+}
+
+func TestFileSavedAnewIsNotReadAgain(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 100)
+	l := d.tail("app.log", false, nil)
+	l.expect(1, 100)
+	d.copy("app.log", "copy")
+	d.add("copy", 101, 110)
+	d.rename("copy", "app.log")
+	l.expect(101, 110)
+}
+
+func TestSlowCopyIsNotRead(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 100)
+	l := d.tail("app.log*", false, func(o *Options) { o.copyAfter = 200 * time.Millisecond })
+	l.expect(1, 100)
+	for n := 1; n <= 96; n += 5 {
+		d.add("app.log.1", n, n+4)
+		time.Sleep(50 * time.Millisecond)
+	}
+	d.must(os.Truncate(d.path, 0))
+	d.add("app.log", 101, 110)
+	l.expect(101, 110)
+}
+
+// A closed file may be deleted, and its inode given to the next new file.
+func TestReusedInodeOfClosedFile(t *testing.T) {
+	t.Parallel()
+	closeSoon := func(o *Options) { o.closeAfter = 50 * time.Millisecond }
+
+	t.Run("copy", func(t *testing.T) {
+		d := newLogDir(t)
+		d.add("app.log.1", 1, 10)
+		time.Sleep(20 * time.Millisecond) // the older file is read first
+		d.add("app.log", 11, 20)
+		l := d.tail("app.log*", false, closeSoon)
+		l.expect(1, 20)
+		d.must(os.Truncate(d.file("app.log.1"), 0))
+		d.add("app.log.1", 11, 20)
+		l.expectNothing()
+	})
+	t.Run("other log", func(t *testing.T) {
+		d := newLogDir(t)
+		d.add("b.log", 1, 10)
+		l := d.tail("*.log", false, closeSoon)
+		l.expect(1, 10)
+		d.rename("b.log", "a.log")
+		d.must(os.Truncate(d.file("a.log"), 0))
+		d.add("a.log", 11, 11)
+		if line := l.expectText("line 00011"); line.FilePath != d.file("a.log") {
+			t.Errorf("line of a.log came as one of %s", line.FilePath)
+		}
+	})
 }
 
 func TestIsRotated(t *testing.T) {

@@ -85,6 +85,29 @@ func TestBeginAndForget(t *testing.T) {
 	}
 }
 
+func TestForgetKeepsPathWithoutFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+	s := reopen(t, path)
+	if err := s.Commit(at("a", 1, 10), at("a", 2, 20)); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := s.Forget("a", "/logs/*.log", at("a", 1, 0).File, at("a", 2, 0).File); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if got := offsets(t, reopen(t, path), "a"); got[1] != 10 || got[2] != 20 {
+		t.Errorf("positions of files out of reach: %v", got)
+	}
+
+	files := s.sources[sourceKey{"a", "/logs/*.log"}]
+	files[0].Gone = files[0].Gone.Add(-goneAge)
+	if err := s.Forget("a", "/logs/*.log", files[0].File); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if got := offsets(t, reopen(t, path), "a"); len(got) != 1 || got[2] != 20 {
+		t.Errorf("after a long time: %v", got)
+	}
+}
+
 func TestOpenRefusesDamagedFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "positions.json")
 	for _, content := range []string{"", "{", `{"version":99}`} {

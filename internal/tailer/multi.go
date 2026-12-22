@@ -39,6 +39,12 @@ func NewMultiTailer(patterns []string, opts *Options) (*MultiTailer, error) {
 	if opts == nil {
 		opts = DefaultOptions()
 	}
+	if opts.closeAfter == 0 {
+		opts.closeAfter = 10 * time.Minute
+	}
+	if opts.copyAfter == 0 {
+		opts.copyAfter = 10 * time.Second
+	}
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
