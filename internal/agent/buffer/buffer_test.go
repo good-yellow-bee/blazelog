@@ -283,7 +283,7 @@ func TestDiskBuffer_CompactsWhileReading(t *testing.T) {
 	b := open(t, cfg)
 	entries := numbered(0, 3000)
 	for _, entry := range entries {
-		entry.Raw = strings.Repeat("r", 4000)
+		entry.Raw = strings.Repeat("r", 10000)
 	}
 	if err := b.Write(marshal(t, entries...), nil); err != nil {
 		t.Fatal(err)

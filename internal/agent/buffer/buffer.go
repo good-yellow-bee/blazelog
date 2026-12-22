@@ -43,7 +43,7 @@ const (
 	maxConvertedSize = 3 * 1024 * 1024
 
 	// compactMin is how many acknowledged bytes are worth rewriting the file for.
-	compactMin = 4 * 1024 * 1024
+	compactMin = 16 * 1024 * 1024
 )
 
 // Config configures the disk buffer.

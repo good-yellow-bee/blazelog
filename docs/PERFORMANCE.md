@@ -48,7 +48,7 @@ reliability:
 
 **Size.** Count 2 to 3.5 times the size of the log lines, the most for short access log
 lines. A log growing by 1 MB per minute fills 100 MB in about half an hour. Plan three
-times `buffer_max_size` of free disk: sent entries stay in the file until it is rewritten. **When the buffer is full, nothing is dropped:** the agent
+times `buffer_max_size` of free disk, at least 50 MB: sent entries stay in the file until it is rewritten. **When the buffer is full, nothing is dropped:** the agent
 stops reading and goes on when there is room. The log files themselves then hold the rest,
 so entries are lost only if a file is deleted or compressed by rotation before the agent
 gets to it. See [Agent Buffer Full](TROUBLESHOOTING.md#agent-buffer-full).

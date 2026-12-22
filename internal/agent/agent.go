@@ -20,7 +20,6 @@ import (
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/good-yellow-bee/blazelog/pkg/config"
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/proto"
 )
 
 // Config contains agent configuration.
@@ -68,7 +67,8 @@ type Agent struct {
 
 const (
 	// storeEntries and storeBytes end the collecting of entries for one buffer write.
-	storeEntries = 1000
+	// A write waits for the disk twice, so small ones would limit the speed.
+	storeEntries = 5000
 	storeBytes   = 4 * 1024 * 1024
 
 	// drainTimeout is how long a stopping agent goes on sending. It is longer than
@@ -403,7 +403,7 @@ func (a *Agent) storeCollected(ctx context.Context) {
 			if entry.Position != nil {
 				ends = append(ends, *entry.Position)
 			}
-			data, err := proto.Marshal(protoEntry)
+			data, err := marshalEntry(protoEntry)
 			if err != nil {
 				// ToProtoLogEntry leaves nothing that cannot be marshaled.
 				atomic.AddUint64(&a.errorCount, 1)
