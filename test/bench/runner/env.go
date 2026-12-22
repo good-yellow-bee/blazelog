@@ -137,7 +137,7 @@ func (e *env) waitAgent(before int) {
 		return !e.agent.proc.running() || e.agentLogCount(startedLine) >= before+len(e.agent.sources)
 	})
 	if !e.agent.proc.running() {
-		if e.mayRefuse == "" || e.agentLogCount(e.mayRefuse) == 0 {
+		if e.mayRefuse == "" || e.agent.proc.crashed() || e.agentLogCount(e.mayRefuse) == 0 {
 			check(fmt.Errorf("agent exited: %s", tail(e.agent.logPath())))
 		}
 		e.refused = true

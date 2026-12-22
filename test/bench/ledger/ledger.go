@@ -228,7 +228,7 @@ func sameLines(written, raw string) bool {
 }
 
 // messageStart matches what may stand before a whole message in its log line.
-var messageStart = regexp.MustCompile(`(^|\n|[\]:"]\s*|\*\d+ |\b(DEBUG|INFO|NOTICE|WARNING|ERROR|CRITICAL|ALERT|EMERGENCY) )$`)
+var messageStart = regexp.MustCompile(`(^|[\]:"]\s*|\*\d+ |\b(DEBUG|INFO|NOTICE|WARNING|ERROR|CRITICAL|ALERT|EMERGENCY) )$`)
 
 // messageEnd matches what may follow a whole message in its log line.
 var messageEnd = regexp.MustCompile(`^(\s*$|\s*\n|\s+[\[{]|"\s*[,}]|"? while |, (client|server|referer|upstream|request): |\s+in /| CONTEXT: )`)
@@ -265,33 +265,43 @@ func wholeMessage(written, message string) bool {
 	return !found && composed(written, message)
 }
 
-var requestPattern = regexp.MustCompile(`"([A-Z]+) (\S+) HTTP/[\d.]+" (\d{3}) `)
+var requestPattern = regexp.MustCompile(`"([^"]*)" (\d{3}) `)
 
 // composed reports whether the message is the one the parsers build for a line of an access log.
 func composed(written, message string) bool {
 	m := requestPattern.FindStringSubmatch(written)
-	return m != nil && message == strings.Join(m[1:], " ")
+	if m == nil {
+		return false
+	}
+	request, _, _ := strings.Cut(m[1], " HTTP/")
+	return message == request+" "+m[2]
 }
 
 var framePattern = regexp.MustCompile(`^\s*#\d+ `)
 
-// wholeTrace reports whether the trace is one whole piece of the written entry and does not end between
-// two frames. It may be missing: Raw holds it too.
+// wholeTrace reports whether the trace is one whole piece of the written entry and does not begin or
+// end between two frames. It may be missing: Raw holds it too.
 func wholeTrace(written, trace string) bool {
 	got := lines(trace)
 	if len(got) == 0 {
 		return true
 	}
-	if strings.HasPrefix(written, "{") {
-		written = unescape(written)
-	}
-	want := lines(written)
 	if !utf8.ValidString(written) {
-		want, got = lines(ascii(written)), lines(ascii(trace))
+		written, got = ascii(written), lines(ascii(trace))
 	}
+	// Some formats hold the trace in one line: escaped, or as a JSON list.
+	return holds(lines(written), got) || holds(lines(unescape(strings.ReplaceAll(written, `","`, "\n"))), got)
+}
+
+func holds(want, got []string) bool {
 	for from := 0; from+len(got) <= len(want); from++ {
-		rest := want[from+len(got):]
-		if slices.EqualFunc(want[from:from+len(got)], got, sameTraceLine) && (len(rest) == 0 || !framePattern.MatchString(rest[0])) {
+		to := from + len(got)
+		if !slices.EqualFunc(want[from:to], got, sameTraceLine) {
+			continue
+		}
+		cutBefore := from > 0 && framePattern.MatchString(want[from-1]) && framePattern.MatchString(got[0])
+		cutAfter := to < len(want) && framePattern.MatchString(want[to])
+		if !cutBefore && !cutAfter {
 			return true
 		}
 	}

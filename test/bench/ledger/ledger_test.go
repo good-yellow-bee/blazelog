@@ -85,6 +85,10 @@ func TestSameText(t *testing.T) {
 		{"trace field cut after a frame", "head\n#0 a\n#1 b", Row{Raw: "head\n#0 a\n#1 b", Message: "head", Trace: "#0 a"}, false},
 		{"trace field cut inside a frame", "head\n#0 abc", Row{Raw: "head\n#0 abc", Message: "head", Trace: "#0 a"}, false},
 		{"trace field with a frame left out", "head\n#0 a\n#1 b\n#2 c", Row{Raw: "head\n#0 a\n#1 b\n#2 c", Message: "head", Trace: "#0 a\n#2 c"}, false},
+		{"trace field without its first frame", "head\n#0 a\n#1 b", Row{Raw: "head\n#0 a\n#1 b", Message: "head", Trace: "#1 b"}, false},
+		{"trace from an escaped line", `head\nStack trace:\n#0 a\n#1 b`, Row{Raw: `head\nStack trace:\n#0 a\n#1 b`, Message: `head\nStack trace:\n#0 a\n#1 b`, Trace: "#0 a\n#1 b"}, true},
+		{"trace from a JSON list", `head {"backtrace":["#0 a","#1 b"]}`, Row{Raw: `head {"backtrace":["#0 a","#1 b"]}`, Message: "head", Trace: "#0 a\n#1 b"}, true},
+		{"trace line as message", "head\n#0 a", Row{Raw: "head\n#0 a", Message: "#0 a"}, false},
 		{"trace before a quotation mark", "head {\"x\n#0 a\n#1 b\"} []", Row{Raw: "head {\"x\n#0 a\n#1 b\"} []", Message: "head", Trace: "#0 a\n#1 b"}, true},
 
 		{"whole message", entry, Row{Raw: entry, Message: message}, true},
@@ -100,6 +104,7 @@ func TestSameText(t *testing.T) {
 		{"unrelated message", "one two", Row{Raw: "one two", Message: "three"}, false},
 		{"words of the entry, whole at the second place", "a b c: a b", Row{Raw: "a b c: a b", Message: "a b"}, true},
 		{"message built by the parser", `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Row{Raw: `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Message: "GET /a 500"}, true},
+		{"message built from a broken request", `192.0.2.4 - - [1] "GARBAGE" 400 527 "-" "-"`, Row{Raw: `192.0.2.4 - - [1] "GARBAGE" 400 527 "-" "-"`, Message: "GARBAGE 400"}, true},
 		{"message built by the parser, status changed", `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Row{Raw: `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Message: "GET /a 12"}, false},
 		{"message before the place in the code", "[1] boom in /a.php:3", Row{Raw: "[1] boom in /a.php:3", Message: "boom"}, true},
 		{"message from JSON", json, Row{Raw: json, Message: `Zażółć 😀 "a" b/c`, Trace: "#0 a\n#1 b"}, true},
