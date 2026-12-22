@@ -19,7 +19,7 @@ func TestShopLogs(t *testing.T) {
 	}{
 		{"magento channel with a hyphen", "magento", "[2026-12-22T19:50:04.1+00:00] my-module.ERROR: boom [] []", "boom", "", models.LevelError,
 			map[string]any{"channel": "my-module", "magento_level": "ERROR"}},
-		{"magento without a zone", "magento", "[2026-12-22 20:50:04] main.ERROR: boom [] []", "boom", "", models.LevelError, nil},
+		{"magento without a zone", "magento", "[2026-12-22 19:50:04] main.ERROR: boom [] []", "boom", "", models.LevelError, nil},
 		{"prestashop 8", "prestashop", "[2026-12-22 20:50:04] app.CRITICAL: boom [] []", "boom", "", models.LevelFatal,
 			map[string]any{"prestashop_level": "CRITICAL"}},
 		{"prestashop 9", "prestashop", "[2026-12-22T20:50:04.405560+01:00] app.ERROR: boom [] []", "boom", "", models.LevelError, nil},
@@ -31,6 +31,7 @@ func TestShopLogs(t *testing.T) {
 			map[string]any{"exception_class": `App\Boom`, "exception_file": "/srv/x.php", "exception_line": 5, "shopware_level": "CRITICAL", "extra": nil}},
 		{"shopware with real line breaks", "shopware", "[2026-12-22T19:50:04.1+00:00] app.ERROR: one\ntwo {\"exception\":\"[object] (Boom(code: 0): one\ntwo at /srv/x.php:5)\"} {\"url\":\"/\"}",
 			"one", "two", models.LevelError, map[string]any{"exception_class": "Boom", "exception_file": "/srv/x.php"}},
+		{"shopware with a list as context", "shopware", "[2026-12-22T19:50:04.1+00:00] app.ERROR: boom [true,null] []", "boom", "", models.LevelError, nil},
 		{"shopware as JSON", "shopware", `{"message":"boom","context":{"exception":{"class":"Boom","file":"/srv/x.php:5"}},"level":400,"level_name":"ERROR","channel":"app","datetime":"2026-12-22T19:50:04.1+00:00","extra":{}}`,
 			"boom", "", models.LevelError, map[string]any{"exception_class": "Boom", "exception_file": "/srv/x.php", "exception_line": 5}},
 		{"woocommerce", "woocommerce", `2026-12-22T19:50:04+00:00 CRITICAL Uncaught Boom in /srv/x.php:3 CONTEXT: {"error":{"line":3},"backtrace":["#0 /srv/y.php(1): a()","#1 {main}"]}`,
@@ -112,6 +113,7 @@ func TestFPMWrappedLinesOfOneMessageStayTogether(t *testing.T) {
 		{"message of the worker", first, head + `"NOTICE: Access to the script '/srv/x.txt' has been denied"`, true},
 		{"record of the program", first, head + `"[2026-12-22T22:10:43+00:00] app.ERROR: boom"`, true},
 		{"JSON of the program", first, head + `"{"message":"boom"}"`, true},
+		{"clock set back", first, strings.Replace(head, "22:12:48]", "21:12:48]", 1) + `"two"`, true},
 		{"later", first, strings.Replace(head, "48]", "50]", 1) + `"two"`, true},
 		{"other worker", first, strings.Replace(head, "child 11", "child 12", 1) + `"two"`, true},
 		{"PHP-FPM itself", first, "[22-Dec-2026 22:12:48] NOTICE: [pool www] child 11 started", true},
@@ -125,6 +127,13 @@ func TestFPMWrappedLinesOfOneMessageStayTogether(t *testing.T) {
 				t.Errorf("%s, %s: starts = %v", typ, tt.name, got)
 			}
 		}
+	}
+}
+
+func TestJSONWithoutLevelStartsNoEntry(t *testing.T) {
+	p := mustNew(t, "magento", nil).(MultiLineParser)
+	if p.IsStartOfEntry(`{"message":"Invalid token"}`) {
+		t.Error("a dumped answer of an API starts an entry")
 	}
 }
 

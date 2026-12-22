@@ -26,7 +26,9 @@ Supported log formats:
   - Apache (access and error logs)
   - Magento (system, exception, debug logs)
   - PrestaShop (application logs)
-  - WordPress (debug.log, PHP errors)
+  - WordPress (debug.log) and WooCommerce
+  - Shopware
+  - PHP (error log, PHP-FPM)
 
 Features:
   - Real-time log tailing and analysis
