@@ -78,13 +78,12 @@ func runHealthCheck(cmd *cobra.Command, args []string) error {
 	if url == "" {
 		cfg := &Config{}
 		cfg.setDefaults()
+		var err error
 		if configFile != "" {
-			var err error
 			if cfg, err = LoadConfig(configFile); err != nil {
 				return fmt.Errorf("load config: %w", err)
 			}
 		}
-		var err error
 		if url, err = localHealthURL(cfg); err != nil {
 			return err
 		}

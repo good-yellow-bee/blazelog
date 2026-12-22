@@ -146,11 +146,10 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 
-	unknown, err := config.UnknownKeys(data, &cfg)
+	cfg.unknownKeys, err = config.UnknownKeys(data, &cfg)
 	if err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
-	cfg.unknownKeys = unknown
 
 	cfg.setDefaults()
 
