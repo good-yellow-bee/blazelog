@@ -53,8 +53,10 @@ func (p *ApacheErrorParser) ParseWithContext(ctx context.Context, line string) (
 	entry.Type = models.LogTypeApache
 
 	var timestamp, level, client, message string
+	hasPort := false // only 2.4 writes the port of the client
 	if m := p.regex24.FindStringSubmatch(line); m != nil {
 		timestamp, level, client, message = m[1], m[3], m[8], m[9]
+		hasPort = true
 		for _, prefix := range []string{m[7], m[6]} {
 			if prefix != "" {
 				message = prefix + " " + message
@@ -80,7 +82,6 @@ func (p *ApacheErrorParser) ParseWithContext(ctx context.Context, line string) (
 	level = strings.ToLower(level)
 	entry.Level = apacheLevelToLogLevel(level)
 	entry.SetField("apache_level", level)
-	_, hasPort := entry.GetField("module") // 2.2 writes neither
 	setApacheClient(entry, client, hasPort)
 
 	// Apache writes an entry on one line, with codes for its line breaks.
