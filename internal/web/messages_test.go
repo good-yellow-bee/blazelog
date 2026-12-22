@@ -41,7 +41,7 @@ func TestForbiddenPageHasAMessage(t *testing.T) {
 
 func TestExpiredFormHasAMessage(t *testing.T) {
 	f := newWebAccessFixture(t)
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("username=a&password=b"))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/login", strings.NewReader("username=a&password=b"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	f.router.ServeHTTP(rec, req)

@@ -28,14 +28,14 @@ func TestSwitchedOffFunctionsAnswerNotAvailable(t *testing.T) {
 			{http.MethodPost, "/some-id/test"},
 		} {
 			t.Run(route.method+" "+prefix+route.path, func(t *testing.T) {
-				req := httptest.NewRequest(route.method, prefix+route.path, strings.NewReader("{}"))
+				req := httptest.NewRequestWithContext(t.Context(), route.method, prefix+route.path, strings.NewReader("{}"))
 				rec := httptest.NewRecorder()
 				router.ServeHTTP(rec, req)
 				if rec.Code != http.StatusUnauthorized {
 					t.Errorf("without an account: status = %d, want %d", rec.Code, http.StatusUnauthorized)
 				}
 
-				req = httptest.NewRequest(route.method, prefix+route.path, strings.NewReader("{}"))
+				req = httptest.NewRequestWithContext(t.Context(), route.method, prefix+route.path, strings.NewReader("{}"))
 				req.Header.Set("Authorization", "Bearer "+f.tokens["admin"])
 				rec = httptest.NewRecorder()
 				router.ServeHTTP(rec, req)
