@@ -42,6 +42,7 @@ func TestLogs_QueryErrorIsReported(t *testing.T) {
 		want int
 	}{
 		{storage.ErrQueryTooLarge, http.StatusBadRequest},
+		{context.DeadlineExceeded, http.StatusGatewayTimeout},
 		{errors.New("connection refused"), http.StatusInternalServerError},
 	} {
 		h := NewHandler(nil, &queryLogStorage{err: tt.err}, nil, "csrf")
@@ -79,5 +80,34 @@ func TestStreamLogs_SendsEachEntryOnce(t *testing.T) {
 		if got := strings.Count(rec.Body.String(), id); got != 1 {
 			t.Errorf("entry %s was sent %d times, want 1", id, got)
 		}
+	}
+}
+
+func TestGetLogsData_RejectsPageOverflow(t *testing.T) {
+	h := NewHandler(nil, &queryLogStorage{}, nil, "csrf")
+	start := url.QueryEscape(time.Now().Add(-time.Hour).Format(time.RFC3339))
+	ctx := context.WithValue(context.Background(), SessionContextKey, &session.Session{Username: "test", Role: "admin"})
+	req := httptest.NewRequestWithContext(ctx, "GET", "/logs/data?start="+start+"&page=9223372036854775807&per_page=100", nil)
+	rec := httptest.NewRecorder()
+
+	h.GetLogsData(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+}
+
+func TestStreamLogs_StopsOnQueryTooLarge(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	h := NewHandler(nil, &queryLogStorage{err: storage.ErrQueryTooLarge}, nil, "csrf")
+	rec := httptest.NewRecorder()
+	h.StreamLogs(rec, logsRequest(ctx, "/logs/stream"))
+
+	if ctx.Err() != nil {
+		t.Fatal("stream did not stop on ErrQueryTooLarge")
+	}
+	if !strings.Contains(rec.Body.String(), "event: close") {
+		t.Errorf("body = %q, want close event", rec.Body.String())
 	}
 }

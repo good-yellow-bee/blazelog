@@ -288,6 +288,10 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if page-1 > math.MaxInt/perPage {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "invalid page number")
+		return
+	}
 
 	// Parse search mode
 	searchMode := storage.SearchModeToken
@@ -782,10 +786,13 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 			result, err := h.logStorage.Logs().Query(queryCtx, &filter)
 			cancel()
 			if err != nil {
+				log.Printf("stream query error: %v", err)
 				if isTimeoutError(err) {
 					sse.SendEvent("error", `{"code":"TIMEOUT","message":"stream query timed out"}`)
+				} else if errors.Is(err, storage.ErrQueryTooLarge) {
+					sse.SendEvent("error", `{"code":"BAD_REQUEST","message":"query needs too much memory, narrow the time range or filter"}`)
+					return
 				}
-				log.Printf("stream query error: %v", err)
 				continue
 			}
 

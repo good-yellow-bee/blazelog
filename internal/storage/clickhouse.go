@@ -600,23 +600,30 @@ func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where claus
 	return entries, hasMore, nil
 }
 
-// Query retrieves logs matching the filter.
-// Total is counted only when there are more pages.
-func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQueryResult, error) {
-	limit := filter.Limit
-	if limit == 0 {
+func normalizePage(limit, offset int) (int, int) {
+	if limit <= 0 {
 		limit = 100 // Default limit
 	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+// Query retrieves logs matching the filter.
+// Total is counted only when there are more pages or the offset is past the end.
+func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQueryResult, error) {
+	limit, offset := normalizePage(filter.Limit, filter.Offset)
 
 	prewhere, where := r.buildConditions(filter)
-	entries, hasMore, err := r.queryPage(ctx, prewhere, where, orderOf(filter), limit, filter.Offset)
+	entries, hasMore, err := r.queryPage(ctx, prewhere, where, orderOf(filter), limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", err)
 	}
 
 	// Compute Total for accurate pagination
 	var total int64
-	if hasMore {
+	if hasMore || (offset > 0 && len(entries) == 0) {
 		// Always get actual count for accurate pagination
 		total, err = r.Count(ctx, filter)
 		if err != nil {
@@ -624,7 +631,7 @@ func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQ
 		}
 	} else {
 		// No more results, total is offset + entries we have
-		total = int64(filter.Offset + len(entries))
+		total = int64(offset + len(entries))
 	}
 
 	return &LogQueryResult{
@@ -1173,7 +1180,11 @@ func parseCursor(cursor string) (LogPosition, bool) {
 	if err != nil {
 		return LogPosition{}, false
 	}
-	return LogPosition{Timestamp: ts, ID: cursor[idx+1:]}, true
+	id := cursor[idx+1:]
+	if _, err := uuid.Parse(id); err != nil {
+		return LogPosition{}, false
+	}
+	return LogPosition{Timestamp: ts, ID: id}, true
 }
 
 // buildAggregationWhere builds WHERE clause for aggregation queries.

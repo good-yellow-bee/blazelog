@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -120,6 +121,10 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 		if perPage < 1 || perPage > 1000 {
 			perPage = 50
 		}
+	}
+	if page-1 > math.MaxInt/perPage {
+		http.Error(w, "invalid page number", http.StatusBadRequest)
+		return
 	}
 
 	// Parse search mode
@@ -376,6 +381,10 @@ func parseIntDefault(s string, def int) int {
 
 func queryError(w http.ResponseWriter, err error) {
 	log.Printf("log query error: %v", err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		http.Error(w, "request timed out", http.StatusGatewayTimeout)
+		return
+	}
 	if errors.Is(err, storage.ErrQueryTooLarge) {
 		http.Error(w, "query needs too much memory, choose a shorter time range", http.StatusBadRequest)
 		return
@@ -682,6 +691,11 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 			result, err := h.logStorage.Logs().Query(ctx, &filter)
 			if err != nil {
 				log.Printf("streaming logs query error: %v", err)
+				if errors.Is(err, storage.ErrQueryTooLarge) {
+					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"query needs too much memory, choose a shorter time range\"}\n\n")
+					flusher.Flush()
+					return
+				}
 				continue
 			}
 

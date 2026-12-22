@@ -310,6 +310,7 @@ func TestQuery_InvalidPagination(t *testing.T) {
 		{"invalid page", "page=abc"},
 		{"page zero", "page=0"},
 		{"negative page", "page=-1"},
+		{"page overflow", "page=9223372036854775807&per_page=100"},
 		{"per_page zero", "per_page=0"},
 		{"per_page too large", "per_page=2000"},
 		{"invalid per_page", "per_page=abc"},
@@ -1147,5 +1148,23 @@ func TestStream_SendsEachEntryOnce(t *testing.T) {
 		if got := strings.Count(rec.Body.String(), id); got != 1 {
 			t.Errorf("entry %s was sent %d times, want 1", id, got)
 		}
+	}
+}
+
+func TestStream_StopsOnQueryTooLarge(t *testing.T) {
+	mockStorage, mockRepo := newMockLogStorage()
+	mockRepo.queryError = fmt.Errorf("query: %w", storage.ErrQueryTooLarge)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	handler := NewHandlerWithStorageAndConfig(mockStorage, nil, HandlerConfig{StreamPollInterval: time.Millisecond})
+	rec := httptest.NewRecorder()
+	handler.Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
+
+	if ctx.Err() != nil {
+		t.Fatal("stream did not stop on ErrQueryTooLarge")
+	}
+	if !strings.Contains(rec.Body.String(), "event: error") || !strings.Contains(rec.Body.String(), "narrow the time range") {
+		t.Errorf("body = %q, want error event for ErrQueryTooLarge", rec.Body.String())
 	}
 }
