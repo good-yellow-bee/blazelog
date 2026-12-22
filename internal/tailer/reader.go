@@ -789,7 +789,12 @@ func (r *reader) giveUpReplaced() bool {
 // unsure means that s may be a copy that is not finished yet.
 func (r *reader) originalOf(s *stream) (original position.Position, unsure bool) {
 	for _, c := range r.replaced {
-		if isRotated(r.target(c.mark.Path), s.at) && r.hasHead(s.f, &c.mark) && (s.info.Size() <= c.mark.Offset || r.hasContent(s.f, &c.mark)) {
+		if !isRotated(r.target(c.mark.Path), s.at) {
+			continue
+		}
+		if s.info.Size() < int64(c.mark.File.HeadLen) { // perhaps only just created
+			unsure = true
+		} else if r.hasHead(s.f, &c.mark) && (s.info.Size() <= c.mark.Offset || r.hasContent(s.f, &c.mark)) {
 			return c.mark, false
 		}
 	}

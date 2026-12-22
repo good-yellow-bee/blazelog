@@ -766,7 +766,9 @@ func TestLateLinesInCopyOfReplacedContent(t *testing.T) {
 	l.collect(store, 1, 10)
 	d.must(os.Truncate(d.path, 0))
 	l.collect(store, 1, 0)
-	d.add("app.log.1", 1, 10) // its copy appears late, and goes on growing
+	d.append("app.log.1", "") // its copy appears late, and goes on growing
+	l.collect(store, 1, 0)
+	d.add("app.log.1", 1, 10)
 	l.collect(store, 1, 0)
 	d.add("app.log.1", 11, 15)
 	l.collect(store, 11, 15)
