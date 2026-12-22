@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"regexp"
 	"strconv"
@@ -13,9 +12,6 @@ import (
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
-
-// monologMaxJSONSize is the maximum size for JSON context/extra in log lines (1MB).
-const monologMaxJSONSize = 1024 * 1024
 
 const monologTimeFormat = "2006-01-02T15:04:05"
 
@@ -31,9 +27,6 @@ type monologParser struct {
 	*BaseParser
 	name    string
 	logType models.LogType
-	// whole reads the context of an entry with line breaks from all its lines, and the class,
-	// file and line of its exception.
-	whole bool
 	// addContext stores what a platform keeps in the context.
 	addContext func(entry *models.LogEntry, context map[string]interface{})
 }
@@ -71,21 +64,11 @@ func (p *monologParser) ParseMultiLine(lines []string) (*models.LogEntry, error)
 	if len(lines) == 0 {
 		return nil, ErrEmptyLine
 	}
-	if p.whole {
-		entry, err := p.parse(lines)
-		if err != nil {
-			return nil, err
-		}
-		p.ApplyOptions(entry, strings.Join(lines, "\n"))
-		return entry, nil
-	}
-	entry, err := p.Parse(lines[0])
+	entry, err := p.parse(lines)
 	if err != nil {
 		return nil, err
 	}
-	if len(lines) > 1 {
-		p.addTrace(entry, lines)
-	}
+	p.ApplyOptions(entry, strings.Join(lines, "\n"))
 	return entry, nil
 }
 
@@ -105,12 +88,11 @@ func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 		}
 		record.Channel, record.Level = m[2], m[3]
 		text := strings.Join(append([]string{m[4]}, lines[1:]...), "\n")
-		if p.whole {
-			record.Message, record.Context, record.Extra = splitMonologText(text)
-		} else {
-			context, extra := map[string]interface{}(nil), []interface{}(nil)
-			record.Message, context, extra = parseMessageAndContext(text)
-			record.Context, record.Extra = context, extra
+		record.Message, record.Context, record.Extra = splitMonologText(text)
+		if record.Context == nil && len(lines) > 1 { // a trace may also follow the context
+			if message, context, extra := splitMonologText(m[4]); context != nil {
+				record.Message, record.Context, record.Extra = message+"\n"+strings.Join(lines[1:], "\n"), context, extra
+			}
 		}
 		timestamp, err = p.parseTime(m[1])
 	}
@@ -126,23 +108,24 @@ func (p *monologParser) parse(lines []string) (*models.LogEntry, error) {
 	entry.SetField("channel", record.Channel)
 	entry.SetField(p.name+"_level", level)
 
-	message := strings.Split(strings.TrimSpace(record.Message), "\n")
-	entry.Message = message[0]
-	setTrace(entry, message[1:])
+	context, _ := record.Context.(map[string]interface{})
+	exception := context["exception"]
+	if record.Context == nil {
+		record.Message, exception = splitCutException(record.Message)
+	}
+	var trace []string
+	entry.Message, trace = splitTrace(strings.TrimSpace(record.Message), exception != nil)
+	setTrace(entry, trace)
 	if notEmpty(record.Extra) {
 		entry.SetField("extra", record.Extra)
 	}
 	if notEmpty(record.Context) {
 		entry.SetField("context", record.Context)
 	}
-	if context, ok := record.Context.(map[string]interface{}); ok && len(context) > 0 {
-		if p.addContext != nil {
-			p.addContext(entry, context)
-		}
-		if p.whole {
-			setOrigin(entry, context["exception"])
-		}
+	if p.addContext != nil {
+		p.addContext(entry, context)
 	}
+	setOrigin(entry, exception)
 	return entry, nil
 }
 
@@ -226,6 +209,39 @@ func splitMonologText(text string) (message string, context, extra interface{}) 
 	return text, nil, nil
 }
 
+// splitCutException splits the text of an entry that the agent cut inside its context, which is
+// no JSON then. The exception ends where its trace begins.
+func splitCutException(text string) (message string, exception interface{}) {
+	message, rest, found := strings.Cut(text, ` {"exception":"[object] `)
+	if !found {
+		return text, nil
+	}
+	head, trace, _ := strings.Cut(rest, "\n[")
+	var outer string
+	if json.Unmarshal([]byte(lineBreaks.Replace(`"[object] `+head+`"`)), &outer) != nil {
+		return text, nil
+	}
+	if trace != "" {
+		outer += "\n[" + trace
+	}
+	return message, outer
+}
+
+var traceStart = regexp.MustCompile(`(?m)^(?:Stack trace:|\s*#\d+ |\[stacktrace\]|\[previous exception\])`)
+
+// splitTrace splits a text into the message and the lines after it. The text of an exception is
+// whole, with its line breaks; of any other text the first line is the message.
+func splitTrace(text string, isException bool) (message string, trace []string) {
+	if at := traceStart.FindStringIndex(text); at != nil && at[0] > 0 {
+		return strings.TrimSpace(text[:at[0]]), strings.Split(text[at[0]:], "\n")
+	}
+	if isException {
+		return text, nil
+	}
+	lines := strings.Split(text, "\n")
+	return lines[0], lines[1:]
+}
+
 // jsonValues reads text that holds one or two JSON values and nothing else.
 func jsonValues(text string) ([]interface{}, bool) {
 	dec := json.NewDecoder(strings.NewReader(text))
@@ -280,42 +296,6 @@ func setOrigin(entry *models.LogEntry, exception interface{}) {
 		entry.SetField("exception_file", file)
 		entry.SetField("exception_line", number)
 	}
-}
-
-// parseMessageAndContext extracts the message, context object, and extra array from the first line.
-// Format: message {context} [extra] or message [] []
-func parseMessageAndContext(s string) (string, map[string]interface{}, []interface{}) {
-	s = strings.TrimSpace(s)
-
-	// Reject lines that are too large to prevent unbounded JSON parsing
-	if len(s) > monologMaxJSONSize {
-		return fmt.Sprintf("[line truncated: exceeds %d bytes]", monologMaxJSONSize), nil, nil
-	}
-
-	var extra []interface{}
-	var logContext map[string]interface{}
-
-	if strings.HasSuffix(s, " []") {
-		s = strings.TrimSuffix(s, " []")
-	} else if at := strings.LastIndex(s, " ["); at != -1 {
-		var parsed []interface{}
-		if json.Unmarshal([]byte(s[at+1:]), &parsed) == nil {
-			extra = parsed
-			s = strings.TrimSpace(s[:at])
-		}
-	}
-
-	// The context can be an object or an empty array
-	if strings.HasSuffix(s, " {}") || strings.HasSuffix(s, " []") {
-		s = s[:len(s)-3]
-	} else if at := strings.LastIndex(s, " {"); at != -1 {
-		var parsed map[string]interface{}
-		if json.Unmarshal([]byte(s[at+1:]), &parsed) == nil {
-			logContext = parsed
-			s = strings.TrimSpace(s[:at])
-		}
-	}
-	return s, logContext, extra
 }
 
 // Name returns the parser name.

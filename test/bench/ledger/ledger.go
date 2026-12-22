@@ -318,12 +318,12 @@ func holds(want, got []string) bool {
 	return false
 }
 
-// sameTraceLine allows the log format to go on behind a frame, after a quotation mark.
+// sameTraceLine allows the log format to go on behind a frame, after a quotation mark or with JSON.
 func sameTraceLine(want, got string) bool {
 	want, got = strings.TrimSpace(want), strings.TrimSpace(got)
 	if framePattern.MatchString(want) || framePattern.MatchString(got) {
 		rest, ok := strings.CutPrefix(want, got)
-		return ok && (rest == "" || rest[0] == '"')
+		return ok && (rest == "" || rest[0] == '"' || strings.HasPrefix(rest, " [") || strings.HasPrefix(rest, " {"))
 	}
 	return strings.Contains(want, got)
 }

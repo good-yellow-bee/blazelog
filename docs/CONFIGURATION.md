@@ -271,7 +271,8 @@ When the pattern also matches the copies (`app.log*`), a file that looks like an
 copy is read only after it has not grown for 10 seconds.
 
 **Entries of several lines.** Lines that do not start a new entry, such as a stack trace,
-belong to the entry before them: `message` is the first line, `fields.stack_trace` the rest.
+belong to the entry before them: `message` is the first line, or the whole text of
+an exception, `fields.stack_trace` the rest.
 The last entry of a file is sent after one second without new lines, a last line without a
 line end after five.
 

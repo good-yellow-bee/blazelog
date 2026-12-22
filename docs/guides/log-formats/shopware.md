@@ -57,7 +57,7 @@ The log names its time zone, so `timezone` is not needed.
 | `exception_class` | string | Class of the outer exception |
 | `exception_file` | string | File in which it was thrown |
 | `exception_line` | int | Line in that file |
-| `stack_trace` | string | Further lines of the message, else the previous exceptions |
+| `stack_trace` | string | Trace and previous exceptions; `message` holds the whole text of the exception |
 
 | Level in the log | BlazeLog Level |
 |------------------|----------------|
