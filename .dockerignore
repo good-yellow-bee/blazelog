@@ -7,6 +7,18 @@
 build/
 bin/
 dist/
+.tools/
+
+# Local secrets
+**/.env*
+**/*.env
+**/*.pem
+**/*.key
+**/*.crt
+**/*.p12
+**/*.pfx
+configs/agent-inpost.yaml
+configs/server-dev.yaml
 
 # IDE
 .idea/
@@ -47,8 +59,9 @@ e2e/
 .DS_Store
 Thumbs.db
 
-# Docker files (avoid recursive context)
-deployments/
+# Deployment files (the images need only the entrypoint scripts)
+deployments/*
+!deployments/docker/scripts
 
 # Temporary files
 tmp/
