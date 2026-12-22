@@ -63,6 +63,9 @@ func TestShopLogs(t *testing.T) {
 			`Uncaught Boom: a "b" in /srv/x.php:3`, "Stack trace:\n#0 /srv/x.php(6): deep('a \"b\"')", models.LevelFatal, map[string]any{"php_file": "/srv/x.php", "php_line": "3"}},
 		{"fpm at debug level", "php", "[22-Dec-2026 20:50:04.333554] NOTICE: pid 9, fpm_children_make(), line 479: [pool www] child 21 started", "child 21 started", "", models.LevelInfo,
 			map[string]any{"pool": "www"}},
+		{"fpm alert", "php", "[22-Dec-2026 20:50:04] ALERT: [pool www] pm.max_children is wrong", "pm.max_children is wrong", "", models.LevelFatal, nil},
+		{"shopware as JSON of Monolog 1", "shopware", `{"message":"boom","context":[],"level_name":"ERROR","channel":"app","datetime":{"date":"2026-12-22 20:50:04.000000","timezone_type":3,"timezone":"Europe/Warsaw"},"extra":{"id":7}}`,
+			"boom", "", models.LevelError, nil},
 		{"fpm access", "php", `192.0.2.1 -  22/Dec/2026:19:50:04 +0000 "GET /err.php" 500`, "GET /err.php 500", "", models.LevelError,
 			map[string]any{"status": 500, "request_uri": "/err.php"}},
 	}
@@ -121,6 +124,8 @@ func TestFPMWrappedLinesOfOneMessageStayTogether(t *testing.T) {
 		{"other worker", first, strings.Replace(head, "child 11", "child 12", 1) + `"two"`, true},
 		{"PHP-FPM itself", first, "[22-Dec-2026 22:12:48] NOTICE: [pool www] child 11 started", true},
 		{"after a text of the program", head + `"one"`, head + `"two"`, true},
+		{"record of the program after an access line", `192.0.2.1 -  22/Dec/2026:19:50:04 +0000 "GET /a.php" 200`, "[2026-12-22T19:50:04+00:00] app.CRITICAL: x [] []", true},
+		{"text after an access line", `192.0.2.1 -  22/Dec/2026:19:50:04 +0000 "GET /a.php" 200`, "payment failed", true},
 		{"no open entry", "", head + `"two"`, true},
 	}
 	for _, typ := range []string{"php", "auto"} {

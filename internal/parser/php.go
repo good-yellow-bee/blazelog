@@ -121,9 +121,10 @@ func (p *phpParser) ParseWithContext(_ context.Context, line string) (*models.Lo
 	return p.ParseMultiLine([]string{line})
 }
 
-// startsAfter keeps the lines of one PHP message together, which PHP-FPM wraps one by one.
+// startsAfter keeps the lines of one PHP message together, which PHP-FPM wraps one by one, and
+// other lines apart from an access entry, which has only one line.
 func (p *phpParser) startsAfter(first, line string, starts bool) bool {
-	return starts && !p.continuesMessage(first, line)
+	return (starts || fpmAccess.MatchString(first)) && !p.continuesMessage(first, line)
 }
 
 // continuesMessage returns true for a line of the same worker at the same moment that is no
