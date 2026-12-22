@@ -137,7 +137,7 @@ func TestLongTextIsCutAtACharacter(t *testing.T) {
 		}
 	}
 	if entries[1].Message != "traced" || entries[2].Message != "short" {
-		t.Errorf("neighbours harmed: %q, %q", entries[1].Message, entries[2].Message)
+		t.Errorf("neighbors harmed: %q, %q", entries[1].Message, entries[2].Message)
 	}
 }
 

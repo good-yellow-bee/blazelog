@@ -129,7 +129,7 @@ func (c *Collector) collect(ctx context.Context) {
 				log.Printf("[agent] source %s: %v", c.source.Name, line.Err)
 				continue
 			}
-			if !c.send(ctx, c.joiner.add(line)) {
+			if !c.send(ctx, c.joiner.add(&line)) {
 				return
 			}
 			if logged == "" {

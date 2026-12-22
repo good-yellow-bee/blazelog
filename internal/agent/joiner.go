@@ -50,7 +50,7 @@ func newJoiner(p parser.Parser) *joiner {
 }
 
 // add takes the next line and returns the entry it completes, if any.
-func (j *joiner) add(line tailer.Line) []joined {
+func (j *joiner) add(line *tailer.Line) []joined {
 	id := line.Position.File
 	if line.Quiet {
 		return j.close(id)
@@ -63,7 +63,7 @@ func (j *joiner) add(line tailer.Line) []joined {
 		if text == "" {
 			return nil
 		}
-		return []joined{j.entry(&openEntry{lines: []string{text}, bytes: len(text), cut: line.Cut, last: line})}
+		return []joined{j.entry(&openEntry{lines: []string{text}, bytes: len(text), cut: line.Cut, last: *line})}
 	}
 
 	var done []joined
@@ -77,8 +77,8 @@ func (j *joiner) add(line tailer.Line) []joined {
 }
 
 // add appends a line, as long as the entry has room.
-func (o *openEntry) add(text string, line tailer.Line) {
-	o.last = line
+func (o *openEntry) add(text string, line *tailer.Line) {
+	o.last = *line
 	o.cut += line.Cut
 	if o.bytes > MaxEntryBytes {
 		o.cut += int64(len(text)) + 1
@@ -99,7 +99,7 @@ func (j *joiner) close(id position.FileID) []joined {
 
 // closeAll returns the entries that are still open.
 func (j *joiner) closeAll() []joined {
-	var done []joined
+	done := make([]joined, 0, len(j.open))
 	for id := range j.open {
 		done = append(done, j.close(id)...)
 	}
