@@ -283,7 +283,7 @@ meanwhile, so keep at least one rotated file uncompressed.
 1. **The server or ClickHouse is away:**
    - Check connectivity to server
    - "cannot connect to ..." or "connection to the server failed" in the agent's log: the server is away
-   - "the server cannot store entries now" there: ClickHouse is away, with the server's reason
+   - "the server cannot store entries now" there: ClickHouse is away or the server is overloaded, with the server's reason
 
 2. **Server overloaded:**
    - Check server health and `blazelog_buffer_pending_entries`
@@ -306,10 +306,12 @@ points to a server and an agent of different versions. These entries are not sen
 
 ### Buffer Directory in Use
 
-**Symptom:** "buffer directory ... is in use by another agent" when the agent starts
+**Symptom:** "lock buffer directory ..., is another agent using it?" when the agent starts
 
-Each agent needs its own `reliability.buffer_dir`. If only one should run, the other is still
-stopping (up to about 10 seconds) or was started by hand.
+The end of the message says why. "resource temporarily unavailable" means that another agent
+uses it: each agent needs its own `reliability.buffer_dir`. If only one should run, the other is still
+stopping (up to about 10 seconds) or was started by hand. "permission denied" means that
+`buffer.lock` belongs to another user.
 
 ### Damaged Records in the Buffer
 

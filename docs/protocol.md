@@ -152,6 +152,7 @@ Default configuration (server can override via StreamConfig):
 - The server stores an entry only if the table has no entry with its ID in the same project yet
 - Entries without an ID, from older agents, get one from the server. Such agents do not resend, so the server acknowledges their batches at once and keeps them in memory until they are stored
 - Changing an agent's `id` changes the IDs of entries it reads from then on; entries in its disk buffer keep theirs
+- Entries waiting in the disk buffer go to the project the agent is configured for when it sends them. Let the buffer empty before changing `project_id`
 
 ## Heartbeat Protocol
 

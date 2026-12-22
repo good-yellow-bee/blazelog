@@ -421,7 +421,8 @@ sudo mv /tmp/blazelog-agent /usr/local/bin/
 sudo mkdir -p /etc/blazelog /var/lib/blazelog
 sudo mv /tmp/agent.yaml /etc/blazelog/
 
-# Edit agent.yaml - set server address
+# Edit agent.yaml - set server address, and uncomment reliability with
+# buffer_dir: "/var/lib/blazelog/buffer" (the service cannot write to home directories)
 sudo nano /etc/blazelog/agent.yaml
 
 # Install and start service

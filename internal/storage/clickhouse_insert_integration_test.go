@@ -117,7 +117,16 @@ func TestInsertBatch_WaitsForAnInsertLeftRunning_Integration(t *testing.T) {
 			SELECT '`+record[0].ID+`', 'p', 'a', 'error', toDateTime64('2026-12-01 00:00:00', 3, 'UTC') FROM numbers(1) WHERE sleep(2) = 0`)
 		left <- err
 	}()
+	deadline := time.Now().Add(10 * time.Second)
 	for running := 0; running == 0; time.Sleep(10 * time.Millisecond) {
+		select {
+		case err := <-left:
+			t.Fatalf("the insert ended before it was seen running: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the insert does not show up as running")
+		}
 		if err := store.db.QueryRow("SELECT toInt64(count()) FROM system.processes WHERE startsWith(query_id, ?) AND current_database = currentDatabase()", insertQueryPrefix).Scan(&running); err != nil {
 			t.Fatal(err)
 		}

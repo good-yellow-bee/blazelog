@@ -306,7 +306,7 @@ type LogBufferStats struct {
 	// Pending is the number of entries not stored yet.
 	Pending int
 
-	// Dropped is the total number of entries dropped because the buffer was full.
+	// Dropped is the total number of entries lost: the buffer was full, or stopped.
 	Dropped int64
 
 	// Flushed is the total number of flush operations.

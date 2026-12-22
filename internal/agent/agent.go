@@ -122,14 +122,16 @@ func New(cfg *Config) (*Agent, error) {
 		return fail(err)
 	}
 	// A crash can come between writing entries and saving their read positions.
+	var ends []position.Position
 	for _, note := range buf.Notes() {
-		ends, err := decodeEnds(note)
-		if err == nil {
-			err = positions.Commit(ends...)
-		}
+		noted, err := decodeEnds(note)
 		if err != nil {
 			return fail(fmt.Errorf("restore read positions: %w", err))
 		}
+		ends = append(ends, noted...)
+	}
+	if err := positions.Commit(lastEnds(ends)...); err != nil {
+		return fail(fmt.Errorf("restore read positions: %w", err))
 	}
 	if cfg.ID == "" {
 		if cfg.ID, err = savedAgentID(filepath.Join(bufCfg.Dir, "agent_id")); err != nil {

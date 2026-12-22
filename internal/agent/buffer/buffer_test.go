@@ -189,6 +189,35 @@ func TestDiskBuffer_KeepsNotesWithTheirEntries(t *testing.T) {
 	}
 }
 
+// A power failure can leave any page of an unsynced write out, not only the last.
+func TestDiskBuffer_CutsADamagedLastWrite(t *testing.T) {
+	first := size(numbered(10, 11)[0])
+	for name, fromEnd := range map[string]int64{
+		"entry": recordHeaderSize + int64(len("last")) + first/2,
+		"note":  2,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := open(t, Config{Dir: t.TempDir()})
+			for i, note := range []string{"first", "last"} {
+				if err := b.Write(marshal(t, numbered(10*i, 10*i+10)...), []byte(note)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := b.file.WriteAt([]byte{0}, b.end-fromEnd); err != nil {
+				t.Fatal(err)
+			}
+			b = reopen(t, b)
+			if got := string(bytes.Join(b.Notes(), []byte(","))); got != "first" || b.Damaged() != 1 {
+				t.Errorf("notes %q, %d damaged", got, b.Damaged())
+			}
+			expect(t, b, 0, 10)
+			if b.Len() != 10 {
+				t.Errorf("Len %d, want 10", b.Len())
+			}
+		})
+	}
+}
+
 func TestDiskBuffer_DamagedRecordsDoNotFillIt(t *testing.T) {
 	b := open(t, Config{Dir: t.TempDir(), MaxSize: 1000})
 	write(t, b, 0, 20)
@@ -305,6 +334,34 @@ func TestDiskBuffer_CompactsWhileReading(t *testing.T) {
 	expect(t, b, 2500, 3010)
 	b = reopen(t, b)
 	expect(t, b, 2500, 3010)
+}
+
+func TestDiskBuffer_FailedCompactKeepsAcknowledged(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	entries := numbered(0, 30)
+	for _, entry := range entries {
+		entry.Raw = strings.Repeat("r", 1024*1024)
+	}
+	if err := b.Write(marshal(t, entries...), nil); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	if err := os.Mkdir(b.path+".tmp", 0700); err != nil { // no new file can be made
+		t.Fatal(err)
+	}
+	failed := 0
+	for i := range 25 {
+		if err := b.Ack(expect(t, b, i, i+1)); err != nil {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Errorf("compacting failed %d times, want one try", failed)
+	}
+	if err := os.Remove(b.path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, reopen(t, b), 25, 30)
 }
 
 func TestDiskBuffer_SkipsDamagedRecords(t *testing.T) {
