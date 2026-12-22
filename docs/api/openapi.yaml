@@ -23,11 +23,11 @@ tags:
   - name: Logs
     description: Log query and streaming
   - name: Alerts
-    description: Alert rules and history
+    description: Alert rules and history (not available in this version, every call answers 501)
   - name: Projects
     description: Project management
   - name: Connections
-    description: SSH connection management
+    description: SSH connection management (not available in this version, every call answers 501)
 
 paths:
   # ==================== Auth ====================
@@ -591,6 +591,8 @@ paths:
             type: string
           description: Filter by project
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '200':
           description: List of alerts
           content:
@@ -616,6 +618,8 @@ paths:
             schema:
               $ref: '#/components/schemas/AlertCreate'
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '201':
           description: Alert created
           content:
@@ -660,6 +664,8 @@ paths:
             maximum: 100
             default: 50
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '200':
           description: Alert history
           content:
@@ -679,6 +685,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/AlertID'
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '200':
           description: Alert details
           content:
@@ -706,6 +714,8 @@ paths:
             schema:
               $ref: '#/components/schemas/AlertUpdate'
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '200':
           description: Alert updated
           content:
@@ -731,6 +741,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/AlertID'
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '204':
           description: Alert deleted
         '401':
@@ -964,6 +976,8 @@ paths:
             type: string
           description: Filter by project
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '200':
           description: List of connections
           content:
@@ -989,6 +1003,8 @@ paths:
             schema:
               $ref: '#/components/schemas/ConnectionCreate'
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '201':
           description: Connection created
           content:
@@ -1014,6 +1030,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ConnectionID'
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '200':
           description: Connection details
           content:
@@ -1041,6 +1059,8 @@ paths:
             schema:
               $ref: '#/components/schemas/ConnectionUpdate'
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '200':
           description: Connection updated
           content:
@@ -1068,6 +1088,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ConnectionID'
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '204':
           description: Connection deleted
         '401':
@@ -1085,6 +1107,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/ConnectionID'
       responses:
+        '501':
+          $ref: '#/components/responses/NotAvailable'
         '200':
           description: Test result
           content:
@@ -1631,6 +1655,13 @@ components:
               type: string
 
   responses:
+    NotAvailable:
+      description: The function is not available in this version
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
     BadRequest:
       description: Bad request
       content:

@@ -1,6 +1,6 @@
 # Web UI Guide
 
-BlazeLog provides a web-based user interface for monitoring logs, managing alerts, and configuring the system.
+BlazeLog provides a web-based user interface for monitoring logs and managing projects and users.
 
 ---
 
@@ -37,7 +37,6 @@ The dashboard provides an overview of your log data.
 | Total Logs | Count of logs in selected time range |
 | Errors | Count of error-level logs |
 | Warnings | Count of warning-level logs |
-| Active Alerts | Currently active alert rules |
 
 ### Charts
 
@@ -71,7 +70,7 @@ Enable automatic dashboard refresh:
 
 ## Log Viewer
 
-The log viewer provides real-time log viewing and search capabilities.
+The log viewer lists, searches and exports log entries.
 
 ### Search and Filters
 
@@ -79,7 +78,8 @@ The log viewer provides real-time log viewing and search capabilities.
 |--------|-------------|
 | Search | Full-text search across log messages |
 | Time Range | Filter by time window |
-| Level | Filter by log level (debug, info, warning, error, fatal) |
+| Level | Filter by log level (debug, info, warning, error, fatal, unknown) |
+| Project | Filter by project |
 | Source | Filter by log source name |
 | Type | Filter by log type (nginx, apache, magento, etc.) |
 | Search Mode | Token (word match), Substring, or Phrase |
@@ -90,12 +90,11 @@ The log viewer provides real-time log viewing and search capabilities.
 - **Substring**: Matches any part of message
 - **Phrase**: Matches exact phrase
 
-### Live Streaming
+### Live
 
-Click **Live** to stream new logs in real-time via SSE (Server-Sent Events):
-- Green indicator shows live mode is active
-- New logs appear at the top of the table
-- Click **Paused** to stop streaming
+Click **Paused** to switch live on. The page then reloads the newest entries with the current filters every 5 seconds:
+- It waits while the tab is hidden, while an entry or the export is open, and while you are further down the list (**Live, on hold**)
+- It stops when you change the page, click **Live**, or a request fails; the entries stay on the screen after a failure
 
 ### Log Details
 
@@ -104,7 +103,7 @@ Click any log row to view details:
 - Source and log type
 - Agent ID and file path
 - HTTP request details (if applicable)
-- Full message (syntax highlighted)
+- Full message and, if present, the stack trace
 - Parsed fields and labels
 
 ### Export
@@ -117,50 +116,13 @@ Export logs with current filters:
 
 ## Settings
 
-### Alert Rules
-
-**Path**: `/settings/alerts`
-
-**Access**: All users can view, admin/operator can edit
-
-Manage alert rules:
-- View all configured alerts
-- Filter by project or type
-- Create new alerts (admin/operator)
-- Edit existing alerts (admin/operator)
-- Delete alerts (admin only)
-
-#### Creating an Alert
-
-1. Click **Create Alert**
-2. Fill in the form:
-   - **Name**: Unique alert name
-   - **Description**: Optional description
-   - **Type**: Pattern (regex) or Threshold (count)
-   - **Condition**: JSON condition (see [Alert Rules](alerts.md))
-   - **Severity**: Low, Medium, High, Critical
-   - **Window**: Time window for threshold alerts
-   - **Cooldown**: Minimum time between notifications
-   - **Project**: Optional project scope
-   - **Channels**: Email, Slack, Teams
-   - **Enabled**: Toggle alert on/off
-3. Click **Save**
-
 ### Projects
 
 **Path**: `/settings/projects`
 
 **Access**: Admin only
 
-Manage projects for organizing logs and alerts.
-
-### SSH Connections
-
-**Path**: `/settings/connections`
-
-**Access**: Admin only
-
-Manage SSH connections for agentless log collection (see [SSH Collection Guide](ssh-collection.md)).
+Manage projects and their members. Deleting a project deletes its log entries too; the window names how many.
 
 ### Users
 
@@ -178,11 +140,13 @@ Manage user accounts and roles:
 
 ## User Roles
 
-| Role | View Logs | View Alerts | Edit Alerts | Delete Alerts | Settings |
-|------|-----------|-------------|-------------|---------------|----------|
-| viewer | Yes | Yes | No | No | No |
-| operator | Yes | Yes | Yes | No | No |
-| admin | Yes | Yes | Yes | Yes | Yes |
+| Role | View logs of | Settings |
+|------|--------------|----------|
+| viewer | Own projects | No |
+| operator | Own projects | No |
+| admin | All projects | Yes |
+
+Alert rules and SSH connections have no pages in this version.
 
 ---
 
@@ -209,7 +173,6 @@ BlazeLog Web UI supports modern browsers:
 **Required Features**:
 - JavaScript enabled
 - Cookies enabled (for session)
-- SSE support (for live streaming)
 
 ---
 
@@ -236,34 +199,6 @@ The UI is responsive and works on tablets and large phones. For best experience:
 2. **Check network tab**: Verify API requests succeed
 3. **Check server health**: Ensure server is running
 
-### Live Streaming Not Working
-
-1. **Check SSE support**: Ensure browser supports SSE
-2. **Check proxy config**: Reverse proxies may buffer SSE
-3. **Check firewall**: Long-lived connections must be allowed
-
-For reverse proxy SSE configuration:
-
-```nginx
-# Nginx
-location /logs/stream {
-    proxy_pass http://blazelog:8080;
-    proxy_http_version 1.1;
-    proxy_set_header Connection "";
-    proxy_buffering off;
-    proxy_cache off;
-}
-```
-
-```apache
-# Apache
-<Location /logs/stream>
-    ProxyPass http://blazelog:8080/logs/stream
-    ProxyPassReverse http://blazelog:8080/logs/stream
-    SetEnv proxy-sendchunked 1
-</Location>
-```
-
 ### Slow Performance
 
 1. **Reduce time range**: Use shorter time windows
@@ -274,6 +209,5 @@ location /logs/stream {
 
 ## See Also
 
-- [Alert Rules Reference](alerts.md) - Alert configuration
 - [Configuration Reference](../CONFIGURATION.md) - Server configuration
 - [Troubleshooting Guide](../TROUBLESHOOTING.md) - General troubleshooting

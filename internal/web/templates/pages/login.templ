@@ -9,7 +9,7 @@ import (
 templ Login(csrfToken, errorMsg, cspNonce string) {
 	@layouts.Auth("Sign In", cspNonce) {
 		<div class="sm:mx-auto sm:w-full sm:max-w-md">
-			<h2 class="mt-6 text-center text-3xl font-semibold tracking-tight text-slate-900">
+			<h2 class="mt-6 text-center text-3xl font-semibold tracking-tight text-ink">
 				Sign in to BlazeLog
 			</h2>
 		</div>
@@ -57,7 +57,7 @@ templ Login(csrfToken, errorMsg, cspNonce string) {
 					<div class="flex items-center justify-between">
 						<div class="flex items-center">
 							<input id="remember" name="remember_me" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"/>
-							<label for="remember" class="ml-2 block text-sm text-slate-900">
+							<label for="remember" class="ml-2 block text-sm text-ink">
 								Remember me
 							</label>
 						</div>

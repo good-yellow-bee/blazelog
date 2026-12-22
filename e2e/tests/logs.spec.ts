@@ -1,4 +1,5 @@
 import { readFile } from 'fs/promises';
+import type { Page } from '@playwright/test';
 import { test, expect, api, mockLogs } from '../fixtures/auth';
 
 test.describe('Log Viewer', () => {
@@ -116,7 +117,7 @@ test.describe('Log Viewer', () => {
       await page.selectOption('#logs-export-format', 'csv');
       await page.selectOption('#logs-export-limit', '500');
       const download = page.waitForEvent('download');
-      await page.getByRole('button', { name: 'Export' }).last().click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Export' }).click();
       expect(await readFile(await (await download).path(), 'utf8')).toBe('timestamp\n');
       expect(Object.fromEntries(exported)).toMatchObject({ ...filters, format: 'csv', limit: '500' });
       const hours = (Date.parse(exported.get('end')!) - Date.parse(exported.get('start')!)) / 3600000;
@@ -144,7 +145,7 @@ test.describe('Log Viewer', () => {
     await page.route('**/logs/export?*', (route) => route.fulfill({ status: 429, body: 'export rate limit exceeded, try again later' }));
     await page.goto('/logs');
     await page.getByRole('button', { name: 'Export' }).first().click();
-    await page.getByRole('button', { name: 'Export' }).last().click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Export' }).click();
     await expect(page.getByRole('alert').filter({ hasText: 'export rate limit exceeded' })).toBeVisible();
   });
 
@@ -182,6 +183,80 @@ test.describe('Log Viewer', () => {
     const sent = queries.length;
     await page.clock.runFor(15000);
     expect(queries.length).toBe(sent);
+  });
+
+  test.describe('live', () => {
+    const entries = Array.from({ length: 50 }, (_, i) => ({
+      id: `${i}`, timestamp: new Date().toISOString(), level: 'info', message: `entry ${i}`,
+    }));
+    const rows = '#logs-tbody tr';
+
+    // Opens the page with live switched on and returns the queries sent so far.
+    const goLive = async (page: Page) => {
+      await page.clock.install();
+      const queries = await mockLogs(page, entries);
+      await page.goto('/logs');
+      await expect(page.locator(rows)).toHaveCount(50);
+      // Live replaces the rows, so wait for that before going on.
+      const oldRow = await page.locator(rows).first().elementHandle();
+      await page.getByRole('button', { name: 'Paused' }).click();
+      await expect.poll(() => oldRow!.evaluate((row) => row.isConnected)).toBe(false);
+      expect(queries.length).toBe(2);
+      return queries;
+    };
+
+    test('waits while the tab is hidden', async ({ page }) => {
+      const queries = await goLive(page);
+      const setHidden = (hidden: boolean) =>
+        page.evaluate((value) => Object.defineProperty(document, 'hidden', { value, configurable: true }), hidden);
+      await setHidden(true);
+      await page.clock.runFor(15000);
+      expect(queries.length).toBe(2);
+      await setHidden(false);
+      await page.clock.runFor(5000);
+      await expect.poll(() => queries.length).toBe(3);
+    });
+
+    test('stops after an error and keeps the list', async ({ page }) => {
+      await goLive(page);
+      let failed = 0;
+      await page.route('**/logs/data?*', (route) => {
+        failed++;
+        return route.fulfill({ status: 503, body: '' });
+      });
+      await page.clock.runFor(5000);
+      await expect(page.getByRole('alert').filter({ hasText: 'Live has stopped.' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Paused' })).toBeVisible();
+      await expect(page.locator(rows)).toHaveCount(50);
+      await page.clock.runFor(15000);
+      expect(failed).toBe(1);
+    });
+
+    test('waits while the reader is further down the list', async ({ page }) => {
+      const queries = await goLive(page);
+      await page.locator(rows).nth(40).scrollIntoViewIfNeeded();
+      const position = await page.evaluate(() => scrollY);
+      expect(position).toBeGreaterThan(500);
+      await page.clock.runFor(15000);
+      expect(queries.length).toBe(2);
+      expect(await page.evaluate(() => scrollY)).toBe(position);
+      await expect(page.getByRole('button', { name: 'Live, on hold' })).toBeAttached();
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.clock.runFor(5000);
+      await expect.poll(() => queries.length).toBe(3);
+      await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible();
+    });
+
+    test('leaves an opened entry alone', async ({ page }) => {
+      const queries = await goLive(page);
+      await page.locator(rows).nth(3).click();
+      await page.clock.runFor(15000);
+      expect(queries.length).toBe(2);
+      await expect(page.locator('#log-message-display')).toHaveText('entry 3');
+      await page.keyboard.press('Escape');
+      await page.clock.runFor(5000);
+      await expect.poll(() => queries.length).toBe(3);
+    });
   });
 });
 

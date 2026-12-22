@@ -64,7 +64,7 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 						<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 						<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
 					</svg>
-					<p class="mt-2 text-slate-500">Loading users...</p>
+					<p class="mt-2 text-muted">Loading users...</p>
 				</div>
 
 				<!-- Empty state -->
@@ -72,23 +72,23 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 					<svg class="mx-auto h-12 w-12 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/>
 					</svg>
-					<h3 class="mt-2 text-sm font-semibold text-slate-900">No users found</h3>
-					<p class="mt-1 text-sm text-slate-500">Try adjusting your search filters.</p>
+					<h3 class="mt-2 text-sm font-semibold text-ink">No users found</h3>
+					<p class="mt-1 text-sm text-muted">Try adjusting your search filters.</p>
 				</div>
 
 				<!-- Table -->
 				<div x-show="!loading && filteredUsers.length > 0" class="overflow-x-auto">
-					<table class="min-w-full divide-y divide-slate-200/70">
+					<table class="min-w-full divide-y divide-hairline">
 						<thead class="table-head">
 							<tr>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">User</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Email</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Role</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Created</th>
-								<th class="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">Actions</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">User</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Email</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Role</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Created</th>
+								<th class="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted">Actions</th>
 							</tr>
 						</thead>
-						<tbody id="users-tbody" class="divide-y divide-slate-200/70">
+						<tbody id="users-tbody" class="divide-y divide-hairline">
 							<!-- Rows rendered by Alpine.js -->
 						</tbody>
 					</table>
@@ -126,7 +126,7 @@ templ UserCreateModal() {
 				<div class="space-y-4">
 					<!-- Username -->
 					<div>
-						<label for="create-user-username" class="label">Username <span class="text-red-500">*</span></label>
+						<label for="create-user-username" class="label">Username <span class="text-danger">*</span></label>
 						<input
 							id="create-user-username"
 							name="create_user_username"
@@ -136,12 +136,12 @@ templ UserCreateModal() {
 							class="input-field"
 							placeholder="johndoe"
 						/>
-						<p class="mt-1 text-xs text-slate-500">3-32 characters, letters, numbers, _ and -</p>
+						<p class="mt-1 text-xs text-muted">3-32 characters, letters, numbers, _ and -</p>
 					</div>
 
 					<!-- Email -->
 					<div>
-						<label for="create-user-email" class="label">Email <span class="text-red-500">*</span></label>
+						<label for="create-user-email" class="label">Email <span class="text-danger">*</span></label>
 						<input
 							id="create-user-email"
 							name="create_user_email"
@@ -155,7 +155,7 @@ templ UserCreateModal() {
 
 					<!-- Password -->
 					<div>
-						<label for="create-user-password" class="label">Password <span class="text-red-500">*</span></label>
+						<label for="create-user-password" class="label">Password <span class="text-danger">*</span></label>
 						<input
 							id="create-user-password"
 							name="create_user_password"
@@ -165,12 +165,12 @@ templ UserCreateModal() {
 							class="input-field"
 							placeholder="Min 12 characters"
 						/>
-						<p class="mt-1 text-xs text-slate-500">Uppercase, lowercase, number, and special character</p>
+						<p class="mt-1 text-xs text-muted">Uppercase, lowercase, number, and special character</p>
 					</div>
 
 					<!-- Role -->
 					<div>
-						<label for="create-user-role" class="label">Role <span class="text-red-500">*</span></label>
+						<label for="create-user-role" class="label">Role <span class="text-danger">*</span></label>
 						<select id="create-user-role" name="create_user_role" x-model="createRole" class="select-field">
 							<option value="viewer">Viewer - Read-only access</option>
 							<option value="operator">Operator - Read-only access</option>
@@ -210,14 +210,14 @@ templ UserEditModal() {
 							name="edit_user_username"
 							type="text"
 							:value="selectedUsername()"
-							class="input-field bg-slate-100"
+							class="input-field opacity-70"
 							disabled
 						/>
 					</div>
 
 					<!-- Email -->
 					<div>
-						<label for="edit-user-email" class="label">Email <span class="text-red-500">*</span></label>
+						<label for="edit-user-email" class="label">Email <span class="text-danger">*</span></label>
 						<input
 							id="edit-user-email"
 							name="edit_user_email"
@@ -229,13 +229,13 @@ templ UserEditModal() {
 
 					<!-- Role -->
 					<div>
-						<label for="edit-user-role" class="label">Role <span class="text-red-500">*</span></label>
+						<label for="edit-user-role" class="label">Role <span class="text-danger">*</span></label>
 						<select id="edit-user-role" name="edit_user_role" x-model="editRole" class="select-field">
 							<option value="viewer">Viewer - Read-only access</option>
 							<option value="operator">Operator - Read-only access</option>
 							<option value="admin">Admin - Full access</option>
 						</select>
-						<p x-show="isSelectedCurrentUser()" class="mt-1 text-xs text-amber-600">
+						<p x-show="isSelectedCurrentUser()" class="mt-1 text-xs text-caution">
 							Warning: Changing your own role may affect your access
 						</p>
 					</div>
@@ -264,7 +264,7 @@ templ UserPasswordModal() {
 		<form @submit.prevent="resetPassword()">
 			@components.ModalBody() {
 				<div class="space-y-4">
-					<p class="text-sm text-slate-600">
+					<p class="text-sm text-body">
 						Reset password for <strong x-text="selectedUsername()"></strong>
 					</p>
 					<input
@@ -279,7 +279,7 @@ templ UserPasswordModal() {
 
 					<!-- New Password -->
 					<div>
-						<label for="reset-user-password" class="label">New Password <span class="text-red-500">*</span></label>
+						<label for="reset-user-password" class="label">New Password <span class="text-danger">*</span></label>
 						<input
 							id="reset-user-password"
 							name="reset_user_password"
@@ -289,12 +289,12 @@ templ UserPasswordModal() {
 							class="input-field"
 							placeholder="Min 12 characters"
 						/>
-						<p class="mt-1 text-xs text-slate-500">Uppercase, lowercase, number, and special character</p>
+						<p class="mt-1 text-xs text-muted">Uppercase, lowercase, number, and special character</p>
 					</div>
 
 					<!-- Confirm Password -->
 					<div>
-						<label for="reset-user-password-confirm" class="label">Confirm Password <span class="text-red-500">*</span></label>
+						<label for="reset-user-password-confirm" class="label">Confirm Password <span class="text-danger">*</span></label>
 						<input
 							id="reset-user-password-confirm"
 							name="reset_user_password_confirm"
@@ -406,7 +406,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 					this.filteredUsers.forEach(user => {
 						const tr = document.createElement('tr');
-					tr.className = 'hover:bg-slate-50/70';
+					tr.className = 'hover:bg-subtle';
 
 						// User cell (avatar + username)
 						const tdUser = document.createElement('td');
@@ -415,7 +415,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						userDiv.className = 'flex items-center';
 						// Avatar
 						const avatar = document.createElement('div');
-					avatar.className = 'w-8 h-8 bg-teal-600 rounded-full flex items-center justify-center flex-shrink-0';
+					avatar.className = 'w-8 h-8 bg-teal-700 rounded-full flex items-center justify-center flex-shrink-0';
 						const avatarText = document.createElement('span');
 						avatarText.className = 'text-white text-sm font-medium';
 						avatarText.textContent = user.username.charAt(0).toUpperCase();
@@ -425,12 +425,12 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						const nameDiv = document.createElement('div');
 						nameDiv.className = 'ml-3';
 						const username = document.createElement('div');
-					username.className = 'text-sm font-medium text-slate-900';
+					username.className = 'text-sm font-medium text-ink';
 						username.textContent = user.username;
 						nameDiv.appendChild(username);
 						if (user.id === this.currentUserId) {
 							const youBadge = document.createElement('span');
-						youBadge.className = 'text-xs text-teal-700';
+						youBadge.className = 'text-xs text-link';
 							youBadge.textContent = '(You)';
 							nameDiv.appendChild(youBadge);
 						}
@@ -440,7 +440,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 						// Email cell
 						const tdEmail = document.createElement('td');
-					tdEmail.className = 'px-6 py-4 whitespace-nowrap text-sm text-slate-500';
+					tdEmail.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
 						tdEmail.textContent = user.email;
 						tr.appendChild(tdEmail);
 
@@ -455,7 +455,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 						// Created cell
 						const tdCreated = document.createElement('td');
-					tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-slate-500';
+					tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
 						tdCreated.textContent = new Date(user.created_at).toLocaleDateString();
 						tr.appendChild(tdCreated);
 
@@ -464,7 +464,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						tdActions.className = 'px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2';
 
 						const editBtn = document.createElement('button');
-					editBtn.className = 'text-teal-700 hover:text-teal-900';
+					editBtn.className = 'text-link hover:text-ink';
 						editBtn.textContent = 'Edit';
 						editBtn.onclick = () => this.openEdit(user);
 						tdActions.appendChild(editBtn);
@@ -472,7 +472,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						// Only show password reset for non-admin users
 						if (user.role !== 'admin') {
 							const pwBtn = document.createElement('button');
-							pwBtn.className = 'text-amber-600 hover:text-amber-900';
+							pwBtn.className = 'text-caution hover:text-ink';
 							pwBtn.textContent = 'Password';
 							pwBtn.onclick = () => this.openPassword(user);
 							tdActions.appendChild(pwBtn);
@@ -481,7 +481,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						// Can't delete yourself
 						if (user.id !== this.currentUserId) {
 							const delBtn = document.createElement('button');
-						delBtn.className = 'text-rose-600 hover:text-rose-900';
+						delBtn.className = 'text-danger hover:text-ink';
 							delBtn.textContent = 'Delete';
 							delBtn.onclick = () => this.openDelete(user);
 							tdActions.appendChild(delBtn);

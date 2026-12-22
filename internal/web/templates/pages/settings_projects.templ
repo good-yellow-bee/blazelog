@@ -52,7 +52,7 @@ templ SettingsProjects(user *session.Session, csrfToken string, cspNonce string)
 						<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 						<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
 					</svg>
-					<p class="mt-2 text-slate-500">Loading projects...</p>
+					<p class="mt-2 text-muted">Loading projects...</p>
 				</div>
 
 				<!-- Empty state -->
@@ -60,23 +60,23 @@ templ SettingsProjects(user *session.Session, csrfToken string, cspNonce string)
 					<svg class="mx-auto h-12 w-12 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
 					</svg>
-					<h3 class="mt-2 text-sm font-semibold text-slate-900">No projects found</h3>
-					<p class="mt-1 text-sm text-slate-500">Get started by creating a new project.</p>
+					<h3 class="mt-2 text-sm font-semibold text-ink">No projects found</h3>
+					<p class="mt-1 text-sm text-muted">Get started by creating a new project.</p>
 				</div>
 
 				<!-- Table -->
 				<div x-show="!loading && filteredProjects.length > 0" class="overflow-x-auto">
-					<table class="min-w-full divide-y divide-slate-200/70">
+					<table class="min-w-full divide-y divide-hairline">
 						<thead class="table-head">
 							<tr>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Name</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Description</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Members</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Created</th>
-								<th class="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">Actions</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Name</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Description</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Members</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Created</th>
+								<th class="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted">Actions</th>
 							</tr>
 						</thead>
-						<tbody id="projects-tbody" class="divide-y divide-slate-200/70">
+						<tbody id="projects-tbody" class="divide-y divide-hairline">
 							<!-- Rows rendered by Alpine.js -->
 						</tbody>
 					</table>
@@ -110,7 +110,7 @@ templ ProjectFormModal() {
 			<div class="space-y-4">
 				<!-- Name -->
 				<div>
-					<label for="project-name" class="label">Name <span class="text-red-500">*</span></label>
+					<label for="project-name" class="label">Name <span class="text-danger">*</span></label>
 					<input
 						id="project-name"
 						type="text"
@@ -118,7 +118,7 @@ templ ProjectFormModal() {
 						class="input-field"
 						placeholder="Project name"
 					/>
-					<p x-show="nameError" x-text="nameError" role="alert" class="mt-1 text-sm text-red-600"></p>
+					<p x-show="nameError" x-text="nameError" role="alert" class="mt-1 text-sm text-danger"></p>
 				</div>
 
 				<!-- Description -->
@@ -157,16 +157,16 @@ templ ProjectMembersModal() {
 		@components.ModalBody() {
 			<div class="space-y-4">
 				<!-- Members list -->
-				<div x-show="!loadingMembers && members.length > 0" class="divide-y divide-slate-200/70">
+				<div x-show="!loadingMembers && members.length > 0" class="divide-y divide-hairline">
 					<template x-for="member in members" :key="member.user_id">
 						<div class="py-3 flex items-center justify-between">
 							<div class="flex items-center">
-								<div class="w-8 h-8 bg-teal-600 rounded-full flex items-center justify-center flex-shrink-0">
+								<div class="w-8 h-8 bg-teal-700 rounded-full flex items-center justify-center flex-shrink-0">
 									<span class="text-white text-sm font-medium" x-text="member.username.charAt(0).toUpperCase()"></span>
 								</div>
 								<div class="ml-3">
-									<p class="text-sm font-medium text-slate-900" x-text="member.username"></p>
-									<p class="text-sm text-slate-500" x-text="member.email"></p>
+									<p class="text-sm font-medium text-ink" x-text="member.username"></p>
+									<p class="text-sm text-muted" x-text="member.email"></p>
 								</div>
 							</div>
 							<div class="flex items-center gap-2">
@@ -177,7 +177,7 @@ templ ProjectMembersModal() {
 								></span>
 								<button
 									@click="removeMember(member.user_id)"
-									class="text-rose-600 hover:text-rose-900 text-sm"
+									class="text-danger hover:text-ink text-sm"
 								>
 									Remove
 								</button>
@@ -187,7 +187,7 @@ templ ProjectMembersModal() {
 				</div>
 
 				<!-- Empty members -->
-				<div x-show="!loadingMembers && !formError && members.length === 0" class="text-center py-4 text-slate-500 text-sm">
+				<div x-show="!loadingMembers && !formError && members.length === 0" class="text-center py-4 text-muted text-sm">
 					No members yet
 				</div>
 
@@ -200,8 +200,8 @@ templ ProjectMembersModal() {
 				</div>
 
 				<!-- Add member form -->
-				<div class="pt-4 border-t border-slate-200/70">
-					<h4 class="text-sm font-semibold text-slate-900 mb-3">Add Member</h4>
+				<div class="pt-4 border-t border-hairline">
+					<h4 class="text-sm font-semibold text-ink mb-3">Add Member</h4>
 					<div class="flex gap-2">
 						<select x-model="memberUserId" aria-label="User" class="select-field flex-1">
 							<option value="">Select user...</option>
@@ -338,17 +338,17 @@ templ ProjectsScript(cspNonce string) {
 
 					this.filteredProjects.forEach(project => {
 						const tr = document.createElement('tr');
-					tr.className = 'hover:bg-slate-50/70';
+					tr.className = 'hover:bg-subtle';
 
 						// Name cell
 						const tdName = document.createElement('td');
-					tdName.className = 'px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900';
+					tdName.className = 'px-6 py-4 whitespace-nowrap text-sm font-medium text-ink';
 						tdName.textContent = project.name;
 						tr.appendChild(tdName);
 
 						// Description cell
 						const tdDesc = document.createElement('td');
-					tdDesc.className = 'px-6 py-4 text-sm text-slate-500 max-w-xs truncate';
+					tdDesc.className = 'px-6 py-4 text-sm text-muted max-w-xs truncate';
 						tdDesc.textContent = project.description || '-';
 						tr.appendChild(tdDesc);
 
@@ -356,7 +356,7 @@ templ ProjectsScript(cspNonce string) {
 						const tdMembers = document.createElement('td');
 						tdMembers.className = 'px-6 py-4 whitespace-nowrap';
 						const membersBtn = document.createElement('button');
-					membersBtn.className = 'text-teal-700 hover:text-teal-900 text-sm';
+					membersBtn.className = 'text-link hover:text-ink text-sm';
 						membersBtn.textContent = 'Manage';
 						membersBtn.onclick = () => this.openMembers(project);
 						tdMembers.appendChild(membersBtn);
@@ -364,7 +364,7 @@ templ ProjectsScript(cspNonce string) {
 
 						// Created cell
 						const tdCreated = document.createElement('td');
-					tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-slate-500';
+					tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
 						tdCreated.textContent = new Date(project.created_at).toLocaleDateString();
 						tr.appendChild(tdCreated);
 
@@ -373,13 +373,13 @@ templ ProjectsScript(cspNonce string) {
 						tdActions.className = 'px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2';
 
 						const editBtn = document.createElement('button');
-					editBtn.className = 'text-teal-700 hover:text-teal-900';
+					editBtn.className = 'text-link hover:text-ink';
 						editBtn.textContent = 'Edit';
 						editBtn.onclick = () => this.openForm(project);
 						tdActions.appendChild(editBtn);
 
 						const delBtn = document.createElement('button');
-						delBtn.className = 'text-red-600 hover:text-red-900';
+						delBtn.className = 'text-danger hover:text-ink';
 						delBtn.textContent = 'Delete';
 						delBtn.onclick = () => this.openDelete(project);
 						tdActions.appendChild(delBtn);

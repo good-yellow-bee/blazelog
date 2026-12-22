@@ -161,6 +161,8 @@ blazectl project remove-member --id <project-id> --user-id <user-id>
 
 ## SSH Connection Management
 
+> **Not available in this version.** These commands exit with status 1.
+
 SSH connections allow the server to pull logs from remote servers.
 
 ### List connections

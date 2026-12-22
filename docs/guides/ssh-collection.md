@@ -1,5 +1,7 @@
 # SSH Log Collection Guide
 
+> **Not available in this version.** The server does not collect logs over SSH; use an [agent](../DEPLOYMENT.md). This guide describes the planned function.
+
 This guide covers collecting logs from remote servers via SSH (agentless mode).
 
 ---

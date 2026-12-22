@@ -265,7 +265,7 @@ TTL _date + INTERVAL 30 DAY DELETE;
 | Role | Permissions |
 |------|-------------|
 | admin | Full access |
-| operator | Manage alerts, view all |
+| operator | Read-only access, as alerts are not available in this version |
 | viewer | Read-only access |
 
 ### Key Security Features
@@ -287,7 +287,7 @@ TTL _date + INTERVAL 30 DAY DELETE;
 |-----------|------------|
 | Templates | Templ (type-safe Go templates) |
 | Interactivity | Alpine.js |
-| Dynamic Updates | HTMX + SSE |
+| Dynamic Updates | `fetch` from Alpine.js |
 | Styling | Tailwind CSS |
 | Charts | ECharts |
 | HTTP Router | chi |
@@ -303,8 +303,8 @@ Browser Request → chi Router → Handler → Templ Template → HTML Response
 
 ### Real-time Updates
 
-- Dashboard stats via HTMX polling
-- Log streaming via SSE (Server-Sent Events)
+- Dashboard and live log list by polling
+- Log streaming for API clients via SSE (Server-Sent Events)
 - Auto-refresh with configurable interval
 
 ---

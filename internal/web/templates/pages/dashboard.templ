@@ -59,7 +59,7 @@ templ Dashboard(user *session.Session, stats DashboardStats, csrfToken string, c
 
 templ TimeRangeSelector() {
 	<div class="flex items-center space-x-2">
-		<label for="dashboard-time-range" class="text-sm text-slate-500">Range:</label>
+		<label for="dashboard-time-range" class="text-sm text-muted">Range:</label>
 		<select
 			id="dashboard-time-range"
 			name="dashboard_time_range"
@@ -79,7 +79,7 @@ templ TimeRangeSelector() {
 
 templ AutoRefreshToggle() {
 	<div class="flex items-center space-x-2">
-		<label for="dashboard-refresh-interval" class="text-sm text-slate-500">Refresh:</label>
+		<label for="dashboard-refresh-interval" class="text-sm text-muted">Refresh:</label>
 		<select
 			id="dashboard-refresh-interval"
 			name="dashboard_refresh_interval"
@@ -95,7 +95,7 @@ templ AutoRefreshToggle() {
 		</select>
 		<span
 			x-show="refreshInterval > 0"
-			class="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"
+			class="flex-shrink-0 w-2 h-2 bg-emerald-500 rounded-full animate-pulse"
 			title="Auto-refresh active"
 		></span>
 	</div>
@@ -122,8 +122,8 @@ templ StatCard(title string, value string, color string, icon string) {
 				</div>
 				<div class="ml-5 w-0 flex-1">
 					<dl>
-						<dt class="text-xs font-semibold uppercase tracking-wider text-slate-500 truncate">{ title }</dt>
-						<dd class="text-lg font-semibold text-slate-900">{ value }</dd>
+						<dt class="text-xs font-semibold uppercase tracking-wider text-muted truncate">{ title }</dt>
+						<dd class="text-lg font-semibold text-ink">{ value }</dd>
 					</dl>
 				</div>
 			</div>
@@ -155,28 +155,28 @@ templ cardIcon(icon string) {
 // Chart containers
 templ VolumeChart() {
 	<div class="panel p-6">
-		<h3 class="text-lg font-semibold text-slate-900 mb-4">Log Volume</h3>
+		<h3 class="text-lg font-semibold text-ink mb-4">Log Volume</h3>
 		<div id="volume-chart" class="h-64"></div>
 	</div>
 }
 
 templ LogLevelChart() {
 	<div class="panel p-6">
-		<h3 class="text-lg font-semibold text-slate-900 mb-4">Log Levels</h3>
+		<h3 class="text-lg font-semibold text-ink mb-4">Log Levels</h3>
 		<div id="level-chart" class="h-64"></div>
 	</div>
 }
 
 templ TopSourcesChart() {
 	<div class="panel p-6">
-		<h3 class="text-lg font-semibold text-slate-900 mb-4">Top Sources</h3>
+		<h3 class="text-lg font-semibold text-ink mb-4">Top Sources</h3>
 		<div id="sources-chart" class="h-64"></div>
 	</div>
 }
 
 templ HTTPStatusChart() {
 	<div class="panel p-6">
-		<h3 class="text-lg font-semibold text-slate-900 mb-4">HTTP Status</h3>
+		<h3 class="text-lg font-semibold text-ink mb-4">HTTP Status</h3>
 		<div id="http-chart" class="h-64"></div>
 	</div>
 }
@@ -184,8 +184,9 @@ templ HTTPStatusChart() {
 templ DashboardScript(isAdmin bool, cspNonce string) {
 	<script nonce={ cspNonce }>
 	document.addEventListener('alpine:init', () => {
+		const charts = {}; // outside the component: ECharts breaks inside Alpine's proxies
+
 		Alpine.data('dashboardController', () => ({
-			charts: {},
 			timeRange: '24h',
 			refreshInterval: '30',
 			refreshTimer: null,
@@ -195,14 +196,15 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 
 			init() {
 				this.initCharts();
+				Alpine.effect(() => this.colorCharts(Alpine.store('theme').isDark));
 				this.loadData();
 				this.setRefreshInterval();
 			},
 
 			initCharts() {
 				// Volume chart (area)
-				this.charts.volume = echarts.init(document.getElementById('volume-chart'));
-				this.charts.volume.setOption({
+				charts.volume = echarts.init(document.getElementById('volume-chart'));
+				charts.volume.setOption({
 					tooltip: { trigger: 'axis' },
 					legend: { data: ['Total', 'Errors'], bottom: 0 },
 					grid: { left: '3%', right: '4%', bottom: '15%', containLabel: true },
@@ -215,8 +217,8 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 				});
 
 				// Log level chart (donut)
-				this.charts.level = echarts.init(document.getElementById('level-chart'));
-				this.charts.level.setOption({
+				charts.level = echarts.init(document.getElementById('level-chart'));
+				charts.level.setOption({
 					tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
 					legend: { bottom: 0, left: 'center' },
 					series: [{
@@ -230,8 +232,8 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 				});
 
 				// Top sources chart (horizontal bar)
-				this.charts.sources = echarts.init(document.getElementById('sources-chart'));
-				this.charts.sources.setOption({
+				charts.sources = echarts.init(document.getElementById('sources-chart'));
+				charts.sources.setOption({
 					tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
 					grid: { left: '3%', right: '10%', bottom: '3%', containLabel: true },
 					xAxis: { type: 'value' },
@@ -240,8 +242,8 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 				});
 
 				// HTTP status chart (bar)
-				this.charts.http = echarts.init(document.getElementById('http-chart'));
-				this.charts.http.setOption({
+				charts.http = echarts.init(document.getElementById('http-chart'));
+				charts.http.setOption({
 					tooltip: { trigger: 'axis' },
 					grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
 					xAxis: { type: 'category', data: ['2xx', '3xx', '4xx', '5xx'] },
@@ -257,6 +259,19 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 					}
 				}]
 			});
+			},
+
+			// Canvas text does not follow the style sheet, so read the colours from it.
+			colorCharts() {
+				const styles = getComputedStyle(document.documentElement);
+				const color = (name) => styles.getPropertyValue(name).trim();
+				const text = { color: color('--muted') };
+				const tooltip = { backgroundColor: color('--surface-strong'), borderColor: color('--line'), textStyle: { color: color('--ink') } };
+				const axis = { axisLabel: text, splitLine: { lineStyle: { color: color('--line') } } };
+				charts.volume.setOption({ tooltip, legend: { textStyle: text }, xAxis: axis, yAxis: axis });
+				charts.level.setOption({ tooltip, legend: { textStyle: text }, series: [{ emptyCircleStyle: { color: color('--line') } }] });
+				charts.sources.setOption({ tooltip, xAxis: axis, yAxis: axis });
+				charts.http.setOption({ tooltip, xAxis: axis, yAxis: axis });
 			},
 
 			async loadData() {
@@ -295,7 +310,7 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 			updateCharts(data) {
 				// Volume chart
 				const volume = data.volume || [];
-				this.charts.volume.setOption({
+				charts.volume.setOption({
 					xAxis: { data: volume.map(v => v.timestamp) },
 					series: [
 						{ data: volume.map(v => v.total_count) },
@@ -312,20 +327,20 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 					{ value: data.fatal_count || 0, name: 'Fatal', itemStyle: { color: '#be123c' } }
 				].filter(d => d.value > 0);
 
-				this.charts.level.setOption({
+				charts.level.setOption({
 					series: [{ data: levelData }]
 				});
 
 				// Sources chart
 				const sources = data.top_sources || [];
-				this.charts.sources.setOption({
+				charts.sources.setOption({
 					yAxis: { data: sources.map(s => s.source).reverse() },
 					series: [{ data: sources.map(s => s.count).reverse() }]
 				});
 
 				// HTTP chart
 				if (data.http_stats) {
-					this.charts.http.setOption({
+					charts.http.setOption({
 						series: [{
 							data: [
 								data.http_stats.total_2xx || 0,
