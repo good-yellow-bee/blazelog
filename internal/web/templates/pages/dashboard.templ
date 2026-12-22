@@ -185,6 +185,7 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 	<script nonce={ cspNonce }>
 	document.addEventListener('alpine:init', () => {
 		const charts = {}; // outside the component: ECharts breaks inside Alpine's proxies
+		window.addEventListener('resize', () => Object.values(charts).forEach(chart => chart.resize()));
 
 		Alpine.data('dashboardController', () => ({
 			timeRange: '24h',
@@ -196,7 +197,10 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 
 			init() {
 				this.initCharts();
-				Alpine.effect(() => this.colorCharts(Alpine.store('theme').isDark));
+				Alpine.effect(() => {
+					Alpine.store('theme').isDark; // read so that a change of the theme runs this again
+					this.colorCharts();
+				});
 				this.loadData();
 				this.setRefreshInterval();
 			},
@@ -360,17 +364,6 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 				}
 			}
 		}));
-	});
-
-	// Handle chart resize on window resize
-	window.addEventListener('resize', () => {
-		['volume-chart', 'level-chart', 'sources-chart', 'http-chart'].forEach(id => {
-			const el = document.getElementById(id);
-			if (el) {
-				const chart = echarts.getInstanceByDom(el);
-				if (chart) chart.resize();
-			}
-		});
 	});
 	</script>
 }

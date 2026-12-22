@@ -406,7 +406,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 					this.filteredUsers.forEach(user => {
 						const tr = document.createElement('tr');
-					tr.className = 'hover:bg-subtle';
+						tr.className = 'hover:bg-subtle';
 
 						// User cell (avatar + username)
 						const tdUser = document.createElement('td');
@@ -415,7 +415,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						userDiv.className = 'flex items-center';
 						// Avatar
 						const avatar = document.createElement('div');
-					avatar.className = 'w-8 h-8 bg-teal-700 rounded-full flex items-center justify-center flex-shrink-0';
+						avatar.className = 'w-8 h-8 bg-teal-700 rounded-full flex items-center justify-center flex-shrink-0';
 						const avatarText = document.createElement('span');
 						avatarText.className = 'text-white text-sm font-medium';
 						avatarText.textContent = user.username.charAt(0).toUpperCase();
@@ -425,12 +425,12 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						const nameDiv = document.createElement('div');
 						nameDiv.className = 'ml-3';
 						const username = document.createElement('div');
-					username.className = 'text-sm font-medium text-ink';
+						username.className = 'text-sm font-medium text-ink';
 						username.textContent = user.username;
 						nameDiv.appendChild(username);
 						if (user.id === this.currentUserId) {
 							const youBadge = document.createElement('span');
-						youBadge.className = 'text-xs text-link';
+							youBadge.className = 'text-xs text-link';
 							youBadge.textContent = '(You)';
 							nameDiv.appendChild(youBadge);
 						}
@@ -440,7 +440,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 						// Email cell
 						const tdEmail = document.createElement('td');
-					tdEmail.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
+						tdEmail.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
 						tdEmail.textContent = user.email;
 						tr.appendChild(tdEmail);
 
@@ -455,7 +455,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 						// Created cell
 						const tdCreated = document.createElement('td');
-					tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
+						tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
 						tdCreated.textContent = new Date(user.created_at).toLocaleDateString();
 						tr.appendChild(tdCreated);
 
@@ -464,7 +464,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						tdActions.className = 'px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2';
 
 						const editBtn = document.createElement('button');
-					editBtn.className = 'text-link hover:text-ink';
+						editBtn.className = 'text-link hover:text-ink';
 						editBtn.textContent = 'Edit';
 						editBtn.onclick = () => this.openEdit(user);
 						tdActions.appendChild(editBtn);
@@ -481,7 +481,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						// Can't delete yourself
 						if (user.id !== this.currentUserId) {
 							const delBtn = document.createElement('button');
-						delBtn.className = 'text-danger hover:text-ink';
+							delBtn.className = 'text-danger hover:text-ink';
 							delBtn.textContent = 'Delete';
 							delBtn.onclick = () => this.openDelete(user);
 							tdActions.appendChild(delBtn);

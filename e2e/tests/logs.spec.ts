@@ -185,6 +185,25 @@ test.describe('Log Viewer', () => {
     expect(queries.length).toBe(sent);
   });
 
+  test('a late context answer does not reopen a closed entry', async ({ page }) => {
+    await mockLogs(page, [{ id: '1', timestamp: new Date().toISOString(), level: 'info', message: 'closed again' }]);
+    let answer = () => {};
+    const closed = new Promise<void>((resolve) => (answer = resolve));
+    await page.route('**/logs/1/context?*', async (route) => {
+      await closed;
+      await route.fulfill({ json: { data: { target: { id: '1', message: 'closed again' }, before: [], after: [] } } });
+    });
+    await page.goto('/logs');
+    await page.locator('#logs-tbody tr').click();
+    await page.click('text=View Context');
+    await page.keyboard.press('Escape');
+    const answered = page.waitForResponse('**/logs/1/context?*');
+    answer();
+    await (await answered).finished();
+    await page.waitForTimeout(300);
+    await expect(page.getByRole('dialog', { name: 'Log entry' })).toBeHidden();
+  });
+
   test.describe('live', () => {
     const entries = Array.from({ length: 50 }, (_, i) => ({
       id: `${i}`, timestamp: new Date().toISOString(), level: 'info', message: `entry ${i}`,

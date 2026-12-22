@@ -338,17 +338,17 @@ templ ProjectsScript(cspNonce string) {
 
 					this.filteredProjects.forEach(project => {
 						const tr = document.createElement('tr');
-					tr.className = 'hover:bg-subtle';
+						tr.className = 'hover:bg-subtle';
 
 						// Name cell
 						const tdName = document.createElement('td');
-					tdName.className = 'px-6 py-4 whitespace-nowrap text-sm font-medium text-ink';
+						tdName.className = 'px-6 py-4 whitespace-nowrap text-sm font-medium text-ink';
 						tdName.textContent = project.name;
 						tr.appendChild(tdName);
 
 						// Description cell
 						const tdDesc = document.createElement('td');
-					tdDesc.className = 'px-6 py-4 text-sm text-muted max-w-xs truncate';
+						tdDesc.className = 'px-6 py-4 text-sm text-muted max-w-xs truncate';
 						tdDesc.textContent = project.description || '-';
 						tr.appendChild(tdDesc);
 
@@ -356,7 +356,7 @@ templ ProjectsScript(cspNonce string) {
 						const tdMembers = document.createElement('td');
 						tdMembers.className = 'px-6 py-4 whitespace-nowrap';
 						const membersBtn = document.createElement('button');
-					membersBtn.className = 'text-link hover:text-ink text-sm';
+						membersBtn.className = 'text-link hover:text-ink text-sm';
 						membersBtn.textContent = 'Manage';
 						membersBtn.onclick = () => this.openMembers(project);
 						tdMembers.appendChild(membersBtn);
@@ -364,7 +364,7 @@ templ ProjectsScript(cspNonce string) {
 
 						// Created cell
 						const tdCreated = document.createElement('td');
-					tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
+						tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
 						tdCreated.textContent = new Date(project.created_at).toLocaleDateString();
 						tr.appendChild(tdCreated);
 
@@ -373,7 +373,7 @@ templ ProjectsScript(cspNonce string) {
 						tdActions.className = 'px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2';
 
 						const editBtn = document.createElement('button');
-					editBtn.className = 'text-link hover:text-ink';
+						editBtn.className = 'text-link hover:text-ink';
 						editBtn.textContent = 'Edit';
 						editBtn.onclick = () => this.openForm(project);
 						tdActions.appendChild(editBtn);
@@ -392,8 +392,8 @@ templ ProjectsScript(cspNonce string) {
 				openForm(project) {
 					this.selectedProject = project;
 					this.formTitle = project ? 'Edit Project' : 'Create Project';
-					this.formName = project ? project.name : '';
-					this.formDescription = project ? project.description || '' : '';
+					this.formName = project?.name || '';
+					this.formDescription = project?.description || '';
 					this.nameError = '';
 					this.formError = '';
 					this.showFormModal = true;
@@ -428,14 +428,16 @@ templ ProjectsScript(cspNonce string) {
 				},
 
 				async loadMembers() {
+					const project = this.selectedProject;
 					this.loadingMembers = true;
 					try {
-						const res = await request(`/api/v1/projects/${this.selectedProject.id}/users`);
-						this.members = (await res.json()).data || [];
+						const res = await request(`/api/v1/projects/${project.id}/users`);
+						const members = (await res.json()).data || [];
+						if (project === this.selectedProject) this.members = members;
 					} catch (e) {
-						this.formError = e.message;
+						if (project === this.selectedProject) this.formError = e.message;
 					} finally {
-						this.loadingMembers = false;
+						if (project === this.selectedProject) this.loadingMembers = false;
 					}
 				},
 

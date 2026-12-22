@@ -141,38 +141,14 @@ templ Sidebar(user *session.Session, csrfToken string) {
 
 					<div x-show="settingsOpen" x-collapse x-cloak class="ml-4 mt-2 space-y-1">
 						if features.Alerts {
-							<a
-								href="/settings/alerts"
-								:class="isActive('/settings/alerts') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'"
-								class="block px-3 py-2 text-sm rounded-lg transition-colors"
-							>
-								Alerts
-							</a>
+							@settingsLink("/settings/alerts", "Alerts")
 						}
 						if user.Role == "admin" {
-							<a
-								href="/settings/projects"
-								:class="isActive('/settings/projects') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'"
-								class="block px-3 py-2 text-sm rounded-lg transition-colors"
-							>
-								Projects
-							</a>
+							@settingsLink("/settings/projects", "Projects")
 							if features.SSHConnections {
-								<a
-									href="/settings/connections"
-									:class="isActive('/settings/connections') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'"
-									class="block px-3 py-2 text-sm rounded-lg transition-colors"
-								>
-									Connections
-								</a>
+								@settingsLink("/settings/connections", "Connections")
 							}
-							<a
-								href="/settings/users"
-								:class="isActive('/settings/users') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'"
-								class="block px-3 py-2 text-sm rounded-lg transition-colors"
-							>
-								Users
-							</a>
+							@settingsLink("/settings/users", "Users")
 						}
 					</div>
 				</div>
@@ -208,6 +184,16 @@ templ Sidebar(user *session.Session, csrfToken string) {
 			</div>
 		</div>
 	</aside>
+}
+
+templ settingsLink(path, label string) {
+	<a
+		href={ templ.SafeURL(path) }
+		:class={ "isActive('" + path + "') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'" }
+		class="block px-3 py-2 text-sm rounded-lg transition-colors"
+	>
+		{ label }
+	</a>
 }
 
 templ SidebarScript(cspNonce string) {

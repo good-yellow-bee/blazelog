@@ -725,6 +725,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			liveHeld: false,
 			liveError: '',
 			loadSequence: 0,
+			contextSequence: 0,
 			selectedLog: null,
 			modalView: 'detail',  // 'detail' | 'context'
 			showAdvanced: false,
@@ -978,6 +979,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			},
 
 			closeLog() {
+				this.contextSequence++;
 				this.selectedLog = null;
 				this.modalView = 'detail';
 			},
@@ -1039,7 +1041,6 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				}
 			},
 
-			// Reloads the newest entries with the current filters.
 			startLive() {
 				this.isLive = true;
 				this.liveHeld = false;
@@ -1122,8 +1123,17 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			},
 
 			// Context methods
+			async fetchContext(logId, params) {
+				const res = await request(`/logs/${logId}/context?${new URLSearchParams(params)}`);
+				const data = await res.json();
+				const ctx = data.data || data;
+				if (!ctx) throw new Error('Invalid context response');
+				return ctx;
+			},
+
 		async openContext(log) {
 			if (!log) return;
+			const sequence = ++this.contextSequence;
 			this.modalView = 'context';
 			this.contextPanel.anchorLog = log;
 			this.contextPanel.loading = true;
@@ -1137,10 +1147,8 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			this.contextPanel.expandedIds = new Set();
 
 			try {
-				const res = await request(`/logs/${log.id}/context?before=10&after=10`);
-				const data = await res.json();
-				const ctx = data.data || data;
-				if (!ctx) throw new Error('Invalid context response');
+				const ctx = await this.fetchContext(log.id, { before: '10', after: '10' });
+				if (sequence !== this.contextSequence) return; // closed or replaced meanwhile
 				const target = ctx.target || log;
 
 				this.contextPanel.anchorLog = target;
@@ -1154,6 +1162,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 
 				this.renderContextLogs();
 			} catch (err) {
+				if (sequence !== this.contextSequence) return;
 				this.contextPanel.error = err.message;
 				this.contextPanel.beforeLogs = [];
 				this.contextPanel.afterLogs = [];
@@ -1163,7 +1172,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				this.contextPanel.cursorAfter = null;
 				this.renderContextLogs();
 			} finally {
-				this.contextPanel.loading = false;
+				if (sequence === this.contextSequence) this.contextPanel.loading = false;
 			}
 		},
 
@@ -1177,15 +1186,12 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			this.contextPanel.error = null;
 
 			try {
-				const params = new URLSearchParams({ before: '10', after: '0' });
+				const params = { before: '10', after: '0' };
 				if (this.contextPanel.cursorBefore) {
-					params.set('before_cursor', this.contextPanel.cursorBefore);
+					params.before_cursor = this.contextPanel.cursorBefore;
 				}
 
-				const res = await request(`/logs/${this.contextPanel.anchorLog.id}/context?${params}`);
-				const data = await res.json();
-				const ctx = data.data || data;
-				if (!ctx) throw new Error('Invalid context response');
+				const ctx = await this.fetchContext(this.contextPanel.anchorLog.id, params);
 
 				// Prepend new logs
 				this.contextPanel.beforeLogs = [...(ctx.before || []), ...this.contextPanel.beforeLogs];
@@ -1206,15 +1212,12 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			this.contextPanel.error = null;
 
 			try {
-				const params = new URLSearchParams({ before: '0', after: '10' });
+				const params = { before: '0', after: '10' };
 				if (this.contextPanel.cursorAfter) {
-					params.set('after_cursor', this.contextPanel.cursorAfter);
+					params.after_cursor = this.contextPanel.cursorAfter;
 				}
 
-				const res = await request(`/logs/${this.contextPanel.anchorLog.id}/context?${params}`);
-				const data = await res.json();
-				const ctx = data.data || data;
-				if (!ctx) throw new Error('Invalid context response');
+				const ctx = await this.fetchContext(this.contextPanel.anchorLog.id, params);
 
 				// Append new logs
 				this.contextPanel.afterLogs = [...this.contextPanel.afterLogs, ...(ctx.after || [])];
