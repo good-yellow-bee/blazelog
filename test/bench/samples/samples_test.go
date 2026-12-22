@@ -186,8 +186,8 @@ func take(entries *[]*models.LogEntry, first string) *models.LogEntry {
 	return nil
 }
 
-func row(e *models.LogEntry) ledger.Row {
-	r := ledger.Row{Raw: e.Raw, Message: e.Message}
+func row(e *models.LogEntry) *ledger.Row {
+	r := &ledger.Row{Raw: e.Raw, Message: e.Message}
 	r.Trace, _ = e.Fields["stack_trace"].(string)
 	for _, v := range e.Fields {
 		if s, ok := v.(string); ok {

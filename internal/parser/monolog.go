@@ -19,7 +19,7 @@ var (
 	// [2024-01-24 10:00:00] channel.LEVEL: message {context} [extra], Monolog 1
 	// [2024-01-24T10:00:00.000000+00:00] channel.LEVEL: ..., Monolog 2 and 3
 	monologRegex = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)?)\] ([\w.-]+)\.(\w+): (.*)$`)
-	monologStart = regexp.MustCompile(`^(?:\[\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|\{"message":".*"context":)`)
+	monologStart = regexp.MustCompile(`^(?:\[\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|\{"message":".*"(?:context|level_name)":)`)
 )
 
 // monologParser reads logs written by the Monolog library, as text or as JSON lines.
