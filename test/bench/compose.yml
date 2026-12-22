@@ -1,0 +1,47 @@
+# Started by run.sh under its own project name. No port is published.
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3
+    environment: {CLICKHOUSE_USER: bench, CLICKHOUSE_PASSWORD: bench, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"}
+    mem_limit: 3g
+    healthcheck: {test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8123/ping"], interval: 1s, retries: 60}
+
+  runner:
+    image: ${BENCH_GO_IMAGE:-golang:1.27.2}
+    depends_on: {clickhouse: {condition: service_healthy}}
+    working_dir: /repo
+    environment: {GOFLAGS: -buildvcs=false}
+    volumes:
+      - ../..:/repo:ro
+      - ${BENCH_OUT:?}:/out
+      - go-cache:/go/pkg/mod
+      - build-cache:/root/.cache/go-build
+      - weblogs:/weblogs:ro
+    entrypoint: ["/repo/test/bench/build-and-run.sh"]
+
+  # Real programs that log real errors, for the full part.
+  fpm:
+    profiles: [web]
+    image: php:8.4.19-fpm-bookworm
+    volumes: ["./web/www:/www:ro", "./web/stderr.ini:/usr/local/etc/php/conf.d/zz-bench.ini:ro"]
+  fpm-file:
+    profiles: [web]
+    image: php:8.4.19-fpm-bookworm
+    command: [sh, -c, "chmod 1777 /weblogs && exec php-fpm"]
+    volumes: ["./web/www:/www:ro", "./web/file.ini:/usr/local/etc/php/conf.d/zz-bench.ini:ro", "weblogs:/weblogs"]
+  nginx:
+    profiles: [web]
+    image: nginx:1.20.2
+    depends_on: [fpm, fpm-file]
+    volumes: ["./web/nginx.conf:/etc/nginx/conf.d/default.conf:ro", "weblogs:/weblogs"]
+  apache:
+    profiles: [web]
+    image: wordpress:6.9-php8.3-apache
+    entrypoint: [apache2-foreground]
+    environment: {APACHE_LOG_DIR: /weblogs}
+    volumes: ["./web/www:/var/www/html:ro", "./web/stderr.ini:/usr/local/etc/php/conf.d/zz-bench.ini:ro", "weblogs:/weblogs"]
+
+volumes:
+  weblogs:
+  go-cache: {name: blz-bench-go-cache, external: true}
+  build-cache: {name: blz-bench-build-cache, external: true}

@@ -1,0 +1,22 @@
+NOTICE: PHP message: PHP Warning:  Undefined variable $undefinedVar in /www/err.php on line 5
+192.0.2.10 -  22/Dec/2026:19:50:04 +0000 "GET /err.php" 200
+192.0.2.10 -  22/Dec/2026:19:50:04 +0000 "GET /err.php" 500
+NOTICE: PHP message: PHP Fatal error:  Uncaught Kaboom: Zażółć gęślą jaźń in /www/err.php:3
+Stack trace:
+#0 /www/err.php(6): deep('Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 g\xC4\x99\xC5...')
+#1 {main}
+  thrown in /www/err.php on line 3
+NOTICE: PHP message: PHP Fatal error:  Uncaught Kaboom: first line
+second line
+fourth line in /www/err.php:3
+Stack trace:
+#0 /www/err.php(7): deep('first line\nseco...')
+#1 {main}
+  thrown in /www/err.php on line 3
+192.0.2.10 -  22/Dec/2026:19:50:04 +0000 "GET /err.php" 500
+NOTICE: PHP message: custom message Zażółć
+192.0.2.10 -  22/Dec/2026:19:50:04 +0000 "GET /err.php" 200
+NOTICE: PHP message: PHP Deprecated:  Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in /www/err.php on line 9
+192.0.2.10 -  22/Dec/2026:19:50:04 +0000 "GET /err.php" 500
+NOTICE: PHP message: PHP Fatal error:  user err in /www/err.php on line 9
+192.0.2.10 -  22/Dec/2026:19:50:04 +0000 "GET /err.php" 200

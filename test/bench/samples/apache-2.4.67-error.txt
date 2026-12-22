@@ -1,0 +1,7 @@
+[Tue Dec 22 19:50:00.759964 2026] [mpm_prefork:notice] [pid 1:tid 1] AH00163: Apache/2.4.67 (Debian) PHP/8.3.31 configured -- resuming normal operations
+[Tue Dec 22 19:50:00.759994 2026] [core:notice] [pid 1:tid 1] AH00094: Command line: 'apache2 -D FOREGROUND'
+[Tue Dec 22 19:50:04.247285 2026] [php:warn] [pid 17:tid 17] [client 192.0.2.10:55592] PHP Warning:  Undefined variable $undefinedVar in /var/www/html/err.php on line 5
+[Tue Dec 22 19:50:04.271265 2026] [php:error] [pid 18:tid 18] [client 192.0.2.10:55600] PHP Fatal error:  Uncaught Kaboom: Za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87 g\xc4\x99\xc5\x9bl\xc4\x85 ja\xc5\xba\xc5\x84 in /var/www/html/err.php:3\nStack trace:\n#0 /var/www/html/err.php(6): deep('Za\\xC5\\xBC\\xC3\\xB3\\xC5\\x82\\xC4\\x87 g\\xC4\\x99\\xC5...')\n#1 {main}\n  thrown in /var/www/html/err.php on line 3
+[Tue Dec 22 19:50:04.292401 2026] [php:error] [pid 20:tid 20] [client 192.0.2.10:55602] PHP Fatal error:  Uncaught Kaboom: first line\nsecond line\n\nfourth line in /var/www/html/err.php:3\nStack trace:\n#0 /var/www/html/err.php(7): deep('first line\\nseco...')\n#1 {main}\n  thrown in /var/www/html/err.php on line 3
+[Tue Dec 22 19:50:04.324353 2026] [php:notice] [pid 21:tid 21] [client 192.0.2.10:55606] custom message Za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87
+[Tue Dec 22 19:50:04.344266 2026] [php:error] [pid 19:tid 19] [client 192.0.2.10:55622] PHP Fatal error:  user err in /var/www/html/err.php on line 9

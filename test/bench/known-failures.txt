@@ -1,0 +1,71 @@
+# Cases that fail on the current code. The run stays green while they fail and turns red
+# as soon as one of them passes: then take its line out in the same change.
+
+# Reading files
+existing-content-at-start
+missing-file-at-start
+path-pattern
+daily-new-file
+rotate-rename-late-lines
+rotate-rename-inside-trace
+rotate-rename-no-file-events
+rotate-copytruncate-burst
+copytruncate-quick-regrowth
+slow-write-trace
+parallel-writers-trace
+
+# Stops of the agent
+agent-stop-gap
+agent-stop-midstream
+agent-kill-midstream
+agent-kill-early-in-resend
+agent-kill-late-in-resend
+agent-buffer-cut
+agent-start-before-server
+
+# Stops of the server, the database and the network
+server-stop-quiet
+server-stop-outage
+server-kill-outage
+server-kill-during-resend
+database-outage-long
+database-outage-server-stop
+network-cut
+agent-batch-500
+
+# Content of the lines
+long-lines-100k
+long-lines-900k
+long-lines-1500k
+long-lines-5m
+many-lines-50k
+other-encoding
+last-line-without-end
+unreadable-lines
+trace-5000-lines
+
+# Entries of several lines
+multiline-magento
+multiline-prestashop
+multiline-wordpress
+multiline-custom
+multiline-nginx-error
+multiline-nginx-error-named
+multiline-apache-error-named
+one-line-prestashop-iso-time
+
+# Time zones
+time-prestashop-local
+time-wordpress-short-name
+time-wordpress-zone-name
+
+# Full part
+server-stop-60s
+server-kill-60s
+database-outage-60s-heavy
+network-silent-5min
+web-nginx-access-main
+web-nginx-error
+web-nginx-error-no-php
+web-php-file
+web-apache-error
