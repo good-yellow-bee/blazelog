@@ -124,7 +124,7 @@ func TestErrorLogs(t *testing.T) {
 			map[string]any{"pid": 18, "tid": nil, "client_ip": "192.0.2.1"}},
 		{"apache with reason", "apache-error", "[Tue Dec 22 20:50:04 2026] [core:error] [pid 18:tid 19] (13)Permission denied: [client 192.0.2.1:5] AH00035: access denied",
 			"(13)Permission denied: AH00035: access denied", "", map[string]any{"client_ip": "192.0.2.1"}},
-		{"apache 2.2", "apache-error", "[Tue Dec 22 20:50:04 2026] [error] [client 2001:db8::1] boom", "boom", "", map[string]any{"client": "2001:db8::1"}},
+		{"apache 2.2", "apache-error", "[Tue Dec 22 20:50:04 2026] [error] [client 2001:db8::1] boom", "boom", "", map[string]any{"client_ip": "2001:db8::1", "client_port": nil}},
 		{"apache control code stays", "apache-error", apache + `a\x1b[31mb`, `a\x1b[31mb`, "", nil},
 		{"apache error log as apache", "apache", apache + "boom", "boom", "", nil},
 	}

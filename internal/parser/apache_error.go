@@ -78,7 +78,8 @@ func (p *ApacheErrorParser) ParseWithContext(ctx context.Context, line string) (
 	level = strings.ToLower(level)
 	entry.Level = apacheLevelToLogLevel(level)
 	entry.SetField("apache_level", level)
-	setApacheClient(entry, client)
+	_, hasPort := entry.GetField("module") // 2.2 writes neither
+	setApacheClient(entry, client, hasPort)
 
 	// Apache writes an entry on one line, with codes for its line breaks.
 	lines := strings.Split(strings.Trim(apacheText(message), "\n"), "\n")
@@ -90,13 +91,13 @@ func (p *ApacheErrorParser) ParseWithContext(ctx context.Context, line string) (
 }
 
 // setApacheClient stores the client, which 2.4 writes with its port.
-func setApacheClient(entry *models.LogEntry, client string) {
+func setApacheClient(entry *models.LogEntry, client string, hasPort bool) {
 	if client == "" {
 		return
 	}
 	entry.SetField("client", client)
 	ip := client
-	if idx := strings.LastIndex(client, ":"); idx != -1 {
+	if idx := strings.LastIndex(client, ":"); hasPort && idx != -1 {
 		if port, err := strconv.Atoi(client[idx+1:]); err == nil {
 			ip = client[:idx]
 			entry.SetField("client_port", port)
