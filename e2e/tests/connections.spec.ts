@@ -1,4 +1,4 @@
-import { test, expect } from '../fixtures/auth';
+import { test, expect, modalByTitle } from '../fixtures/auth';
 
 test.describe('Connections Settings', () => {
   test.beforeEach(async ({ loginAs }) => {
@@ -20,26 +20,15 @@ test.describe('Connections Settings', () => {
   test('opens create connection modal', async ({ page }) => {
     await page.goto('/settings/connections');
     await page.click('button:has-text("Create Connection")');
-    await expect(page.locator('[role="dialog"]')).toBeVisible();
-    await expect(page.locator('text=Create Connection')).toBeVisible();
+    await expect(modalByTitle(page, 'Create Connection')).toBeVisible();
   });
 
-  test('form shows password field for new connection', async ({ page }) => {
+  test('form shows SSH key field for new connection', async ({ page }) => {
     await page.goto('/settings/connections');
     await page.click('button:has-text("Create Connection")');
 
-    // Select password auth type
-    await page.selectOption('select[name="auth_type"]', 'password');
-    await expect(page.locator('input[name="password"]')).toBeVisible();
-  });
-
-  test('form shows key upload for key auth', async ({ page }) => {
-    await page.goto('/settings/connections');
-    await page.click('button:has-text("Create Connection")');
-
-    // Select key auth type
-    await page.selectOption('select[name="auth_type"]', 'key');
-    await expect(page.locator('input[name="private_key"]')).toBeVisible();
+    const dialog = modalByTitle(page, 'Create Connection');
+    await expect(dialog.locator('textarea[placeholder*="OPENSSH PRIVATE KEY"]')).toBeVisible();
   });
 
   test('test connection button exists', async ({ page }) => {
