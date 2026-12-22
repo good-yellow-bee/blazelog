@@ -54,6 +54,8 @@ func TestShopLogs(t *testing.T) {
 		{"fpm log", "php", "[22-Dec-2026 20:50:04] NOTICE: fpm is running, pid 1", "fpm is running, pid 1", "", models.LevelInfo, nil},
 		{"fpm worker output", "php", `[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  x in /srv/x.php:3"`,
 			"x in /srv/x.php:3", "", models.LevelFatal, map[string]any{"pool": "www", "php_file": "/srv/x.php"}},
+		{"fpm last output of a child", "php", `[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  x in /srv/x.php:3", pipe is closed`,
+			"x in /srv/x.php:3", "", models.LevelFatal, nil},
 		{"fpm wrapped trace", "php", `[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught Boom: a "b" in /srv/x.php:3"
 [22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "Stack trace:"
 [22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "#0 /srv/x.php(6): deep('a "b"')"
@@ -134,6 +136,9 @@ func TestJSONWithoutLevelStartsNoEntry(t *testing.T) {
 	p := mustNew(t, "magento", nil).(MultiLineParser)
 	if p.IsStartOfEntry(`{"message":"Invalid token"}`) {
 		t.Error("a dumped answer of an API starts an entry")
+	}
+	if !p.IsStartOfEntry(`{"message":"boom","context":{"x":"[cut by blazelog: 9 bytes left out]`) {
+		t.Error("a record cut by the agent starts no entry")
 	}
 }
 

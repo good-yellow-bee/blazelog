@@ -23,7 +23,7 @@ var (
 	// [2024-01-24 10:00:00] channel.LEVEL: message {context} [extra], Monolog 1
 	// [2024-01-24T10:00:00.000000+00:00] channel.LEVEL: ..., Monolog 2 and 3
 	monologRegex = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)?)\] ([\w.-]+)\.(\w+): (.*)$`)
-	monologStart = regexp.MustCompile(`^(?:\[\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|\{"message":".*"level_name":)`)
+	monologStart = regexp.MustCompile(`^(?:\[\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|\{"message":".*"context":)`)
 )
 
 // monologParser reads logs written by the Monolog library, as text or as JSON lines.
@@ -334,7 +334,7 @@ func (p *monologParser) Type() models.LogType { return p.logType }
 // CanParse returns true if the line looks like a line written by Monolog.
 func (p *monologParser) CanParse(line string) bool {
 	if strings.HasPrefix(line, "{") {
-		return monologStart.MatchString(line)
+		return monologStart.MatchString(line) && strings.Contains(line, `"level_name":`)
 	}
 	return monologRegex.MatchString(line)
 }
