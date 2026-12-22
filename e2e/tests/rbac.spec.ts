@@ -12,12 +12,12 @@ test.describe('RBAC - Role-Based Access Control', () => {
 
     test('can access logs', async ({ page }) => {
       await page.goto('/logs');
-      await expect(page.locator('h1')).toContainText('Logs');
+      await expect(page.locator('h1')).toContainText('Log Viewer');
     });
 
     test('can access alerts settings', async ({ page }) => {
       await page.goto('/settings/alerts');
-      await expect(page.locator('h1')).toContainText('Alerts');
+      await expect(page.locator('h1')).toContainText('Alert Rules');
     });
 
     test('cannot access projects settings', async ({ page }) => {
@@ -54,7 +54,7 @@ test.describe('RBAC - Role-Based Access Control', () => {
 
     test('can access alerts settings', async ({ page }) => {
       await page.goto('/settings/alerts');
-      await expect(page.locator('h1')).toContainText('Alerts');
+      await expect(page.locator('h1')).toContainText('Alert Rules');
     });
 
     test('can create alerts', async ({ page }) => {
@@ -80,7 +80,7 @@ test.describe('RBAC - Role-Based Access Control', () => {
 
     test('can access all settings pages', async ({ page }) => {
       await page.goto('/settings/alerts');
-      await expect(page.locator('h1')).toContainText('Alerts');
+      await expect(page.locator('h1')).toContainText('Alert Rules');
 
       await page.goto('/settings/projects');
       await expect(page.locator('h1')).toContainText('Projects');
