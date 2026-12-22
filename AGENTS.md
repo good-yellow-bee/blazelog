@@ -12,12 +12,12 @@
 ## Build, Test, and Development Commands
 - `make build` builds all binaries into `build/` (`blazelog`, `blazelog-agent`, `blazelog-server`).
 - `make test` runs `go test -race` with coverage output at `coverage.out`.
-- `make lint` runs `go vet` and `golangci-lint` if installed.
+- `make lint` runs `go vet` and the pinned `golangci-lint`.
 - `make fmt` applies `gofmt` across the repo.
 - `make templ-generate` and `make web-build` regenerate Templ and Tailwind artifacts.
 - `make dev-web` runs Templ + Tailwind watchers for UI work.
 - Local run: `./build/blazelog-server --config configs/server.yaml`.
-- E2E: `cd e2e && npm install && npm test`.
+- E2E: `cd e2e && npm ci && cd .. && make build-server && ./scripts/run-e2e.sh`.
 
 ## Coding Style & Naming Conventions
 - Go code is formatted with `gofmt` (tabs, standard Go layout) and linted via `golangci-lint`.
@@ -27,7 +27,7 @@
 
 ## Testing Guidelines
 - Unit tests: `make test` or `go test ./internal/...`.
-- Integration tests (require ClickHouse): `go test -tags=integration ./...`.
+- Integration tests (require ClickHouse): `BLAZELOG_TEST_CLICKHOUSE=localhost:9000 make test-integration`.
 - Coverage HTML: `make test-coverage` generates `coverage.html`.
 
 ## Commit & Pull Request Guidelines

@@ -94,3 +94,11 @@ configs/server-dev.yaml
 
 # Generated Tailwind CSS
 web/static/css/output.css
+
+# Pinned build tools installed by make
+/.tools/
+
+# Node packages and Playwright output of the browser tests
+/e2e/node_modules/
+/e2e/playwright-report/
+/e2e/test-results/

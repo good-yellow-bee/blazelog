@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -368,7 +367,7 @@ func promptPassword(prompt string) (string, error) {
 	fmt.Print(prompt)
 
 	// Check if stdin is a terminal
-	fd := syscall.Stdin
+	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
 		// Read password without echo
 		passwordBytes, err := term.ReadPassword(fd)
