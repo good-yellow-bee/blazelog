@@ -129,7 +129,8 @@ func (a *Agent) sendOver(ctx context.Context, l *lane, client *Client) error {
 					sentEntries += len(part.entries)
 				}
 				batch.Entries = nil // they are on disk, no need to hold them in memory
-				sent[len(sent)-1].last, sent[len(sent)-1].batch = true, batch
+				lastSent := &sent[len(sent)-1]
+				lastSent.last, lastSent.batch = true, batch
 				sentBytes += batch.Size
 			}
 			idle = batch.Size == 0

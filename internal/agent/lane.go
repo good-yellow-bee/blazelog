@@ -43,6 +43,22 @@ func (l *lane) String() string {
 	return fmt.Sprintf("project %q", l.project)
 }
 
+// openLane opens the lane of a project with its buffer in dir.
+func openLane(project, dir string, bufCfg buffer.Config) (*lane, error) {
+	bufCfg.Dir = dir
+	buf, err := buffer.NewDiskBuffer(bufCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create buffer: %w", err)
+	}
+	return &lane{
+		project: project,
+		buffer:  buf,
+		entries: make(chan *models.LogEntry, 1000),
+		stored:  make(chan struct{}, 1),
+		freed:   make(chan struct{}, 1),
+	}, nil
+}
+
 // openLanes opens a lane for each project of the configuration. A project no longer
 // there keeps its lane as long as entries wait in it. The first lane belongs to the
 // agent's own project and has its buffer directly in the buffer directory.
@@ -54,27 +70,12 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 		}
 	}()
 
-	open := func(project, dir string) (*lane, error) {
-		laneCfg := bufCfg
-		laneCfg.Dir = dir
-		buf, err := buffer.NewDiskBuffer(laneCfg)
-		if err != nil {
-			return nil, fmt.Errorf("create buffer: %w", err)
-		}
-		l := &lane{
-			project: project,
-			buffer:  buf,
-			entries: make(chan *models.LogEntry, 1000),
-			stored:  make(chan struct{}, 1),
-			freed:   make(chan struct{}, 1),
-		}
-		lanes = append(lanes, l)
-		return l, nil
-	}
-
-	if _, err := open(cfg.ProjectID, bufCfg.Dir); err != nil {
+	own, err := openLane(cfg.ProjectID, bufCfg.Dir, bufCfg)
+	if err != nil {
 		return lanes, err
 	}
+	lanes = append(lanes, own)
+
 	folders := make(map[string]bool) // opened for the projects of the sources
 	named := make(map[string]bool)
 	for i := range cfg.Sources {
@@ -88,9 +89,11 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 		}
 		folder := laneDirPrefix + url.PathEscape(project)
 		folders[folder] = true
-		if _, err := open(project, filepath.Join(bufCfg.Dir, folder)); err != nil {
+		l, err := openLane(project, filepath.Join(bufCfg.Dir, folder), bufCfg)
+		if err != nil {
 			return lanes, err
 		}
+		lanes = append(lanes, l)
 	}
 
 	dirs, err := os.ReadDir(bufCfg.Dir)
@@ -107,20 +110,20 @@ func openLanes(cfg *Config, bufCfg buffer.Config) (lanes []*lane, err error) {
 		if err != nil {
 			return lanes, fmt.Errorf("folder %s in the buffer directory: %w", dir.Name(), err)
 		}
-		l, err := open(project, filepath.Join(bufCfg.Dir, dir.Name()))
+		l, err := openLane(project, filepath.Join(bufCfg.Dir, dir.Name()), bufCfg)
 		if err != nil {
 			return lanes, err
 		}
 		if l.buffer.Len() == 0 {
 			l.buffer.Close()
-			lanes = lanes[:len(lanes)-1]
 			continue
 		}
+		lanes = append(lanes, l)
 		leftOver++
 		log.Printf("[agent] %d entries of %s from an earlier configuration still wait on disk", l.buffer.Len(), l)
 	}
 	used := len(lanes)
-	if !named[cfg.ProjectID] && lanes[0].buffer.Len() == 0 {
+	if !named[cfg.ProjectID] && own.buffer.Len() == 0 {
 		used-- // without entries it opens no stream
 	}
 	if used > maxLanes {

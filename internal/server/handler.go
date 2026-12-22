@@ -169,8 +169,9 @@ func (h *Handler) Register(ctx context.Context, req *blazelogv1.RegisterRequest)
 	var refused []string
 	for _, src := range agent.Sources {
 		if _, err := identity.ResolveProject(src.ProjectId); err != nil {
-			refused = append(refused, fmt.Sprintf("source %q is refused: %v", src.Name, err))
-			log.Printf("agent %s: %s", identity.Name, refused[len(refused)-1])
+			refusal := fmt.Sprintf("source %q is refused: %v", src.Name, err)
+			refused = append(refused, refusal)
+			log.Printf("agent %s: %s", identity.Name, refusal)
 		}
 	}
 
@@ -226,11 +227,10 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 		log.Printf("stream started, active streams: %d", atomic.LoadInt32(&h.activeStreams))
 	}
 
-	ctx, cancel := context.WithCancel(stream.Context())
-	if _, err := h.authenticate(ctx); err != nil {
-		cancel()
+	if _, err := h.authenticate(stream.Context()); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithCancel(stream.Context())
 	lastRefusal := ""
 	received := make(chan receivedBatch, maxUnackedBatches)
 	ackErr := make(chan error, 1)
@@ -305,20 +305,23 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 			}
 			idleTimer.Reset(streamIdleTimeout)
 
-			next := receivedBatch{sequence: batch.Sequence, entries: len(batch.Entries)}
-			if err := h.admit(ctx, batch); status.Code(err) == codes.Unauthenticated {
+			err := h.admit(ctx, batch)
+			if status.Code(err) == codes.Unauthenticated {
 				return err
-			} else if err != nil {
+			}
+			next := receivedBatch{sequence: batch.Sequence, entries: len(batch.Entries)}
+			switch {
+			case err != nil:
 				next.result = failed(err)
 				if err.Error() != lastRefusal {
 					lastRefusal = err.Error()
 					log.Printf("refused entries, the agent keeps them: %s", lastRefusal)
 				}
-			} else if len(batch.Entries) > maxBatchSize {
+			case len(batch.Entries) > maxBatchSize:
 				next.result = failed(fmt.Errorf("batch size %d exceeds maximum %d", len(batch.Entries), maxBatchSize))
 				next.refused = true
 				log.Printf("refused a batch from agent %s: %d entries, maximum %d", batch.AgentId, len(batch.Entries), maxBatchSize)
-			} else {
+			default:
 				next.result = h.processor.ProcessBatch(batch)
 			}
 
