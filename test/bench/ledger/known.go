@@ -53,7 +53,7 @@ func CheckKinds(known map[string][]string) error {
 func Verdict(res Result, expected []string) (verdict string, red bool) {
 	kinds := res.Kinds()
 	for _, kind := range kinds {
-		if !slices.Contains(expected, kind) && !(kind == "lost" && slices.Contains(expected, lostAll)) {
+		if !slices.Contains(expected, kind) && (kind != "lost" || !slices.Contains(expected, lostAll)) {
 			return "FAILED", true
 		}
 	}
