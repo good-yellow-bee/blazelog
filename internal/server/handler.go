@@ -322,6 +322,7 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 				next.refused = true
 				log.Printf("refused a batch from agent %s: %d entries, maximum %d", batch.AgentId, len(batch.Entries), maxBatchSize)
 			default:
+				lastRefusal = ""
 				next.result = h.processor.ProcessBatch(batch)
 			}
 

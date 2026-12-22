@@ -48,6 +48,7 @@ func (h *Handler) authenticate(ctx context.Context) (*models.Agent, error) {
 
 // refuse logs why a call is refused, not more often than refusalLog allows.
 func (h *Handler) refuse(ctx context.Context, reason string) error {
+	metrics.GRPCKeyRefusals.Inc()
 	if h.refusalLog.Allow() {
 		from := "unknown address"
 		if p, ok := peer.FromContext(ctx); ok {

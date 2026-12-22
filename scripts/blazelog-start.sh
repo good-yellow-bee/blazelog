@@ -73,9 +73,10 @@ fi
 if [ "$START_AGENT" = "true" ]; then
     # Register the agent once, in a project named dev
     if [ "$AGENT_CONFIG" = "configs/agent-local.yaml" ] && [ ! -s data/agent-key ]; then
-        blazectl() { ./build/blazectl "$@" --db data/blazelog.db; }
+        blazectl() { ./build/blazelog "$@" --db data/blazelog.db; }
         blazectl project show --name dev > /dev/null 2>&1 || blazectl project create --name dev > /dev/null
-        (umask 077 && blazectl agent create --name dev --project dev > data/agent-key)
+        key=$(blazectl agent create --name dev --project dev 2> /dev/null || blazectl agent renew-key --name dev)
+        (umask 077 && echo "$key" > data/agent-key)
     fi
 
     # Start agent

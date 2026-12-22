@@ -990,10 +990,10 @@ paths:
               properties:
                 name:
                   type: string
-                  maxLength: 128
+                  maxLength: 128  # bytes
                 id:
                   type: string
-                  maxLength: 128
+                  maxLength: 128  # bytes
                   description: Optional, to keep the ID of an agent that already sends logs
                 project_ids:
                   type: array

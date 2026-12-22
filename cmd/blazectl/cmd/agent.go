@@ -28,6 +28,7 @@ these projects. Changes work at once, also for connected agents.
 These commands operate directly on the database file.
 
 Examples:
+  umask 077  # nobody else can read the key files
   blazectl agent create --name shop1 --project my-shop > shop1.key
   blazectl agent list
   blazectl agent set-projects --name shop1 --project my-shop --project my-other-shop
@@ -201,6 +202,8 @@ func resolveAgent(ctx context.Context, repo storage.AgentRepository) (*models.Ag
 	var agent *models.Agent
 	var err error
 	switch {
+	case agentID != "" && agentName != "":
+		return nil, fmt.Errorf("specify --name or --id, not both")
 	case agentID != "":
 		agent, err = repo.GetByID(ctx, agentID)
 	case agentName != "":

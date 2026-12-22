@@ -34,7 +34,7 @@ func NewAgent(id, name string, projectIDs []string) (*Agent, string, error) {
 		return nil, "", errors.New("name is required")
 	}
 	if len(name) > maxAgentTextLen || len(id) > maxAgentTextLen {
-		return nil, "", fmt.Errorf("name and id must be %d characters or less", maxAgentTextLen)
+		return nil, "", fmt.Errorf("name and id must be %d bytes or less", maxAgentTextLen)
 	}
 	if len(projectIDs) == 0 {
 		return nil, "", errors.New("at least one project is required")

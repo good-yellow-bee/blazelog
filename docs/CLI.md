@@ -164,7 +164,8 @@ blazectl project remove-member --id <project-id> --user-id <user-id>
 An agent authenticates with its key and stores entries only in its projects. Projects are given by name or ID. Changes work at once, also for connected agents.
 
 ```bash
-# Prints the key once, to standard output
+# Prints the key once, to standard output. umask 077: nobody else can read the file
+umask 077
 blazectl agent create --name shop1 --project shop-a [--project shop-b] [--id <ID>] > blazelog-key
 
 blazectl agent list

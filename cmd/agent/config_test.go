@@ -66,6 +66,40 @@ labels:
 	}
 }
 
+func TestAgentConfig(t *testing.T) {
+	configFile := filepath.Join(t.TempDir(), "agent.yaml")
+	content := `
+server:
+  address: "server:9443"
+  tls: {ca_file: "ca.crt"}
+agent: {id: "a", project_id: "shop-a", key_file: "key"}
+sources:
+  - {name: "one", type: "nginx", path: "one.log"}
+  - {name: "two", type: "nginx", path: "two.log", project_id: "shop-b"}
+`
+	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BLAZELOG_AGENT_KEY", "from the environment")
+	cfg, err := LoadConfig(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := cfg.agentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != "a" || got.ProjectID != "shop-a" || got.Sources[0].ProjectID != "" || got.Sources[1].ProjectID != "shop-b" {
+		t.Errorf("ID and projects not taken over: %+v", got)
+	}
+	if got.Key.File != "key" || got.Key.Value != "from the environment" {
+		t.Errorf("key not taken over: %q", got.Key.File)
+	}
+	if got.TLS == nil || got.TLS.CAFile != "ca.crt" || got.TLS.CertFile != "" {
+		t.Errorf("TLS with the key alone: %+v", got.TLS)
+	}
+}
+
 func TestLoadConfigStartAt(t *testing.T) {
 	for value, ok := range map[string]bool{"beginning": true, "end": true, "start": false} {
 		configFile := filepath.Join(t.TempDir(), "agent.yaml")

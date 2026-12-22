@@ -149,7 +149,7 @@ Default configuration (server can override via StreamConfig):
 ### Entry IDs
 
 - The agent makes the ID from its own ID, the source, the file's identity and the position in the file, so an entry read or sent again has the same ID
-- The server stores an entry only if the same registered agent has not stored one with its ID yet
+- The server stores the entry under an ID made from the registered agent and this one, and only if that is not in the table yet. So the IDs of different agents never meet
 - Entries without an ID, from older agents, get one from the server. Such agents do not resend, so the server acknowledges their batches at once and keeps them in memory until they are stored
 - Changing an agent's `id` changes the IDs of entries it reads from then on; entries in its disk buffer keep theirs
 
@@ -242,7 +242,7 @@ with one batch after 1 to 10 seconds until the server stores entries again.
 ## Security
 
 - Every call carries the agent's key as metadata: `authorization: Bearer <key>`. Without a valid key it ends with `UNAUTHENTICATED`.
-- The key needs TLS. Client certificates (mTLS) can be required in addition.
+- The key travels over TLS, unless TLS is turned off for a local trial. Client certificates (mTLS) can be required in addition.
 - The key decides which agent is speaking; `agent_id` in a message does not.
 - Key and projects are checked for every batch, so a change works on an open stream too.
 

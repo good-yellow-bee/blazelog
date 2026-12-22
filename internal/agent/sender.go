@@ -41,9 +41,11 @@ var ackTimeout = 2 * time.Minute
 type sentBatch struct {
 	sequence uint64
 	entries  int
-	last     bool         // the last one sent of the buffer's batch
-	batch    buffer.Batch // the buffer's batch, only on the last one
+	batch    buffer.Batch
 }
+
+// errReadBuffer is a failure of the disk, not of the connection.
+var errReadBuffer = errors.New("cannot read the disk buffer")
 
 // sendEntries sends the buffered entries of a lane until ctx ends, over one connection
 // after another.
@@ -59,7 +61,13 @@ func (a *Agent) sendEntries(ctx context.Context, l *lane) {
 		case l.buffer.Len() > 0:
 			err := a.sendOver(ctx, l, client)
 			// The server ends a stream that was quiet for some minutes: only open a new one.
-			if status.Code(err) != codes.DeadlineExceeded && ctx.Err() == nil {
+			switch {
+			case status.Code(err) == codes.DeadlineExceeded || ctx.Err() != nil:
+			case errors.Is(err, errReadBuffer):
+				log.Printf("[agent] ERROR: entries of %s wait on disk: %v", l, err)
+				atomic.AddUint64(&a.errorCount, 1)
+				wait = retryMax
+			default:
 				log.Printf("[agent] connection to the server failed, %d entries of %s wait on disk: %v", l.buffer.Len(), l, err)
 				atomic.AddUint64(&a.errorCount, 1)
 				broken = client
@@ -114,23 +122,20 @@ func (a *Agent) sendOver(ctx context.Context, l *lane, client *Client) error {
 		if !idle {
 			batch, err := l.buffer.Next(batchSize, maxBatchBytes)
 			if err != nil {
-				return fmt.Errorf("read buffer: %w", err)
+				return fmt.Errorf("%w: %w", errReadBuffer, err)
 			}
 			if len(batch.Entries) > 0 {
 				if len(sent) == 0 {
 					overdue.Reset(ackTimeout)
 				}
-				for _, part := range a.byProject(l, batch.Entries) {
-					sequence, err := stream.Send(part.project, part.entries)
-					if err != nil {
-						return streamError(err, responses, errs)
-					}
-					sent = append(sent, sentBatch{sequence: sequence, entries: len(part.entries)})
-					sentEntries += len(part.entries)
+				sequence, err := stream.Send(l.project, batch.Entries)
+				if err != nil {
+					return streamError(err, responses, errs)
 				}
+				count := len(batch.Entries)
 				batch.Entries = nil // they are on disk, no need to hold them in memory
-				lastSent := &sent[len(sent)-1]
-				lastSent.last, lastSent.batch = true, batch
+				sent = append(sent, sentBatch{sequence: sequence, entries: count, batch: batch})
+				sentEntries += count
 				sentBytes += batch.Size
 			}
 			idle = batch.Size == 0
@@ -192,9 +197,6 @@ func (a *Agent) sendOver(ctx context.Context, l *lane, client *Client) error {
 				log.Printf("[agent] ERROR: the server refused %d entries for good, %d since start: %s", batch.entries, total, resp.Error)
 			} else {
 				atomic.AddUint64(&a.entriesSent, uint64(batch.entries))
-			}
-			if !batch.last {
-				continue
 			}
 			if l.refusal.Swap(nil) != nil {
 				log.Printf("[agent] the server takes entries of %s again", l)

@@ -103,7 +103,7 @@ Log File → Tailer → Parser → Buffer → gRPC Stream → Server
 3. **Buffer** writes entries to the agent's disk (after 1 second at the latest, sooner at 1000 entries or 4 MB), then the read position is saved
 4. **gRPC Stream** sends LogBatch to server, a stream and a disk buffer for each project. The server checks the agent's key and project for every batch
 5. **Batch Writer** (`internal/storage/log_buffer.go`) joins the batches of all agents (1000 rows or 5 seconds)
-6. **ClickHouse** stores logs with MergeTree engine; entries the same agent has stored already are left out
+6. **ClickHouse** stores logs with MergeTree engine; entries stored already are left out
 7. The server acknowledges the batch, and the agent removes it from its disk
 
 ### Log Ingestion (SSH Mode)
@@ -204,7 +204,7 @@ TTL _date + INTERVAL 30 DAY DELETE;
 - Batches inserts for efficiency (1000 rows or 5 seconds)
 - Uses ClickHouse's batch insert API
 - If an insert fails, the batches go back to their agents, which keep them on disk and send them again
-- Looks up the agent's entry IDs before each insert, so entries sent again are stored once. This needs one server per table
+- Stores an entry under an ID made from the registered agent and the ID the agent gave it, and looks these up before each insert, so entries sent again are stored once. This needs one server per table
 
 ---
 

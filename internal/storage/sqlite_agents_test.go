@@ -83,6 +83,10 @@ func TestAgentRepo(t *testing.T) {
 	if got, _ := repo.GetByKeyHash(ctx, models.HashAgentKey(oldKey)); got != nil {
 		t.Error("the old key still works")
 	}
+	if err := store.Projects().Delete(ctx, "c"); err != nil {
+		t.Fatal(err)
+	}
+	projects() // still registered, without a project
 
 	if err := repo.Delete(ctx, agent.ID); err != nil {
 		t.Fatal(err)

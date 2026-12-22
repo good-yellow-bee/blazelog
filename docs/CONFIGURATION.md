@@ -191,7 +191,7 @@ reliability:
   buffer_dir: "/var/lib/blazelog/buffer"
 
   # Entries waiting for the server. When this is reached, nothing is dropped: reading waits.
-  # Plan three times this size of free disk, the file is rewritten now and then
+  # Counts for each project of the agent. Plan three times this size of free disk for each, the file is rewritten now and then
   buffer_max_size: "100MB"  # default
 
 # Log sources to collect

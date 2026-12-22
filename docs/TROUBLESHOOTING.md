@@ -219,7 +219,8 @@ server:
 
 ### Agent Key Refused
 
-**Symptom:** "unknown agent key" or "the agent sent no key" in both logs
+**Symptom:** "unknown agent key" in both logs, "the agent has no key" or "read agent key" in the
+agent's, or "the agent sent no key" in the server's (an agent of an older version)
 
 Every agent authenticates with a key of its own, see [Agents](DEPLOYMENT.md#agents). The
 entries wait in the agent's disk buffer until the key is right; nothing is lost.

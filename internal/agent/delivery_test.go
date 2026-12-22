@@ -428,7 +428,14 @@ func TestAgent_StopWhileBufferIsFull(t *testing.T) {
 }
 
 func TestAgent_CrashBeforePositionsAreSaved(t *testing.T) {
+	for name, project := range map[string]string{"the agent's project": "", "a project of the source": "shop-b"} {
+		t.Run(name, func(t *testing.T) { crashBeforePositionsAreSaved(t, project) })
+	}
+}
+
+func crashBeforePositionsAreSaved(t *testing.T, project string) {
 	a := newTestAgent(t, freeAddr(t))
+	a.cfg.Sources[0].ProjectID = project
 	positions := filepath.Join(a.cfg.BufferDir, "positions.json")
 	a.start(t)
 	a.write(t, 0, 10)

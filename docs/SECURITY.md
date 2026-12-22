@@ -73,7 +73,7 @@
 - Authentication: a key per agent, and mTLS (mutual TLS) unless `client_ca_file` is empty
 - Authorization: an agent stores entries only in its own projects
 - The server keeps only a hash of each key
-- Client verification: Required when TLS enabled
+- Client certificates: required when `client_ca_file` is set
 
 ### HTTP API
 

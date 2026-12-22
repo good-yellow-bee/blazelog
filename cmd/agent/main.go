@@ -78,52 +78,9 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Build agent config
-	sources := make([]agent.SourceConfig, len(cfg.Sources))
-	for i, src := range cfg.Sources {
-		sources[i] = agent.SourceConfig{
-			Name:      src.Name,
-			Type:      src.Type,
-			Path:      src.Path,
-			Follow:    src.Follow,
-			ProjectID: src.ProjectID,
-			StartAt:   src.StartAt,
-		}
-	}
-
-	bufferMaxSize, err := parseBufferSize(cfg.Reliability.BufferMaxSize)
+	agentCfg, err := cfg.agentConfig()
 	if err != nil {
-		return fmt.Errorf("reliability.buffer_max_size: %w", err)
-	}
-
-	agentCfg := &agent.Config{
-		ID:            cfg.Agent.ID,
-		Name:          cfg.Agent.Name,
-		ProjectID:     cfg.Agent.ProjectID,
-		Key:           agent.Key{File: cfg.Agent.KeyFile, Value: os.Getenv("BLAZELOG_AGENT_KEY")},
-		ServerAddress: cfg.Server.Address,
-		BatchSize:     cfg.Agent.BatchSize,
-		FlushInterval: cfg.Agent.FlushInterval,
-		Sources:       sources,
-		Labels:        cfg.Labels,
-		Verbose:       verbose,
-
-		// Reliability settings
-		BufferDir:         cfg.Reliability.BufferDir,
-		BufferMaxSize:     bufferMaxSize,
-		HeartbeatInterval: cfg.Reliability.HeartbeatInterval,
-		ReconnectInitial:  cfg.Reliability.ReconnectInitial,
-		ReconnectMax:      cfg.Reliability.ReconnectMax,
-	}
-
-	// Configure TLS if enabled
-	if cfg.Server.TLS.Enabled {
-		agentCfg.TLS = &agent.TLSConfig{
-			CertFile:           cfg.Server.TLS.CertFile,
-			KeyFile:            cfg.Server.TLS.KeyFile,
-			CAFile:             cfg.Server.TLS.CAFile,
-			InsecureSkipVerify: cfg.Server.TLS.InsecureSkipVerify,
-		}
+		return err
 	}
 
 	// Create agent
@@ -156,4 +113,55 @@ func runAgent(cmd *cobra.Command, args []string) error {
 
 	log.Printf("agent stopped")
 	return nil
+}
+
+// agentConfig returns the settings of the agent itself.
+func (c *Config) agentConfig() (*agent.Config, error) {
+	sources := make([]agent.SourceConfig, len(c.Sources))
+	for i, src := range c.Sources {
+		sources[i] = agent.SourceConfig{
+			Name:      src.Name,
+			Type:      src.Type,
+			Path:      src.Path,
+			Follow:    src.Follow,
+			ProjectID: src.ProjectID,
+			StartAt:   src.StartAt,
+		}
+	}
+
+	bufferMaxSize, err := parseBufferSize(c.Reliability.BufferMaxSize)
+	if err != nil {
+		return nil, fmt.Errorf("reliability.buffer_max_size: %w", err)
+	}
+
+	agentCfg := &agent.Config{
+		ID:            c.Agent.ID,
+		Name:          c.Agent.Name,
+		ProjectID:     c.Agent.ProjectID,
+		Key:           agent.Key{File: c.Agent.KeyFile, Value: os.Getenv("BLAZELOG_AGENT_KEY")},
+		ServerAddress: c.Server.Address,
+		BatchSize:     c.Agent.BatchSize,
+		FlushInterval: c.Agent.FlushInterval,
+		Sources:       sources,
+		Labels:        c.Labels,
+		Verbose:       verbose,
+
+		// Reliability settings
+		BufferDir:         c.Reliability.BufferDir,
+		BufferMaxSize:     bufferMaxSize,
+		HeartbeatInterval: c.Reliability.HeartbeatInterval,
+		ReconnectInitial:  c.Reliability.ReconnectInitial,
+		ReconnectMax:      c.Reliability.ReconnectMax,
+	}
+
+	// Configure TLS if enabled
+	if c.Server.TLS.Enabled {
+		agentCfg.TLS = &agent.TLSConfig{
+			CertFile:           c.Server.TLS.CertFile,
+			KeyFile:            c.Server.TLS.KeyFile,
+			CAFile:             c.Server.TLS.CAFile,
+			InsecureSkipVerify: c.Server.TLS.InsecureSkipVerify,
+		}
+	}
+	return agentCfg, nil
 }

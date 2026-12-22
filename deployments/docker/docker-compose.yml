@@ -3,6 +3,7 @@
 #
 #   ./setup.sh                                          secrets and certificates (once)
 #   docker compose up -d --build --wait                 server and database
+#   ./setup.sh --agent-key agent my-shop                project and key for the agent (once)
 #   docker compose --profile agent up -d --build --wait also the agent that reads ./logs
 #
 # Settings: .env (written by setup.sh) and config/.

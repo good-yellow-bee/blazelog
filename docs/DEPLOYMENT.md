@@ -68,11 +68,11 @@ Every agent has a key of its own and one or more projects. The server stores its
 | New key, the old one stops working | `docker compose exec -T server /blazelog agent renew-key --name shop1` |
 | Remove | `docker compose exec server /blazelog agent remove --name shop1` |
 
-Changes work at once, also for a connected agent. The agent reads its key from the file in `agent.key_file` at every connection, so a corrected file needs no restart. Without `key_file` it takes the variable `BLAZELOG_AGENT_KEY`.
+Changes work at once, also for a connected agent. The agent reads its key from the file in `agent.key_file` for every call, so a corrected file needs no restart. Without `key_file` it takes the variable `BLAZELOG_AGENT_KEY`.
 
 **Several shops with one agent:** give the agent all their projects and set `project_id` for each source in `agent.yaml`. The IDs are in `agent list`. An agent with one project needs no `project_id`.
 
-**When something is wrong**, both logs say why: an unknown key, or a source whose project is not one of the agent's. The entries wait in the agent's disk buffer, each project in its own, and are sent after you correct the key, the projects or `project_id`. Other projects go on meanwhile. After a change of `project_id` and a restart, waiting entries go to the project the source has then. When a buffer reaches `buffer_max_size`, reading that project's files pauses.
+**When something is wrong**, both logs say why: an unknown key, or a source whose project is not one of the agent's. The entries wait in the agent's disk buffer, each project in its own, and are sent after you correct the key, the projects or `project_id`. Other projects go on meanwhile. After a change of `project_id` and a restart, waiting entries go to the project the source has then, and entries of a source no longer in the file to the one it had. `buffer_max_size` counts for each project; when a buffer reaches it, reading that project's files pauses.
 
 **Certificate or key only:** the documented install uses both. To use the key alone, still encrypted, leave `server.tls.client_ca_file` empty on the server, and `cert_file` and `key_file` under `server.tls` on the agent.
 
@@ -179,7 +179,7 @@ The log table does not change, so you can install the older version again. An ol
 
 ### From a version without agent keys
 
-Agents authenticate with a key, so every agent needs one after this update, and the new agent version. Until then the server stores nothing from it, so plan both for the same time. The database gets its new tables by itself at the first start. (1) Update the server. (2) For each agent, create a key: `docker compose exec -T server /blazelog agent create --name shop1 --project my-shop > blazelog-key`. If `agent.id` is set in its `agent.yaml`, leave it there and add `--id <that ID>`, so old and new entries show the same agent. (3) Put the file next to the agent's certificates, readable only by the user the agent runs as (1000 in Docker), and set `agent.key_file` to its path as the agent sees it. (4) If `project_id` is set, check that it is the ID of a project from step 2; with several projects set it for each source. (5) Update and restart the agent. Its log says `cannot connect` or names a refused source if something is still wrong; the entries wait on its disk meanwhile. Entries stored without a project before the update stay as they are.
+Agents authenticate with a key, so every agent needs one after this update, and the new agent version. Until then the server stores nothing from it, so plan both for the same time. The database gets its new tables by itself at the first start. (1) Update the server. (2) Create the project if there is none yet (`docker compose exec server /blazelog project list`, `... project create --name my-shop`), then a key for each agent: `docker compose exec -T server /blazelog agent create --name shop1 --project my-shop > blazelog-key` (after `umask 077`, so nobody else can read it). If `agent.id` is set in its `agent.yaml`, leave it there and add `--id <that ID>`; else, if there is a file `agent_id` in its `buffer_dir`, add the ID from it, so old and new entries show the same agent. (3) Put the file next to the agent's certificates, readable only by the user the agent runs as (1000 in Docker), and set `agent.key_file` to its path as the agent sees it. (4) If `project_id` is set, check that it is the ID of a project from step 2; with several projects set it for each source. (5) Update and restart the agent. Its log says `cannot connect` or names a refused source if something is still wrong; the entries wait on its disk meanwhile. Entries stored without a project before the update stay as they are.
 
 ### From a version before encryption by default
 
@@ -329,6 +329,7 @@ Available metrics:
 - `blazelog_grpc_streams_active` - Active agent connections
 - `blazelog_grpc_batches_total` - Log batches stored
 - `blazelog_grpc_entries_total` - Log entries stored
+- `blazelog_grpc_key_refusals_total` - Calls refused because of the agent's key
 - `blazelog_grpc_project_refusals_total` - Batches not stored because of their project
 - `blazelog_buffer_pending_entries` - Pending buffer entries
 - `blazelog_storage_query_duration_seconds` - Storage query latency

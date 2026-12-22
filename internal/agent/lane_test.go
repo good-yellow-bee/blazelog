@@ -124,6 +124,63 @@ func TestAgent_EntriesOfARemovedSourceKeepTheirProject(t *testing.T) {
 	}
 }
 
+func TestAgent_EntriesOfARemovedSourceKeepTheProjectTheAgentHad(t *testing.T) {
+	server := newStoreServer()
+	addr, _ := server.serve(t, "127.0.0.1:0")
+	server.setAnswer(refuseProject("shop-a"))
+	a := newTestAgent(t, addr)
+	second := a.twoShops(t, "", "")
+	a.cfg.ProjectID = "shop-a"
+	a.start(t)
+	a.write(t, 0, 20)
+	a.writeTo(t, second, 1000, 1030)
+	eventually(t, "50 entries are on disk", func() bool { return a.BufferLen() == 50 })
+	a.stop()
+
+	a.cfg.Sources = a.cfg.Sources[:1]
+	a.cfg.ProjectID = "shop-b"
+	for range 2 { // the second start finds them sorted
+		a.start(t)
+		eventually(t, "the entries of the source left are stored", func() bool { return server.count() == 20 && a.BufferLen() == 30 })
+		a.stop()
+	}
+	server.setAnswer(nil)
+	a.start(t)
+	eventually(t, "all are stored", func() bool { return server.count() == 50 && a.BufferLen() == 0 })
+	server.expectOnce(t)
+	if first, second := server.projectOf("entry 5"), server.projectOf("entry 1005"); first != "shop-b" || second != "shop-a" {
+		t.Errorf("stored in %q and %q, want shop-b and shop-a", first, second)
+	}
+}
+
+func TestAgent_ARefusedNewProjectLeavesTheOldOneGoing(t *testing.T) {
+	server := newStoreServer()
+	addr, _ := server.serve(t, "127.0.0.1:0")
+	server.setAnswer(refuseProject("shop-a"))
+	a := newTestAgent(t, addr)
+	second := a.twoShops(t, "", "")
+	a.cfg.ProjectID = "shop-a"
+	a.start(t)
+	for i := range 5 { // the two sources take turns in the buffer
+		a.write(t, 10*i, 10*i+10)
+		a.writeTo(t, second, 1000+10*i, 1010+10*i)
+		eventually(t, "the entries are on disk", func() bool { return a.BufferLen() == 20*(i+1) })
+	}
+	a.stop()
+
+	a.cfg.Sources[1].ProjectID = "shop-b"
+	server.setAnswer(refuseProject("shop-b"))
+	a.start(t)
+	a.write(t, 50, 80)
+	eventually(t, "only the refused project waits", func() bool { return server.count() == 80 && a.BufferLen() == 50 })
+	server.setAnswer(nil)
+	eventually(t, "all are stored", func() bool { return server.count() == 130 && a.BufferLen() == 0 })
+	server.expectOnce(t)
+	if first, second := server.projectOf("entry 45"), server.projectOf("entry 1045"); first != "shop-a" || second != "shop-b" {
+		t.Errorf("stored in %q and %q, want shop-a and shop-b", first, second)
+	}
+}
+
 func TestAgent_WaitingEntriesAreSentWhenTheirProjectBecomesTheAgentsOwn(t *testing.T) {
 	server := newStoreServer()
 	addr, _ := server.serve(t, "127.0.0.1:0")
@@ -153,7 +210,16 @@ func TestNew_RefusesMoreProjectsThanAServerTakesStreams(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%d projects: %v", maxLanes, err)
 	}
+	if err := agent.lanes[0].buffer.Write([][]byte{[]byte("\x22\x04gone")}, nil); err != nil { // source "gone"
+		t.Fatal(err)
+	}
 	closeLanes(agent.lanes)
+	if _, err := New(&a.cfg); err == nil || !strings.Contains(err.Error(), "91 projects") {
+		t.Errorf("%d projects and waiting entries of another: %v, want an error with the number", maxLanes, err)
+	}
+	if err := os.Remove(filepath.Join(a.cfg.BufferDir, "buffer.dat")); err != nil {
+		t.Fatal(err)
+	}
 
 	a.cfg.Sources = append(a.cfg.Sources, SourceConfig{Name: "last", Type: "magento", Path: a.log, ProjectID: "one-too-many"})
 	if _, err := New(&a.cfg); err == nil || !strings.Contains(err.Error(), "91 projects") {

@@ -55,11 +55,13 @@ if [ "${1:-}" = "--agent-key" ]; then
         exit 1
     fi
     blazelog() { docker compose exec -T server /blazelog "$@"; }
-    blazelog project show --name "$PROJECT" >/dev/null 2>&1 || blazelog project create --name "$PROJECT"
+    blazelog project show --name "$PROJECT" >/dev/null 2>&1 || blazelog project show --id "$PROJECT" >/dev/null 2>&1 || blazelog project create --name "$PROJECT"
     umask 077
     key=$(blazelog agent create --name "$AGENT" --project "$PROJECT")
     printf '%s\n' "$key" > "certs/$AGENT/blazelog-key"
-    in_server_image 'chown 1000 "$AGENT/blazelog-key"' # user of the agent image
+    if [ "$AGENT" = agent ]; then # runs here: the user of the agent image has to read it
+        in_server_image 'chown 1000 "$AGENT/blazelog-key"'
+    fi
     echo "certs/$AGENT/blazelog-key is ready"
     exit 0
 fi
@@ -134,7 +136,8 @@ in_server_image '
     issue agent agent agent
     chown -R "$OWNER" ca server agent
     chown 65532 server/*.key # user of the server image
-    chown 1000 agent/*.key   # user of the agent image'
+    chown 1000 agent/*.key   # user of the agent image
+    [ ! -f agent/blazelog-key ] || chown 1000 agent/blazelog-key'
 
 echo
 echo "Ready. Next: docker compose up -d --build --wait"

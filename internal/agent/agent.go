@@ -51,7 +51,6 @@ type Agent struct {
 	connMgr     *ConnManager
 	heartbeater *Heartbeater
 	lanes       []*lane
-	projects    map[string]string // source name to project
 	positions   *position.Store
 	collectors  []*Collector
 
@@ -131,20 +130,18 @@ func New(cfg *Config) (*Agent, error) {
 			}
 		}
 	}
+	if lanes, err = sortEntries(cfg, bufCfg, lanes); err != nil {
+		return fail(err)
+	}
 	if cfg.ID == "" {
 		if cfg.ID, err = savedAgentID(filepath.Join(bufCfg.Dir, "agent_id")); err != nil {
 			return fail(err)
 		}
 	}
 
-	projects := make(map[string]string, len(cfg.Sources))
-	for i := range cfg.Sources {
-		projects[cfg.Sources[i].Name] = cfg.projectOf(&cfg.Sources[i])
-	}
 	return &Agent{
 		config:    cfg,
 		lanes:     lanes,
-		projects:  projects,
 		positions: positions,
 	}, nil
 }

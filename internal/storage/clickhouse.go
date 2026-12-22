@@ -260,7 +260,7 @@ type clickhouseLogRepo struct {
 	settled  bool // no insert with an unknown outcome is left, under insertMu
 }
 
-// InsertBatch stores the entries that the same agent has not stored yet, so a batch
+// InsertBatch stores the entries whose ID is not in the table yet, so a batch
 // can be repeated after any error. It relies on being the table's only writer:
 // calls run one at a time.
 func (r *clickhouseLogRepo) InsertBatch(ctx context.Context, entries []*LogRecord) error {
@@ -324,25 +324,20 @@ func (r *clickhouseLogRepo) awaitRunningInserts(ctx context.Context) error {
 	}
 }
 
-// entryKey identifies an entry. The agent sends the ID, the server knows the agent: an
-// ID used by one agent says nothing about the entries of another.
-type entryKey struct{ agentID, id string }
-
-// withoutStored returns the entries that are neither in the table nor repeated in the batch.
+// withoutStored returns the entries whose ID is neither in the table nor repeated in the batch.
 func (r *clickhouseLogRepo) withoutStored(ctx context.Context, entries []*LogRecord) ([]*LogRecord, error) {
-	sent, err := ext.NewTable("sent", ext.Column("ts", "DateTime64(3, 'UTC')"), ext.Column("id", "UUID"), ext.Column("agent", "String"))
+	sent, err := ext.NewTable("sent", ext.Column("ts", "DateTime64(3, 'UTC')"), ext.Column("id", "UUID"))
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[entryKey]bool, len(entries))
+	seen := make(map[string]bool, len(entries))
 	var first, last time.Time
 	for _, entry := range entries {
-		key := entryKey{entry.AgentID, entry.ID}
-		if entry.ID == "" || seen[key] {
+		if entry.ID == "" || seen[entry.ID] {
 			continue
 		}
-		seen[key] = true
-		if err := sent.Append(entry.Timestamp, entry.ID, entry.AgentID); err != nil {
+		seen[entry.ID] = true
+		if err := sent.Append(entry.Timestamp, entry.ID); err != nil {
 			return nil, err
 		}
 		if first.IsZero() || entry.Timestamp.Before(first) {
@@ -358,20 +353,20 @@ func (r *clickhouseLogRepo) withoutStored(ctx context.Context, entries []*LogRec
 
 	// A repeated entry has the same timestamp, which lets the primary key narrow the search.
 	rows, err := r.db.QueryContext(clickhouse.Context(ctx, clickhouse.WithExternalTable(sent)), `
-		SELECT agent_id, toString(id) FROM logs
+		SELECT toString(id) FROM logs
 		WHERE timestamp >= fromUnixTimestamp64Milli(?) AND timestamp <= fromUnixTimestamp64Milli(?)
-			AND (timestamp, id, agent_id) IN (SELECT ts, id, agent FROM sent)
+			AND (timestamp, id) IN (SELECT ts, id FROM sent)
 	`, first.UnixMilli(), last.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var key entryKey
-		if err := rows.Scan(&key.agentID, &key.id); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		delete(seen, key)
+		delete(seen, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -379,10 +374,9 @@ func (r *clickhouseLogRepo) withoutStored(ctx context.Context, entries []*LogRec
 
 	fresh := make([]*LogRecord, 0, len(entries))
 	for _, entry := range entries {
-		key := entryKey{entry.AgentID, entry.ID}
-		if entry.ID == "" || seen[key] {
+		if entry.ID == "" || seen[entry.ID] {
 			fresh = append(fresh, entry)
-			delete(seen, key)
+			delete(seen, entry.ID)
 		}
 	}
 	return fresh, nil
