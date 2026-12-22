@@ -21,12 +21,10 @@ import (
 )
 
 const (
-	closeAfter    = 10 * time.Minute // a file this long without new data is closed, but still checked
-	rotationAfter = 2 * time.Second  // how long after a rotation missed files are searched
-	missingAfter  = time.Second      // a file is missing for a moment in each rotation
-	listTries     = 3                // a file that is being renamed can be absent from a directory listing
+	rotationAfter = 2 * time.Second // how long after a rotation missed files are searched
+	missingAfter  = time.Second     // a file is missing for a moment in each rotation
+	listTries     = 3               // a file that is being renamed can be absent from a directory listing
 	listPause     = 10 * time.Millisecond
-	copyAfter     = 10 * time.Second // how long a file may look like an unfinished copy of another
 )
 
 var errNoFile = errors.New("no such file yet, waiting for it")
@@ -47,10 +45,11 @@ type reader struct {
 	replaced  []*replacedContent
 	rotations []rotation
 	notFound  map[position.FileID]bool // saved contents the last prune did not find
-	unsure    map[string]time.Time     // possible copies still being written, by path
+	unsure    map[string]unfinished    // possible copies still being written, by path
 	nextGen   map[position.FileID]int  // by file without its generation
 
 	seen     map[string]time.Time // Position.Seen by path
+	since    time.Time            // stands in for paths not in seen: files changed before are not ours
 	links    map[string]string    // where paths that are symbolic links lead
 	reported map[string]string    // current problem by path
 	missing  map[string]time.Time // patterns without a file, since when
@@ -65,6 +64,12 @@ type rotation struct {
 	until time.Time
 }
 
+// unfinished is a file that may be a copy still being written.
+type unfinished struct {
+	size  int64
+	since time.Time // when it had grown to this size
+}
+
 // file is a file found on disk.
 type file struct {
 	at   string
@@ -74,7 +79,7 @@ type file struct {
 
 // open finds the files and where to start in each.
 func (r *reader) open(fromEnd bool) error {
-	r.unsure = make(map[string]time.Time)
+	r.unsure = make(map[string]unfinished)
 	r.nextGen = make(map[position.FileID]int)
 	r.seen = make(map[string]time.Time)
 	r.missing = make(map[string]time.Time)
@@ -92,6 +97,7 @@ func (r *reader) open(fromEnd bool) error {
 
 	defer r.updateFiles()
 	if r.opts.Positions == nil {
+		r.since = time.Now()
 		r.begin(files, fromEnd)
 		return nil
 	}
@@ -99,6 +105,7 @@ func (r *reader) open(fromEnd bool) error {
 	if known {
 		return r.resume(saved, files)
 	}
+	r.since = time.Now()
 	r.begin(files, fromEnd)
 	start := []position.Position{}
 	for _, s := range r.streams {
@@ -154,7 +161,7 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 	newest := make(map[string]position.Position)
 	for _, p := range saved {
 		r.countGeneration(p.File)
-		newest[p.Path] = p
+		newest[p.Path], r.since = p, p.Seen
 	}
 
 	bound := make(map[int]*stream)
@@ -180,7 +187,7 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 		if p.File.HeadLen == 0 {
 			continue
 		}
-		if newest[p.Path].File == p.File {
+		if newest[p.Path].File == p.File && p.Gone.IsZero() {
 			r.report(p.Path, fmt.Errorf("the file read before is gone, lines added to it after byte %d may be missing", p.Offset))
 		}
 		r.replaced = append(r.replaced, &replacedContent{path: p.Path, mark: p, since: time.Now()})
@@ -473,7 +480,11 @@ func (r *reader) watchRotation(path string) {
 			return
 		}
 	}
-	r.rotations = append(r.rotations, rotation{path: path, since: r.seen[path], until: until})
+	since, ok := r.seen[path]
+	if !ok {
+		since = r.since
+	}
+	r.rotations = append(r.rotations, rotation{path: path, since: since, until: until})
 }
 
 // rotatedFiles lists the files that log rotation left of the one at path.
@@ -488,7 +499,7 @@ func (r *reader) rotatedFiles(path string) []file {
 
 // missedFiles finds files that came and were rotated away before they were seen.
 func (r *reader) missedFiles() []file {
-	maps.DeleteFunc(r.unsure, func(_ string, since time.Time) bool { return time.Since(since) > 2*copyAfter })
+	maps.DeleteFunc(r.unsure, func(_ string, u unfinished) bool { return time.Since(u.since) > 2*r.opts.copyAfter })
 	if len(r.rotations) == 0 {
 		return nil
 	}
@@ -512,22 +523,20 @@ func (r *reader) missedFiles() []file {
 	return files
 }
 
-// prune forgets saved positions of contents that are gone.
-func (r *reader) prune() {
+// unused returns the saved positions of contents that are not being read.
+func (r *reader) unused() []position.Position {
 	if r.opts.Positions == nil {
-		return
+		return nil
 	}
 	saved, _ := r.opts.Positions.Files(r.opts.Source, r.mt.key())
-	inUse := make(map[position.FileID]bool)
-	for _, s := range r.streams {
-		inUse[s.id] = true
-	}
-	var unused []position.Position
-	for _, p := range saved {
-		if !inUse[p.File] && p.File.HeadLen > 0 {
-			unused = append(unused, p)
-		}
-	}
+	return slices.DeleteFunc(saved, func(p position.Position) bool {
+		return p.File.HeadLen == 0 || slices.ContainsFunc(r.streams, func(s *stream) bool { return s.id == p.File })
+	})
+}
+
+// prune forgets saved positions of contents that are gone.
+func (r *reader) prune() {
+	unused := r.unused()
 	if len(unused) == 0 {
 		return
 	}
@@ -554,9 +563,6 @@ func (r *reader) prune() {
 
 // adopt starts reading a file seen for the first time.
 func (r *reader) adopt(found file) {
-	if !r.opts.ReOpen && r.wasRead(found.path) {
-		return
-	}
 	f, info, err := openFile(found.at)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -575,14 +581,17 @@ func (r *reader) adopt(found file) {
 		r.streams = append([]*stream{old}, r.streams...)
 		return
 	}
+	if r.returned(s) {
+		return
+	}
 	copied, unsure := r.originalOf(s)
 	if unsure {
-		since, ok := r.unsure[found.at]
-		if !ok {
-			since = time.Now()
-			r.unsure[found.at] = since
+		u, ok := r.unsure[found.at]
+		if !ok || u.size != info.Size() {
+			u = unfinished{size: info.Size(), since: time.Now()}
+			r.unsure[found.at] = u
 		}
-		if time.Since(since) < copyAfter {
+		if time.Since(u.since) < r.opts.copyAfter {
 			f.Close()
 			return
 		}
@@ -600,22 +609,37 @@ func (r *reader) adopt(found file) {
 			}
 		}
 	}
-	r.insert(i, s)
+	r.streams = slices.Insert(r.streams, i, s)
 }
 
-func (r *reader) insert(i int, s *stream) {
-	r.streams = append(r.streams, nil)
-	copy(r.streams[i+1:], r.streams[i:])
-	r.streams[i] = s
-}
-
-func (r *reader) wasRead(path string) bool {
-	for _, s := range r.streams {
-		if s.path == path {
+// returned goes on with a content whose file was exchanged for another that holds the same,
+// as an editor does, or was out of reach for a while, as on a disk that is mounted late.
+// A content of one line is too little to tell: it is taken for a new one.
+func (r *reader) returned(s *stream) bool {
+	for _, o := range r.streams {
+		if o.orphan && o.path == s.path && o.read > int64(len(o.head)) && hasContent(s.f, o.mark()) && !r.onDisk(o) {
+			o.close()
+			o.moveTo(s)
+			return true
+		}
+	}
+	for _, p := range r.unused() {
+		if slices.ContainsFunc(r.replaced, func(c *replacedContent) bool { return c.mark.File == p.File && c.mark.Offset > p.Offset }) {
+			continue // read further than that, only not committed yet
+		}
+		if (s.at == p.Path || isRotated(r.target(p.Path), s.at)) && p.Offset > int64(p.File.HeadLen) && hasContent(s.f, p) && s.skipTo(p.Offset) == nil {
+			s.path, s.id, s.hasID = p.Path, p.File, true
+			r.streams = append(r.streams, s)
 			return true
 		}
 	}
 	return false
+}
+
+// onDisk reports whether the file of s still has a name in the directory of its log.
+func (r *reader) onDisk(s *stream) bool {
+	files := listFiles(filepath.Dir(r.target(s.path)), func(string) bool { return true })
+	return slices.ContainsFunc(files, func(f file) bool { return os.SameFile(f.info, s.info) })
 }
 
 // continued returns the replaced content that goes on in the file of s, if it does.
@@ -649,7 +673,7 @@ func (r *reader) giveUpReplaced() bool {
 			c.waiting = nil
 		}
 	}
-	r.replaced = slices.DeleteFunc(r.replaced, func(c *replacedContent) bool { return time.Since(c.since) > copyAfter })
+	r.replaced = slices.DeleteFunc(r.replaced, func(c *replacedContent) bool { return time.Since(c.since) > r.opts.copyAfter })
 	return true
 }
 
@@ -797,7 +821,7 @@ func (r *reader) quiet(s *stream) bool {
 	if r.opts.QuietAfter > 0 && s.unquiet && idle >= r.opts.QuietAfter && !r.sendQuiet(s) {
 		return false
 	}
-	if idle >= closeAfter {
+	if idle >= r.opts.closeAfter {
 		s.close()
 	}
 	return true
@@ -811,41 +835,37 @@ func (r *reader) flush(s *stream) bool {
 	return r.opts.QuietAfter == 0 || !s.unquiet || r.sendQuiet(s)
 }
 
-// replace handles a file whose content was exchanged in place, as copytruncate does.
+// replace handles a file whose content was exchanged in place, as copytruncate does, or
+// whose inode was given to a new file. What the file holds now is found like any new file.
 func (r *reader) replace(s *stream) bool {
-	defer r.watchRotation(s.path)
-	old := *s
-	*s = stream{path: s.path, at: s.at, f: s.f, info: s.info, seenSize: -1, modTime: old.modTime, lastData: time.Now(), orphan: s.orphan, linkTime: s.linkTime}
-	if !old.headDone && !old.hasID {
-		return true // not even a line: a copy of it is read like a new file
+	r.watchRotation(s.path)
+	var c *stream
+	if s.headDone || s.hasID { // else not even a line was read: a copy of it is read like a new file
+		r.position(s, s.read, s.tail) // gives the content its identity while the file is at hand
+		c = r.findCopy(s)
+		for i := 1; i < listTries && c == nil; i++ {
+			time.Sleep(listPause)
+			c = r.findCopy(s)
+		}
+		if c == nil {
+			mark := s.mark()
+			mark.File = s.id
+			r.replaced = append(r.replaced, &replacedContent{path: s.path, mark: mark, waiting: s, since: time.Now()})
+		}
 	}
-	r.position(&old, old.read, old.tail) // gives the content its identity while the file is at hand
-	old.f = nil
-	c := r.findCopy(&old)
-	for i := 1; i < listTries && c == nil; i++ {
-		time.Sleep(listPause)
-		c = r.findCopy(&old)
-	}
+	s.close()
+	r.streams = slices.DeleteFunc(r.streams, func(other *stream) bool {
+		if other == s {
+			return c == nil
+		}
+		if c == nil || !os.SameFile(other.info, c.info) {
+			return false
+		}
+		other.close()
+		return true
+	})
 	if c != nil {
-		// The copy holds what was not read before the file was emptied.
-		old.moveTo(c)
-		for i, other := range r.streams {
-			if other != s && os.SameFile(other.info, c.info) {
-				other.close()
-				r.streams = append(r.streams[:i:i], r.streams[i+1:]...)
-				break
-			}
-		}
-		for i, other := range r.streams {
-			if other == s {
-				r.insert(i, &old)
-				break
-			}
-		}
-	} else {
-		mark := old.mark()
-		mark.File = old.id
-		r.replaced = append(r.replaced, &replacedContent{path: old.path, mark: mark, waiting: &old, since: time.Now()})
+		s.moveTo(c) // the copy holds what was not read before the file was emptied
 	}
 	return true
 }

@@ -116,7 +116,6 @@ func runTail(cmd *cobra.Command, args []string) {
 	// Create tailer options
 	opts := tailer.DefaultOptions()
 	opts.Follow = tailFollow
-	opts.ReOpen = true
 	opts.MustExist = true
 
 	// Determine if we're tailing multiple files

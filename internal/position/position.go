@@ -38,6 +38,8 @@ type Position struct {
 	// Seen is the modification time of the file at Path when files were last looked for.
 	// A rotated file changed after it may not have been noticed yet.
 	Seen time.Time `json:"seen"`
+	// Gone is when the file was first not found anymore.
+	Gone time.Time `json:"gone,omitzero"`
 }
 
 // Key identifies an entry within one agent: a repeated read of it gives the same key.

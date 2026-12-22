@@ -14,7 +14,7 @@ import (
 
 const (
 	formatVersion = 1
-	noteAge       = 30 * 24 * time.Hour
+	goneAge       = 30 * 24 * time.Hour
 )
 
 // Store keeps the read positions of all sources in one JSON file.
@@ -124,8 +124,8 @@ func (s *Store) Begin(source, pattern string, start []Position) error {
 	return s.save()
 }
 
-// Forget drops files that no longer exist. A path left without any keeps a position
-// without File.Head for noteAge, so files that follow on it are still found.
+// Forget drops files that were not found. When all files of a path are gone, they may only
+// be out of reach, as on a disk that is mounted late: their positions are kept for goneAge.
 func (s *Store) Forget(source, pattern string, files ...FileID) error {
 	if len(files) == 0 {
 		return nil
@@ -133,30 +133,23 @@ func (s *Store) Forget(source, pattern string, files ...FileID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	gone := make(map[FileID]bool, len(files))
-	for _, id := range files {
-		gone[id] = true
-	}
 	key := sourceKey{source, pattern}
-	kept := []Position{}
-	notes := make(map[string]Position)
-	for _, p := range s.sources[key] {
-		switch {
-		case p.File.HeadLen > 0 && !gone[p.File]:
-			kept = append(kept, p)
-		case p.Seen.After(notes[p.Path].Seen):
-			notes[p.Path] = Position{Source: source, Pattern: pattern, Path: p.Path, Seen: p.Seen}
+	present := make(map[string]bool)
+	saved := slices.Clone(s.sources[key])
+	for i, p := range saved {
+		if p.Gone.IsZero() && slices.Contains(files, p.File) {
+			saved[i].Gone = time.Now()
+		}
+		if p.File.HeadLen > 0 && saved[i].Gone.IsZero() {
+			present[p.Path] = true
 		}
 	}
-	for _, p := range kept {
-		delete(notes, p.Path)
-	}
-	for _, note := range notes {
-		if time.Since(note.Seen) < noteAge {
-			kept = append(kept, note)
+	s.sources[key] = slices.DeleteFunc(saved, func(p Position) bool {
+		if p.File.HeadLen == 0 {
+			return present[p.Path]
 		}
-	}
-	s.sources[key] = kept
+		return !p.Gone.IsZero() && (present[p.Path] || time.Since(p.Gone) > goneAge)
+	})
 	return s.save()
 }
 
