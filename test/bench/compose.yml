@@ -2,15 +2,22 @@
 services:
   clickhouse:
     image: clickhouse/clickhouse-server:24.3
-    environment: {CLICKHOUSE_USER: bench, CLICKHOUSE_PASSWORD: bench, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"}
+    environment: {CLICKHOUSE_USER: bench, CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?}", CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"}
     mem_limit: 3g
     healthcheck: {test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8123/ping"], interval: 1s, retries: 60}
 
   runner:
-    image: ${BENCH_GO_IMAGE:-golang:1.27.2}
+    image: ${BENCH_GO_IMAGE:?}
     depends_on: {clickhouse: {condition: service_healthy}}
     working_dir: /repo
-    environment: {GOFLAGS: -buildvcs=false}
+    environment:
+      GOFLAGS: -buildvcs=false
+      CLICKHOUSE_PASSWORD: # the ones without a value come from run.sh
+      BLAZELOG_MASTER_KEY:
+      BLAZELOG_DB_KEY:
+      BLAZELOG_JWT_SECRET:
+      BLAZELOG_CSRF_SECRET:
+      BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD:
     volumes:
       - ../..:/repo:ro
       - ${BENCH_OUT:?}:/out

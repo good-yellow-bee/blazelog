@@ -106,7 +106,7 @@ func (l *tail) expect(first, last int) (ends []position.Position) {
 
 func (l *tail) expectText(text string) Line {
 	l.t.Helper()
-	line, ok := l.next(5 * time.Second)
+	line, ok := l.next(20 * time.Second)
 	if !ok || line.Err != nil || line.Text != text {
 		l.t.Fatalf("got %q (error %v, any %v), want %q", line.Text, line.Err, ok, text)
 	}
@@ -115,7 +115,7 @@ func (l *tail) expectText(text string) Line {
 
 func (l *tail) expectNothing() {
 	l.t.Helper()
-	if line, ok := l.next(150 * time.Millisecond); ok {
+	if line, ok := l.next(l.mt.opts.PollInterval + 150*time.Millisecond); ok {
 		l.t.Fatalf("unexpected line %q (error %v)", line.Text, line.Err)
 	}
 }
@@ -516,9 +516,9 @@ func TestSlowCopyIsNotRead(t *testing.T) {
 	t.Parallel()
 	d := newLogDir(t)
 	d.add("app.log", 1, 100)
-	l := d.tail("app.log*", false, func(o *Options) { o.copyAfter = 200 * time.Millisecond })
+	l := d.tail("app.log*", false, func(o *Options) { o.copyAfter = 500 * time.Millisecond })
 	l.expect(1, 100)
-	for n := 1; n <= 96; n += 5 {
+	for n := 1; n <= 96; n += 5 { // in all longer than copyAfter
 		d.add("app.log.1", n, n+4)
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -555,6 +555,649 @@ func TestReusedInodeOfClosedFile(t *testing.T) {
 			t.Errorf("line of a.log came as one of %s", line.FilePath)
 		}
 	})
+}
+
+// store makes a tailer save positions, and collect commits what it emits.
+func (d *logDir) store() (*position.Store, func(*Options)) {
+	d.t.Helper()
+	store, err := position.Open(filepath.Join(d.t.TempDir(), "positions.json"))
+	d.must(err)
+	return store, func(o *Options) { o.Positions, o.Source = store, "test" }
+}
+
+// collect commits the numbered lines first to last, whatever problems are reported between
+// them, and expects no other line. It returns the reports.
+func (l *tail) collect(store *position.Store, first, last int) (reports []string) {
+	l.t.Helper()
+	for n := first; ; {
+		wait := 20 * time.Second
+		if n > last {
+			wait = 200 * time.Millisecond
+		}
+		line, ok := l.next(wait)
+		if line.Err != nil {
+			if reports = append(reports, line.Err.Error()); len(reports) > 20 {
+				l.t.Fatalf("too many reports: %q", reports)
+			}
+			continue
+		}
+		if !ok && n > last {
+			return reports
+		}
+		if !ok || n > last || line.Text != fmt.Sprintf("line %05d", n) {
+			l.t.Fatalf("got %q (any %v), want line %d of %d to %d, reports %q", line.Text, ok, n, first, last, reports)
+		}
+		if store != nil {
+			if err := store.Commit(line.Position); err != nil {
+				l.t.Fatal(err)
+			}
+		}
+		n++
+	}
+}
+
+func skipAsRoot(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+}
+
+// deny takes the rights to a file or directory away until the returned function is called.
+func (d *logDir) deny(name string, mode os.FileMode) (allow func()) {
+	d.t.Helper()
+	info, err := os.Stat(d.file(name))
+	d.must(err)
+	d.must(os.Chmod(d.file(name), mode))
+	allow = func() { d.must(os.Chmod(d.file(name), info.Mode())) }
+	d.t.Cleanup(func() { _ = os.Chmod(d.file(name), info.Mode()) })
+	return allow
+}
+
+func TestUnreadableAtRestartIsNotForgotten(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	for _, name := range []string{"app.log", "app.log.1"} {
+		t.Run(name, func(t *testing.T) {
+			d := newLogDir(t)
+			store, options := d.store()
+			d.add("app.log", 1, 10)
+			l := d.tail("app.log", false, options)
+			l.collect(store, 1, 10)
+			d.rename("app.log", "app.log.1")
+			d.add("app.log", 11, 20)
+			l.collect(store, 11, 20)
+			l.mt.Stop()
+
+			d.add(name, 21, 21)
+			allow := d.deny(name, 0)
+			l = d.tail("app.log", true, options)
+			if reports := l.collect(store, 1, 0); len(reports) == 0 {
+				t.Error("nothing reported")
+			}
+			l.mt.Stop()
+			allow()
+			l = d.tail("app.log", true, options)
+			l.collect(store, 21, 21)
+		})
+	}
+}
+
+func TestDirectoryThatCannotBeListed(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.path = d.file("logs/app.log")
+	d.must(os.Mkdir(filepath.Dir(d.path), 0o700))
+	d.add("app.log", 1, 10)
+	l := d.tail("app.log", false, func(o *Options) { o.PollInterval, o.copyAfter = 300*time.Millisecond, time.Second })
+	l.expect(1, 10)
+
+	d.add("app.log", 11, 20)
+	d.copy("app.log", "app.log.1")
+	d.must(os.Truncate(d.path, 0))
+	allow := d.deny("", 0o300)
+	time.Sleep(rotationAfter + time.Second)
+	allow()
+	if reports := l.collect(nil, 11, 20); len(reports) == 0 {
+		t.Error("nothing reported")
+	}
+}
+
+func TestUnreadableDirectoryOfPatternIsReported(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.must(os.Mkdir(d.file("a"), 0o700))
+	d.must(os.Mkdir(d.file("b"), 0o700))
+	d.add("a/x.log", 1, 5)
+	d.add("b/x.log", 6, 10)
+	allow := d.deny("b", 0)
+	l := d.tail("*/*.log", false, nil)
+	if reports := l.collect(nil, 1, 5); len(reports) != 1 || !strings.Contains(reports[0], "permission denied") {
+		t.Errorf("reports: %q", reports)
+	}
+	allow()
+	l.collect(nil, 6, 10)
+}
+
+func TestUnreadableAtFirstStartIsNotReadFromBeginning(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	for _, restart := range []bool{false, true} {
+		d := newLogDir(t)
+		store, options := d.store()
+		d.add("app.log.1", 1, 10)
+		yesterday := time.Now().Add(-24 * time.Hour)
+		d.must(os.Chtimes(d.file("app.log.1"), yesterday, yesterday))
+		d.add("app.log", 11, 20)
+		allow := d.deny("app.log", 0o200)
+		l := d.tail("app.log", true, options)
+		l.collect(store, 1, 0)
+		if restart {
+			l.mt.Stop()
+			l = d.tail("app.log", true, options)
+			l.collect(store, 1, 0)
+		}
+		d.add("app.log", 21, 30)
+		allow()
+		l.collect(store, 21, 30)
+	}
+}
+
+func TestFileWithTwoNamesIsReadOnce(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 10)
+	d.must(os.Symlink(d.path, d.file("latest.log")))
+	l := d.tail("*.log", false, nil)
+	l.expect(1, 10)
+	d.add("app.log", 11, 20)
+	l.expect(11, 20)
+}
+
+func TestReturnedFileIsNotGoneAnymore(t *testing.T) {
+	t.Parallel()
+	for _, running := range []bool{false, true} {
+		d := newLogDir(t)
+		store, options := d.store()
+		d.add("app.log", 1, 10)
+		l := d.tail("app.log", false, options)
+		l.collect(store, 1, 10)
+		l.mt.Stop()
+
+		back := d.away("app.log")
+		l = d.tail("app.log", false, options)
+		l.collect(store, 1, 0)
+		if !running {
+			l.mt.Stop()
+		}
+		back()
+		if !running {
+			l = d.tail("app.log", false, options)
+		}
+		l.collect(store, 1, 0)
+		if files, _ := store.Files("test", d.path); len(files) != 1 || !files[0].Gone.IsZero() {
+			t.Errorf("running %v: positions %+v", running, files)
+		}
+	}
+}
+
+func TestCopyOverwrittenByNextCopy(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 10)
+	l := d.tail("app.log*", false, nil)
+	l.expect(1, 10)
+	d.copy("app.log", "app.log.1")
+	l.expectNothing()
+	d.add("app.log", 11, 11) // after the copy, so it no longer holds all that was read
+	l.expect(11, 11)
+	d.must(os.Truncate(d.path, 0))
+	d.add("app.log", 12, 20)
+	l.expect(12, 20)
+	d.copy("app.log", "app.log.1")
+	l.expectNothing()
+}
+
+func TestLateLinesInCopyOfReplacedContent(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("app.log", 1, 10)
+	l := d.tail("app.log*", false, options)
+	l.collect(store, 1, 10)
+	d.must(os.Truncate(d.path, 0))
+	l.collect(store, 1, 0)
+	d.append("app.log.1", "") // its copy appears late, and goes on growing
+	l.collect(store, 1, 0)
+	d.add("app.log.1", 1, 10)
+	l.collect(store, 1, 0)
+	d.add("app.log.1", 11, 15)
+	l.collect(store, 11, 15)
+}
+
+func TestBackupCopyIsNotReadAfterRestart(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	store, options := d.store()
+	soon := func(o *Options) { options(o); o.copyAfter = 100 * time.Millisecond }
+	d.add("app.log", 1, 10)
+	l := d.tail("app.log*", false, soon)
+	l.collect(store, 1, 10)
+	d.copy("app.log", "app.log.bak")
+	d.add("app.log", 11, 20)
+	l.collect(store, 11, 20)
+	l.mt.Stop()
+	l = d.tail("app.log*", false, soon)
+	time.Sleep(300 * time.Millisecond)
+	l.collect(store, 1, 0)
+}
+
+func TestFailedReadBeforeFileIsGone(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.append("app.log", "line 00001\nunfinished")
+	r := d.reader("app.log")
+	r.opts.QuietAfter = time.Hour
+	r.pass()
+	r.streams[0].f.Close() // as a stale handle on a network mount
+	d.must(os.Remove(d.path))
+	r.pass()
+	r.pass()
+	if got, want := r.texts(), []string{"line 00001", "unfinished", "quiet"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestArchiveCopyIsNeverRead(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	l := d.tail("app.log*", false, func(o *Options) { o.copyAfter = 200 * time.Millisecond })
+	d.add("app.log", 1, 100)
+	l.collect(nil, 1, 100)
+	d.copy("app.log", "app.log.1")
+	time.Sleep(time.Second)
+	l.expectNothing()
+	d.must(os.Truncate(d.path, 0))
+	d.add("app.log", 101, 110)
+	l.expect(101, 110)
+	time.Sleep(time.Second)
+	l.expectNothing()
+}
+
+func TestSameHeaderAfterRestart(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	store, options := d.store()
+	run := func(want ...string) {
+		t.Helper()
+		l := d.tail("app.log", false, options)
+		for _, text := range want {
+			d.must(store.Commit(l.expectText(text).Position))
+		}
+		l.expectNothing()
+		l.mt.Stop()
+	}
+	d.append("app.log", "header\nfirst\nsecond\nthird\n")
+	run("header", "first", "second", "third")
+	d.copy("app.log", "app.log.1")
+	d.must(os.Truncate(d.path, 0))
+	d.append("app.log", "header\nother\n")
+	run("header", "other")
+	run()
+}
+
+func TestClosedRotatedFileGrows(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 10)
+	l := d.tail("app.log", false, func(o *Options) { o.closeAfter = 50 * time.Millisecond })
+	l.expect(1, 10)
+	d.rename("app.log", "app.log.1")
+	d.add("app.log", 11, 20)
+	l.expect(11, 20)
+	time.Sleep(200 * time.Millisecond)
+	d.rename("app.log.1", "app.log.2")
+	d.add("app.log.2", 21, 25)
+	l.expect(21, 25)
+}
+
+func TestCopyThatAppearsLate(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 100)
+	l := d.tail("app.log", false, nil)
+	l.expect(1, 100)
+	d.add("hidden", 1, 120)
+	d.must(os.Truncate(d.path, 0))
+	d.add("app.log", 121, 125)
+	l.expect(121, 125)
+	d.rename("hidden", "app.log.1")
+	l.expect(101, 120)
+}
+
+func TestLogCreatedAndRotatedWhileOff(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	store, options := d.store()
+	l := d.tail("app.log", true, options)
+	l.expectNothing()
+	l.mt.Stop()
+	d.add("app.log.1", 1, 10)
+	time.Sleep(20 * time.Millisecond)
+	d.add("app.log", 11, 20)
+	l = d.tail("app.log", true, options)
+	l.collect(store, 1, 20)
+}
+
+func TestFirstStartRightAfterRotation(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 10)
+	time.Sleep(20 * time.Millisecond)
+	d.add("app.log.1", 11, 20) // written late, so it is newer
+	l := d.tail("app.log", true, nil)
+	d.rename("app.log.1", "app.log.2")
+	d.rename("app.log", "app.log.1")
+	d.add("app.log", 21, 30)
+	l.expect(21, 30)
+}
+
+func TestUnfinishedLineOfReplacedContent(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.append("app.log", "line 00001\nunfinished")
+	l := d.tail("app.log", false, nil)
+	l.expect(1, 1)
+	d.must(os.Truncate(d.path, 0))
+	d.add("app.log", 2, 3)
+	l.expect(2, 3)
+	l.expectText("unfinished")
+	l.expectNothing()
+}
+
+func TestUnreadableAtFirstStartAndReplaced(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("app.log", 1, 10)
+	allow := d.deny("app.log", 0o200)
+	l := d.tail("app.log", true, options)
+	l.collect(store, 1, 0)
+	d.add("app.log", 11, 12)
+	allow()
+	d.rename("app.log", "app.log.1")
+	d.add("app.log", 13, 40) // longer than the first file was
+	got := l.numbers(store, 30)
+	slices.Sort(got)
+	for i, n := range got {
+		if n != 11+i {
+			t.Fatalf("got lines %v, want 11 to 40", got)
+		}
+	}
+}
+
+func TestFilesBetweenDirectoriesOfPattern(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.must(os.Mkdir(d.file("shop"), 0o700))
+	d.add("shop/x.log", 1, 5)
+	d.append("readme", "not a directory\n")
+	l := d.tail("*/x.log", false, nil)
+	l.expect(1, 5)
+}
+
+func TestCutInsideCharacter(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.append("app.log", strings.Repeat("ż", 100)+"\n")
+	l := d.tail("app.log", false, func(o *Options) { o.MaxLineBytes = 51 })
+	if line := l.expectText(strings.Repeat("ż", 25)); line.Cut != 150 {
+		t.Errorf("%d bytes left out, want 150", line.Cut)
+	}
+}
+
+// numbers commits and returns the numbers of the next lines.
+func (l *tail) numbers(store *position.Store, count int) (got []int) {
+	l.t.Helper()
+	for len(got) < count {
+		line, ok := l.next(20 * time.Second)
+		if !ok {
+			l.t.Fatalf("got only %v", got)
+		}
+		if line.Err != nil {
+			continue
+		}
+		var n int
+		if _, err := fmt.Sscanf(line.Text, "line %05d", &n); err != nil {
+			l.t.Fatalf("got %q", line.Text)
+		}
+		(&logDir{t: l.t}).must(store.Commit(line.Position))
+		got = append(got, n)
+	}
+	return got
+}
+
+func TestOldUnreadableArchiveDoesNotKeepPositions(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("app.log.5", 1, 1)
+	yesterday := time.Now().Add(-24 * time.Hour)
+	d.must(os.Chtimes(d.file("app.log.5"), yesterday, yesterday))
+	d.deny("app.log.5", 0)
+	d.add("app.log", 1, 10)
+	l := d.tail("app.log", false, options)
+	l.collect(store, 1, 10)
+	l.mt.Stop()
+	d.must(os.Remove(d.path))
+	d.add("app.log", 11, 20)
+	l = d.tail("app.log", false, options)
+	if reports := l.collect(store, 11, 20); !strings.Contains(strings.Join(reports, "\n"), "is gone") {
+		t.Errorf("reports: %q", reports)
+	}
+	l.mt.Stop()
+	d.tail("app.log", false, options).collect(store, 1, 0)
+	if files, _ := store.Files("test", d.path); len(files) != 1 {
+		t.Errorf("saved positions: %+v", files)
+	}
+}
+
+func TestUnreachableLogIsReportedOnce(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.must(os.Mkdir(d.file("closed"), 0o700))
+	d.add("closed/app.log", 1, 5)
+	d.deny("closed", 0o600)
+	l := d.tail("closed/app.log", false, nil)
+	time.Sleep(missingAfter + 200*time.Millisecond)
+	if reports := l.collect(nil, 1, 0); len(reports) != 1 || !strings.Contains(reports[0], "permission denied") {
+		t.Errorf("%d reports, first %q", len(reports), reports[:1])
+	}
+}
+
+func TestUnreadableRotatedFileIsReadLater(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.add("app.log", 1, 10)
+	r := d.reader("app.log")
+	r.collect(1, 10)
+	d.rename("app.log", "app.log.2") // both rotations between two looks
+	d.add("app.log.1", 11, 20)
+	allow := d.deny("app.log.1", 0)
+	d.add("app.log", 21, 30)
+	r.collect(21, 30)
+	time.Sleep(rotationAfter + 100*time.Millisecond)
+	r.collect(1, 0)
+	allow()
+	r.collect(11, 20)
+}
+
+func TestCopyOverwrittenWithUnreadLines(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 10)
+	r := d.reader("app.log*")
+	r.collect(1, 10)
+	d.copy("app.log", "app.log.1")
+	r.collect(1, 0)
+	d.must(os.Remove(d.path))
+	r.collect(1, 0)
+	d.must(os.Truncate(d.file("app.log.1"), 0))
+	d.add("app.log.1", 11, 15)
+	r.collect(11, 15)
+}
+
+func TestFileWithSameHeaderIsNoCopy(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 0, 50)
+	r := d.reader("app.log*")
+	r.collect(0, 50)
+	d.add("app.log.1", 0, 0)
+	r.collect(1, 0)
+	d.add("app.log.1", 51, 60)
+	r.opts.copyAfter = 0
+	r.pass() // finds that it grew
+	r.pass()
+	if got := r.texts(); len(got) != 11 || got[1] != "line 00051" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestClosedFileInDirectoryThatCannotBeListed(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.path = d.file("logs/app.log")
+	d.must(os.Mkdir(filepath.Dir(d.path), 0o700))
+	d.add("app.log", 1, 10)
+	r := d.reader("app.log")
+	r.collect(1, 10)
+	d.rename("app.log", "app.log.1")
+	d.add("app.log", 11, 20)
+	r.collect(11, 20)
+	r.opts.closeAfter = 0
+	r.collect(1, 0) // closes both
+	d.rename("app.log.1", "app.log.2")
+	allow := d.deny("", 0o300)
+	r.collect(1, 0)
+	allow()
+	d.add("app.log.2", 21, 25)
+	r.collect(21, 25)
+}
+
+func TestPruneKeepsPositionsOfUnreadableFiles(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("app.log", 1, 10)
+	l := d.tail("app.log", false, options)
+	l.collect(store, 1, 10)
+	d.rename("app.log", "app.log.1")
+	d.add("app.log", 11, 20)
+	l.collect(store, 11, 20)
+	l.mt.Stop()
+
+	r := d.reader("app.log")
+	r.opts.Positions, r.opts.Source = store, "test"
+	d.deny("app.log.1", 0)
+	for range 3 {
+		r.prune()
+	}
+	if files, _ := store.Files("test", d.path); len(files) != 2 || !files[0].Gone.IsZero() || !files[1].Gone.IsZero() {
+		t.Errorf("positions: %+v", files)
+	}
+}
+
+// looker is a reader whose passes the test makes itself, so none falls between two changes.
+type looker struct {
+	*reader
+	t *testing.T
+}
+
+func (d *logDir) reader(pattern string) *looker {
+	d.t.Helper()
+	opts := DefaultOptions()
+	mt, err := NewMultiTailer([]string{d.file(pattern)}, opts)
+	d.must(err)
+	mt.lines = make(chan Line, 1000)
+	r := &reader{mt: mt, opts: opts, ctx: context.Background(), reported: make(map[string]string), buf: make([]byte, tailLen+chunkLen)}
+	d.must(r.open(false))
+	d.t.Cleanup(func() { r.close(); mt.Stop() })
+	return &looker{r, d.t}
+}
+
+// texts returns the lines read so far.
+func (r *looker) texts() (got []string) {
+	for len(r.mt.lines) > 0 {
+		if line := <-r.mt.lines; line.Quiet {
+			got = append(got, "quiet")
+		} else if line.Err == nil {
+			got = append(got, line.Text)
+		}
+	}
+	return got
+}
+
+// collect makes two passes and expects the numbered lines first to last.
+func (r *looker) collect(first, last int) {
+	r.t.Helper()
+	r.pass()
+	r.pass()
+	var want []string
+	for n := first; n <= last; n++ {
+		want = append(want, fmt.Sprintf("line %05d", n))
+	}
+	if got := r.texts(); !slices.Equal(got, want) {
+		r.t.Fatalf("got %q, want lines %d to %d", got, first, last)
+	}
+}
+
+func TestCopyOfReturnedFile(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	for _, first := range []int{1, 10} {
+		d := newLogDir(t)
+		store, options := d.store()
+		d.add("app.log", 1, first)
+		l := d.tail("app.log", false, options)
+		l.collect(store, 1, first)
+		l.mt.Stop()
+		allow := d.deny("app.log", 0)
+		l = d.tail("app.log", false, options)
+		l.collect(store, 1, 0)
+		allow()
+		l.collect(store, 1, 0)
+		d.add("app.log", first+1, 15)
+		l.collect(store, first+1, 15)
+		d.copy("app.log", "app.log.1")
+		d.must(os.Truncate(d.path, 0))
+		d.add("app.log", 16, 20)
+		l.collect(store, 16, 20)
+	}
+}
+
+func TestOldArchiveAfterUnreadableFirstStart(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("app.log.1", 900, 910)
+	yesterday := time.Now().Add(-24 * time.Hour)
+	d.must(os.Chtimes(d.file("app.log.1"), yesterday, yesterday))
+	d.add("app.log", 1, 10)
+	allow := d.deny("app.log", 0)
+	l := d.tail("app.log", false, options)
+	l.collect(store, 1, 0)
+	l.mt.Stop()
+	allow()
+	d.tail("app.log", false, options).collect(store, 1, 10)
 }
 
 func TestIsRotated(t *testing.T) {

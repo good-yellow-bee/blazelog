@@ -23,6 +23,7 @@ type Store struct {
 
 	mu      sync.Mutex
 	sources map[sourceKey][]Position
+	unsaved bool // sources holds changes that could not be saved
 }
 
 type sourceKey struct{ name, pattern string }
@@ -74,13 +75,12 @@ func (s *Store) Commit(positions ...Position) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	changed := false
 	for i := range positions {
 		if s.put(&positions[i]) {
-			changed = true
+			s.unsaved = true
 		}
 	}
-	if !changed {
+	if !s.unsaved {
 		return nil
 	}
 	return s.save()
@@ -115,7 +115,7 @@ func (s *Store) Files(source, pattern string) (files []Position, known bool) {
 }
 
 // Begin registers a source on its first start, with the positions reading starts from.
-// A path without content yet is noted by a position without File.Head.
+// Paths without a file that can be read are noted by positions without File.Head.
 func (s *Store) Begin(source, pattern string, start []Position) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -154,8 +154,27 @@ func (s *Store) Forget(source, pattern string, files ...FileID) error {
 	return s.save()
 }
 
+// Found takes back that files were gone.
+func (s *Store) Found(source, pattern string, files ...FileID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	saved := s.sources[sourceKey{source, pattern}]
+	for i := range saved {
+		if !saved[i].Gone.IsZero() && slices.Contains(files, saved[i].File) {
+			saved[i].Gone = time.Time{}
+			s.unsaved = true
+		}
+	}
+	if !s.unsaved {
+		return nil
+	}
+	return s.save()
+}
+
 // save replaces the positions file in one step, so a crash leaves the old or the new one.
 func (s *Store) save() error {
+	s.unsaved = true
 	stored := storedPositions{Version: formatVersion}
 	for key, files := range s.sources {
 		stored.Sources = append(stored.Sources, storedSource{key.name, key.pattern, files})
@@ -184,5 +203,6 @@ func (s *Store) save() error {
 	if err != nil {
 		return fmt.Errorf("save positions: %w", err)
 	}
+	s.unsaved = false
 	return nil
 }

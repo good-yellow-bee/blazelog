@@ -18,7 +18,7 @@ run() { docker run -d --name "$name" --network "$name" "$@" >/dev/null; }
 
 inside() { docker exec "$name" "$@"; }
 
-get() { inside curl -s -o /dev/null -w '%{http_code} %{url_effective}\n' "$1"; }
+get() { inside curl -sL -o /dev/null -w '%{http_code} %{url_effective}\n' "$1"; }
 
 wait_for() { # seconds, command
   local limit=$((SECONDS + $1))
@@ -53,21 +53,24 @@ prestashop() { # image tag
     -e PS_FOLDER_ADMIN=admin1 -e PS_FOLDER_INSTALL=install1 -e ADMIN_MAIL=admin@example.com -e ADMIN_PASSWD=throwaway123 \
     "prestashop/prestashop:$1"
   wait_for 300 inside curl -sf -o /dev/null http://localhost/index.php
+  inside mkdir -p override/controllers/front
   docker cp "$here/prestashop.php" "$name:/var/www/html/override/controllers/front/IndexController.php"
   inside sh -c 'rm -f var/cache/*/class_index.php'
-  get "http://localhost/index.php?bench=shop"
-  get "http://localhost/index.php?bench=php"
+  get "http://localhost/?bench=shop"
+  get "http://localhost/?bench=php"
   inside sh -c 'su -s /bin/sh www-data -c "php bin/console bench:missing --env=prod"' || true # it logs this error
   inside sh -c 'cat var/logs/prod*.log' > "$out/prod.log"
   inside sh -c 'cat var/logs/*_exception.log' > "$out/exception.log"
 }
 
 shopware() {
-  # SHOPWARE_IMAGE: a local image with an installed-on-start Shopware 6.6.10.34; it is not pulled or built here.
+  # SHOPWARE_IMAGE: a local image with the code of Shopware 6.6.10.34, serving port 8000; it is not pulled or built here.
   run --pull never -e APP_ENV=prod -e APP_URL=http://localhost:8000 -e APP_SECRET=throwaway-0123456789abcdef0123456789abcdef \
     -e INSTANCE_ID=throwaway -e DATABASE_URL=mysql://root:throwaway@db:3306/shop -e MAILER_DSN=null://null \
     -e SHOPWARE_HTTP_CACHE_ENABLED=0 -e SHOPWARE_DISABLE_UPDATE_CHECK=1 "${SHOPWARE_IMAGE:?}"
-  wait_for 300 inside curl -sf -o /dev/null http://localhost:8000/
+  inside php -d memory_limit=1G bin/console system:install --force --basic-setup --shop-name=Shop --shop-email=shop@example.com \
+    --shop-locale=en-GB --shop-currency=EUR
+  wait_for 60 inside curl -sf -o /dev/null http://localhost:8000/
   sql() { docker exec "$name-db" mariadb -uroot -pthrowaway shop -e "$1"; }
   sql 'RENAME TABLE category_translation TO category_translation_away'
   get http://localhost:8000/
