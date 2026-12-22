@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -315,6 +317,9 @@ func TestAgent_SendsOnlyWhatIsNotReadAgain(t *testing.T) {
 	a.write(t, 0, 20)
 	eventually(t, "the entries are on disk", func() bool { return a.BufferLen() > 0 })
 	time.Sleep(1500 * time.Millisecond) // longer than the wait before another try
+	if problems := strings.Join(a.problems(), ";"); !strings.Contains(problems, "could not be saved") {
+		t.Errorf("problems %q", problems)
+	}
 	if server.count() != 0 {
 		t.Errorf("%d entries were sent before their positions were saved", server.count())
 	}
@@ -412,6 +417,7 @@ func TestAgent_StopWhileBufferIsFull(t *testing.T) {
 		a.write(t, i, i+500)
 		time.Sleep(30 * time.Millisecond)
 	}
+	eventually(t, "the buffer is full", func() bool { return atomic.LoadUint64(&a.bufferFull) > 0 })
 	stopped := make(chan struct{})
 	go func() { a.stop(); close(stopped) }()
 	select {
@@ -458,6 +464,51 @@ func crashBeforePositionsAreSaved(t *testing.T, project string) {
 	time.Sleep(300 * time.Millisecond)
 	if n := a.BufferLen(); n != 110 {
 		t.Errorf("%d entries on disk, want 110", n)
+	}
+}
+
+func TestAgent_SendsABufferOfTheFirstFormat(t *testing.T) {
+	server := newStoreServer()
+	addr, _ := server.serve(t, "127.0.0.1:0")
+	a := newTestAgent(t, addr)
+	var data []byte
+	for i := range 20 {
+		record, err := proto.Marshal(&blazelogv1.LogEntry{Message: fmt.Sprintf("old entry %d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(binary.BigEndian.AppendUint32(data, uint32(len(record))), record...)
+	}
+	if err := os.MkdirAll(a.cfg.BufferDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(a.cfg.BufferDir, "buffer.dat"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.start(t)
+	eventually(t, "all are stored", func() bool { return server.count() == 20 && a.BufferLen() == 0 })
+}
+
+func TestLastEnds_KeepsEachFileOfEachSource(t *testing.T) {
+	var ends []position.Position
+	for offset := int64(1); offset <= 3; offset++ {
+		for _, source := range []string{"a", "b"} {
+			for inode := uint64(1); inode <= 2; inode++ {
+				ends = append(ends, position.Position{Source: source, Pattern: source + ".log",
+					File: position.FileID{Inode: inode}, Offset: offset})
+			}
+		}
+	}
+	note, err := encodeEnds(lastEnds(ends))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeEnds(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := ends[len(ends)-4:]; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
@@ -521,6 +572,7 @@ func TestAgent_LeavesAServerThatDoesNotAnswer(t *testing.T) {
 	a := newTestAgent(t, addr)
 	a.start(t)
 	t.Cleanup(a.stop)
+	time.Sleep(2 * ackTimeout) // the time counts from sending, not from connecting
 	a.write(t, 0, 50)
 	eventually(t, "all are stored", func() bool { return server.count() == 50 && a.BufferLen() == 0 })
 }
@@ -626,6 +678,11 @@ func TestToProtoLogEntry_AlwaysFitsInAMessage(t *testing.T) {
 	}
 	if _, ok := fields["broken"]; ok || len(fields) != 2 {
 		t.Errorf("%d fields left, want context and trace", len(fields))
+	}
+
+	late := ToProtoLogEntry(&models.LogEntry{Timestamp: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)})
+	if year := late.Timestamp.AsTime().Year(); year > 2105 {
+		t.Errorf("a time the database cannot hold stayed: year %d", year)
 	}
 
 	many := map[string]interface{}{}

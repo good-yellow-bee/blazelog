@@ -95,7 +95,7 @@ test: proto-check
 ## test-integration: Run ClickHouse tests against the server in BLAZELOG_TEST_CLICKHOUSE (host:port)
 test-integration:
 	@test -n "$(BLAZELOG_TEST_CLICKHOUSE)" || { echo "ERROR: set BLAZELOG_TEST_CLICKHOUSE=host:port"; exit 1; }
-	$(GOTEST) -count=1 -race -tags=integration -run Integration ./internal/storage/
+	$(GOTEST) -v -count=1 -race -tags=integration -run Integration ./internal/storage/
 
 ## test-coverage: Run tests with coverage report
 test-coverage: test

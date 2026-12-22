@@ -108,6 +108,24 @@ func TestForgetKeepsPathWithoutFiles(t *testing.T) {
 	}
 }
 
+func TestFoundIsSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+	s := reopen(t, path)
+	file := at("a", 1, 10).File
+	for _, step := range []func() error{
+		func() error { return s.Commit(at("a", 1, 10)) },
+		func() error { return s.Forget("a", "/logs/*.log", file) },
+		func() error { return s.Found("a", "/logs/*.log", file) },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files, _ := reopen(t, path).Files("a", "/logs/*.log"); len(files) != 1 || !files[0].Gone.IsZero() {
+		t.Errorf("after Found: %+v", files)
+	}
+}
+
 func TestFailedSaveIsTriedAgain(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "later")
 	path := filepath.Join(dir, "positions.json")

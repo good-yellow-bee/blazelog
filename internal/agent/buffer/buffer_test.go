@@ -217,6 +217,20 @@ func TestDiskBuffer_DamagedLastWriteIsReadAgain(t *testing.T) {
 			if b.Len() != tt.left {
 				t.Errorf("Len %d, want %d", b.Len(), tt.left)
 			}
+
+			// The same after the next start, also with the damaged entry behind it.
+			b.Rewind()
+			batch, err := b.Next(15, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack(t, b, batch)
+			if err := b.Write(marshal(t, numbered(20, 30)...), []byte("next")); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(bytes.Join(reopen(t, b).Notes(), []byte(","))); got != "next" {
+				t.Errorf("notes %q after the next start", got)
+			}
 		})
 	}
 }
@@ -247,13 +261,40 @@ func TestDiskBuffer_DamagedRecordsDoNotFillIt(t *testing.T) {
 	}
 }
 
+func TestDiskBuffer_DamageFoundTwiceCountsOnce(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	write(t, b, 0, 4)
+	if _, err := b.file.WriteAt([]byte{0xff, 0xff}, headerSize+recordHeaderSize); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := b.Next(4, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		b.Rewind()
+	}
+	ack(t, b, expect(t, b, 1, 2))
+	expect(t, b, 2, 4)
+	if b.Len() != 2 || b.Damaged() != 1 {
+		t.Errorf("Len %d, Damaged %d, want 2 and 1", b.Len(), b.Damaged())
+	}
+}
+
 func TestDiskBuffer_DamagedHeaderKeepsEntries(t *testing.T) {
-	for name, offset := range map[string]int64{"first byte": 0, "format": 2, "position": 15} {
+	for name, damage := range map[string]struct {
+		offset int64
+		data   []byte
+	}{
+		"first byte": {0, []byte{0}},
+		"format":     {2, []byte{0}},
+		"position":   {15, []byte{0xff}},
+		"all":        {0, make([]byte, headerSize)},
+	} {
 		t.Run(name, func(t *testing.T) {
 			b := open(t, Config{Dir: t.TempDir()})
 			write(t, b, 0, 4)
 			ack(t, b, expect(t, b, 0, 2))
-			if _, err := b.file.WriteAt([]byte{0}, offset); err != nil {
+			if _, err := b.file.WriteAt(damage.data, damage.offset); err != nil {
 				t.Fatal(err)
 			}
 			expect(t, reopen(t, b), 0, 4)
