@@ -165,7 +165,7 @@ func Compare(caused []Caused, written map[string]Written, rows []Row, opts Optio
 		}
 		for _, row := range got {
 			// With several entries per ID the text of the others is unknown, so only single ones are checked.
-			badText := w.Count == 1 && !SameText(w.Text, row)
+			badText := w.Count == 1 && !SameText(w.Text, &row)
 			if badText || !timeOK(c.Time, row.Time, opts.TimeTolerance) {
 				res.Damaged++
 				note("damaged", c.ID)
@@ -186,7 +186,8 @@ func Compare(caused []Caused, written map[string]Written, rows []Row, opts Optio
 // SameText reports whether the row holds the written entry: every line once and in order in Raw,
 // a whole message, and no foreign line in the stack trace.
 // Text over the size limit may end with the agent's mark instead.
-func SameText(written string, row Row) bool {
+func SameText(written string, stored *Row) bool {
+	row := *stored
 	if kept, marked := cutMark(row.Raw); marked {
 		if len(written) <= maxText || len(row.Raw) > maxText || len(kept) < maxText/2 || !strings.HasPrefix(written, kept) {
 			return false
