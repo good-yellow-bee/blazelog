@@ -78,10 +78,13 @@ func TestShopLogs(t *testing.T) {
 		{"fpm wrapped trace", "php", `[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught Boom: a "b" in /srv/x.php:3"
 [22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "Stack trace:"
 [22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "#0 /srv/x.php(6): deep('a "b"')"
-[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: ""`,
+[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "", pipe is closed`,
 			`Uncaught Boom: a "b" in /srv/x.php:3`, "Stack trace:\n#0 /srv/x.php(6): deep('a \"b\"')", models.LevelFatal, map[string]any{"php_file": "/srv/x.php", "php_line": "3"}},
 		{"fpm at debug level", "php", "[22-Dec-2026 20:50:04.333554] NOTICE: pid 9, fpm_children_make(), line 479: [pool www] child 21 started", "child 21 started", "", models.LevelInfo,
 			map[string]any{"pool": "www"}},
+		{"fpm alert", "php", "[22-Dec-2026 20:50:04] ALERT: [pool www] pm.max_children is wrong", "pm.max_children is wrong", "", models.LevelFatal, nil},
+		{"shopware as JSON of Monolog 1", "shopware", `{"message":"boom","context":[],"level_name":"ERROR","channel":"app","datetime":{"date":"2026-12-22 20:50:04.000000","timezone_type":3,"timezone":"Europe/Warsaw"},"extra":{"id":7}}`,
+			"boom", "", models.LevelError, nil},
 		{"fpm access", "php", `192.0.2.1 -  22/Dec/2026:19:50:04 +0000 "GET /err.php" 500`, "GET /err.php 500", "", models.LevelError,
 			map[string]any{"status": 500, "request_uri": "/err.php"}},
 	}
@@ -131,6 +134,7 @@ func TestFPMWrappedLinesOfOneMessageStayTogether(t *testing.T) {
 			"[22-Dec-2026 22:12:48.2] WARNING: pid 8, (null)(), line 0: [pool www] child 11 said into stderr: \"two\"", false},
 		{"next message", first, first, true},
 		{"next message, debug level", first, head + `"NOTICE: sapi_cgi_log_message(), line 632: PHP message: x"`, true},
+		{"next message with the process", first, "NOTICE: pid 8, sapi_cgi_log_message(), line 632: PHP message: x", true},
 		{"message of the worker", first, head + `"NOTICE: Access to the script '/srv/x.txt' has been denied"`, true},
 		{"record of the program", first, head + `"[2026-12-22T22:10:43+00:00] app.ERROR: boom"`, true},
 		{"JSON of the program", first, head + `"{"message":"boom"}"`, true},
@@ -139,6 +143,8 @@ func TestFPMWrappedLinesOfOneMessageStayTogether(t *testing.T) {
 		{"other worker", first, strings.Replace(head, "child 11", "child 12", 1) + `"two"`, true},
 		{"PHP-FPM itself", first, "[22-Dec-2026 22:12:48] NOTICE: [pool www] child 11 started", true},
 		{"after a text of the program", head + `"one"`, head + `"two"`, true},
+		{"record of the program after an access line", `192.0.2.1 -  22/Dec/2026:19:50:04 +0000 "GET /a.php" 200`, "[2026-12-22T19:50:04+00:00] app.CRITICAL: x [] []", true},
+		{"text after an access line", `192.0.2.1 -  22/Dec/2026:19:50:04 +0000 "GET /a.php" 200`, "payment failed", true},
 		{"no open entry", "", head + `"two"`, true},
 	}
 	for _, typ := range []string{"php", "auto"} {
@@ -216,6 +222,24 @@ func TestJSONWithoutLevelStartsNoEntry(t *testing.T) {
 	}
 	if !p.IsStartOfEntry(`{"message":"boom","level":400,"level_name":"ERROR","channel":"app"}`) {
 		t.Error("a record without context starts no entry")
+	}
+}
+
+func TestAutoReadsShopTimesInTheZoneOfTheSource(t *testing.T) {
+	entry := parseEntry(t, mustNew(t, "auto", warsaw), "[2026-12-22 20:50:04] app.CRITICAL: boom [] []")
+	if !entry.Timestamp.Equal(happened) {
+		t.Errorf("got %s", entry.Timestamp)
+	}
+}
+
+func TestLinesAfterJSONRecordAreKept(t *testing.T) {
+	entry, err := mustNew(t, "shopware", nil).(MultiLineParser).ParseMultiLine([]string{
+		`{"message":"boom","context":{},"level_name":"ERROR","channel":"app","datetime":"2026-12-22T19:50:04+00:00"}`, "stray"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := entry.GetFieldString("stack_trace"); got != "stray" {
+		t.Errorf("stack_trace = %q", got)
 	}
 }
 
