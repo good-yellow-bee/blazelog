@@ -1,0 +1,114 @@
+package position
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func at(source string, inode uint64, offset int64) Position {
+	return Position{Source: source, Pattern: "/logs/*.log", File: FileID{Inode: inode, Head: "h", HeadLen: 1}, Offset: offset}
+}
+
+func reopen(t *testing.T, path string) *Store {
+	t.Helper()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	return s
+}
+
+func offsets(t *testing.T, s *Store, source string) map[uint64]int64 {
+	t.Helper()
+	files, _ := s.Files(source, "/logs/*.log")
+	got := make(map[uint64]int64)
+	for _, p := range files {
+		if p.Source != source || p.Pattern != "/logs/*.log" {
+			t.Errorf("position lost its source: %+v", p)
+		}
+		got[p.File.Inode] = p.Offset
+	}
+	return got
+}
+
+func TestCommitSurvivesReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+	s := reopen(t, path)
+	if err := s.Commit(at("a", 1, 10), at("a", 1, 20), at("a", 2, 5), at("b", 1, 7)); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	s = reopen(t, path)
+	if got := offsets(t, s, "a"); len(got) != 2 || got[1] != 20 || got[2] != 5 {
+		t.Errorf("source a: got %v", got)
+	}
+	if got := offsets(t, s, "b"); len(got) != 1 || got[1] != 7 {
+		t.Errorf("source b: got %v", got)
+	}
+}
+
+func TestCommitNeverGoesBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+	s := reopen(t, path)
+	for _, offset := range []int64{20, 10} {
+		if err := s.Commit(at("a", 1, offset)); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+	}
+	if got := offsets(t, reopen(t, path), "a"); got[1] != 20 {
+		t.Errorf("offset went back: %v", got)
+	}
+}
+
+func TestBeginAndForget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+	s := reopen(t, path)
+	if _, known := s.Files("a", "/logs/*.log"); known {
+		t.Error("a new source must not be known")
+	}
+	if err := s.Begin("a", "/logs/*.log", nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	s = reopen(t, path)
+	if _, known := s.Files("a", "/logs/*.log"); !known {
+		t.Error("a started source must be known after a restart")
+	}
+	if err := s.Commit(at("a", 1, 10), at("a", 2, 10)); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := s.Forget("a", "/logs/*.log", at("a", 1, 0).File); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if got := offsets(t, reopen(t, path), "a"); len(got) != 1 || got[2] != 10 {
+		t.Errorf("after Forget: %v", got)
+	}
+}
+
+func TestOpenRefusesDamagedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+	for _, content := range []string{"", "{", `{"version":99}`} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path); err == nil {
+			t.Errorf("Open accepted %q", content)
+		}
+	}
+}
+
+func TestKeyTellsEntriesApart(t *testing.T) {
+	base := at("a", 1, 10)
+	replaced := base
+	replaced.File.Generation = 1
+	seen := map[string]bool{}
+	for _, p := range []Position{base, at("a", 1, 11), at("a", 2, 10), at("b", 1, 10), replaced} {
+		if seen[p.Key()] {
+			t.Errorf("key repeated: %s", p.Key())
+		}
+		seen[p.Key()] = true
+	}
+	if base.Key() != at("a", 1, 10).Key() {
+		t.Error("same entry gives different keys")
+	}
+}
