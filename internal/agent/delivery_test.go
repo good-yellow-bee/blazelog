@@ -633,7 +633,7 @@ func TestToProtoLogEntry_AlwaysFitsInAMessage(t *testing.T) {
 func TestConnManager_KeepsAConnectionThatReplacedTheBrokenOne(t *testing.T) {
 	server := newStoreServer()
 	addr, _ := server.serve(t, "127.0.0.1:0")
-	cm := NewConnManager(&ConnManagerConfig{ServerAddress: addr, AgentInfo: &blazelogv1.AgentInfo{AgentId: "a"},
+	cm := NewConnManager(&ConnManagerConfig{ServerAddress: addr, Key: Key{Value: "k"}, AgentInfo: &blazelogv1.AgentInfo{AgentId: "a"},
 		InitialBackoff: 10 * time.Millisecond, MaxBackoff: 20 * time.Millisecond})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -23,7 +23,7 @@ var entryNumber = regexp.MustCompile(`entry (\d+) `)
 type shop struct {
 	t    *testing.T
 	rnd  *rand.Rand
-	path string // log file
+	path string
 	src  SourceConfig
 
 	log     *os.File
@@ -35,6 +35,13 @@ type shop struct {
 	problems  []string
 
 	stop func(kill bool)
+}
+
+func (s *shop) must(err error) {
+	s.t.Helper()
+	if err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 func (s *shop) entry() string {
@@ -50,16 +57,13 @@ func (s *shop) entry() string {
 }
 
 func (s *shop) write(f *os.File, text string) {
-	if _, err := f.WriteString(text); err != nil {
-		s.t.Fatal(err)
-	}
+	_, err := f.WriteString(text)
+	s.must(err)
 }
 
 func (s *shop) reopenLog() {
 	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		s.t.Fatal(err)
-	}
+	s.must(err)
 	s.log = f
 }
 
@@ -72,17 +76,13 @@ func (s *shop) shift() {
 		}
 	}
 	for ; n > 1; n-- {
-		if err := os.Rename(fmt.Sprintf("%s.%d", s.path, n-1), fmt.Sprintf("%s.%d", s.path, n)); err != nil {
-			s.t.Fatal(err)
-		}
+		s.must(os.Rename(fmt.Sprintf("%s.%d", s.path, n-1), fmt.Sprintf("%s.%d", s.path, n)))
 	}
 }
 
 func (s *shop) rename() {
 	s.shift()
-	if err := os.Rename(s.path, s.path+".1"); err != nil {
-		s.t.Fatal(err)
-	}
+	s.must(os.Rename(s.path, s.path+".1"))
 	old := s.log
 	for range s.rnd.Intn(3) { // the program goes on writing to the old file
 		s.write(old, s.entry())
@@ -98,21 +98,14 @@ func (s *shop) rename() {
 func (s *shop) copytruncate() {
 	s.shift()
 	in, err := os.Open(s.path)
-	if err != nil {
-		s.t.Fatal(err)
-	}
+	s.must(err)
 	defer in.Close()
 	out, err := os.Create(s.path + ".1")
-	if err != nil {
-		s.t.Fatal(err)
-	}
+	s.must(err)
 	defer out.Close()
-	if _, err := io.Copy(out, in); err != nil {
-		s.t.Fatal(err)
-	}
-	if err := s.log.Truncate(0); err != nil {
-		s.t.Fatal(err)
-	}
+	_, err = io.Copy(out, in)
+	s.must(err)
+	s.must(s.log.Truncate(0))
 }
 
 // deleteOldest removes the last rotated file once all of it is committed.
@@ -123,9 +116,7 @@ func (s *shop) deleteOldest() {
 	}
 	oldest := fmt.Sprintf("%s.%d", s.path, len(archives))
 	data, err := os.ReadFile(oldest)
-	if err != nil {
-		s.t.Fatal(err)
-	}
+	s.must(err)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, m := range entryNumber.FindAllStringSubmatch(string(data), -1) {
@@ -135,25 +126,17 @@ func (s *shop) deleteOldest() {
 			return
 		}
 	}
-	if err := os.Remove(oldest); err != nil {
-		s.t.Fatal(err)
-	}
+	s.must(os.Remove(oldest))
 }
 
 // start runs a collector whose entries are stored and committed in batches.
 func (s *shop) start() {
 	store, err := position.Open(filepath.Join(filepath.Dir(s.path), "positions.json"))
-	if err != nil {
-		s.t.Fatal(err)
-	}
+	s.must(err)
 	c, err := NewCollector(&s.src, nil, store)
-	if err != nil {
-		s.t.Fatal(err)
-	}
+	s.must(err)
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := c.Start(ctx); err != nil {
-		s.t.Fatal(err)
-	}
+	s.must(c.Start(ctx))
 
 	size := 1 + s.rnd.Intn(40)
 	killed := make(chan struct{})
