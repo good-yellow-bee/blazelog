@@ -33,7 +33,7 @@ sources:
     follow: true
 
   - name: "nginx-error"
-    type: "nginx"
+    type: "nginx-error"
     path: "/var/log/nginx/error.log"
     follow: true
 

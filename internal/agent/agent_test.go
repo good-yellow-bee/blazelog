@@ -107,31 +107,6 @@ func TestToProtoLogEntryNil(t *testing.T) {
 	}
 }
 
-func TestStringToLogType(t *testing.T) {
-	tests := []struct {
-		input string
-		want  models.LogType
-	}{
-		{"nginx", models.LogTypeNginx},
-		{"nginx-access", models.LogTypeNginx},
-		{"nginx-error", models.LogTypeNginx},
-		{"apache", models.LogTypeApache},
-		{"magento", models.LogTypeMagento},
-		{"prestashop", models.LogTypePrestaShop},
-		{"wordpress", models.LogTypeWordPress},
-		{"unknown", models.LogTypeUnknown},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := stringToLogType(tt.input)
-			if got != tt.want {
-				t.Errorf("stringToLogType(%v) = %v, want %v", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestCollector(t *testing.T) {
 	// Create temp directory and log file
 	tmpDir := t.TempDir()

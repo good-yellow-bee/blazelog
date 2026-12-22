@@ -581,8 +581,7 @@ sources:
 ```
 
 **Check 2: Custom log format**
-- If using custom Nginx/Apache format, try `type: "auto"`
-- Consider custom regex parser
+- Describe a custom Nginx/Apache format under `parsers`
 
 **Check 3: Log file content**
 ```bash

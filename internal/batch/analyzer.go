@@ -344,9 +344,9 @@ func (a *Analyzer) parseMultiLine(ctx context.Context, scanner *bufio.Scanner, p
 
 func (a *Analyzer) getParser(file *os.File, path string) (parser.Parser, error) {
 	if a.opts.ParserType != "" && a.opts.ParserType != "auto" {
-		p, ok := GetParser(a.opts.ParserType)
+		p, ok := parser.New(a.opts.ParserType, nil)
 		if !ok {
-			return nil, fmt.Errorf("unknown parser type: %s", a.opts.ParserType)
+			return nil, fmt.Errorf("unknown parser type: %s, known: %s", a.opts.ParserType, parser.Names())
 		}
 		return p, nil
 	}
@@ -374,28 +374,6 @@ func (a *Analyzer) getParser(file *os.File, path string) (parser.Parser, error) 
 	}
 
 	return p, nil
-}
-
-// GetParser returns a parser for the given type.
-func GetParser(logType string) (parser.Parser, bool) {
-	switch logType {
-	case "nginx", "nginx-access":
-		return parser.NewNginxAccessParser(nil), true
-	case "nginx-error":
-		return parser.NewNginxErrorParser(nil), true
-	case "apache", "apache-access":
-		return parser.NewApacheAccessParser(nil), true
-	case "apache-error":
-		return parser.NewApacheErrorParser(nil), true
-	case "magento":
-		return parser.NewMagentoParser(nil), true
-	case "prestashop":
-		return parser.NewPrestaShopParser(nil), true
-	case "wordpress":
-		return parser.NewWordPressParser(nil), true
-	default:
-		return nil, false
-	}
 }
 
 // expandGlobs expands glob patterns to absolute file paths.

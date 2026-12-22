@@ -28,11 +28,20 @@ Example:
 192.168.1.1 - - [15/Jan/2024:10:30:00 +0000] "GET /api/products HTTP/1.1" 200 1234
 ```
 
+**Packaged format** (`main` in the `nginx.conf` of the official packages) is combined with
+`"$http_x_forwarded_for"` at the end. Other values after the browser name are accepted too;
+they stay in `raw`.
+
+A broken request, such as a TLS handshake sent to the HTTP port, is kept with its status.
+
 ### Error Logs
 
 ```
 YYYY/MM/DD HH:MM:SS [level] pid#tid: *connection message
 ```
+
+The time names no zone: set `timezone` of the source, else it is read as UTC. An entry can span
+lines, for example a PHP error with its trace: `message` is its first line, `stack_trace` the rest.
 
 Example:
 ```
@@ -63,10 +72,11 @@ sources:
 
   - name: "nginx-error"
     path: "/var/log/nginx/error.log"
-    type: "nginx"
+    type: "nginx-error"
+    timezone: "Europe/Warsaw"
     follow: true
 
-  # Multiple sites
+  # Multiple sites: "nginx" reads access and error logs
   - name: "nginx-all"
     path: "/var/log/nginx/*.log"
     type: "nginx"
@@ -90,6 +100,9 @@ sources:
 | `body_bytes_sent` | int | Response body size in bytes |
 | `http_referer` | string | Referer header (combined only) |
 | `http_user_agent` | string | User agent (combined only) |
+| `http_x_forwarded_for` | string | Client behind a proxy (`main` only) |
+| `request_time` | float | Seconds, if `$request_time` is the last value |
+| `request` | string | A broken request, instead of `method`, `request_uri` and `protocol` |
 
 ### Error Log Fields
 
@@ -98,9 +111,10 @@ sources:
 | `nginx_level` | string | Nginx error level |
 | `pid` | int | Process ID |
 | `tid` | int | Thread ID |
-| `connection` | int | Connection number |
+| `cid` | int | Connection number |
 | `client` | string | Client IP |
-| `upstream` | string | Upstream server (if applicable) |
+| `server` | string | Server name |
+| `stack_trace` | string | Lines after the first one |
 
 ### Log Level Mapping
 
@@ -215,16 +229,8 @@ sources:
 
 ## Custom Nginx Formats
 
-If you use a custom Nginx log format, use `type: "auto"`:
-
-```yaml
-sources:
-  - name: "nginx-custom"
-    path: "/var/log/nginx/custom.log"
-    type: "auto"  # Auto-detect or fall back to raw
-```
-
-For complex custom formats, see [Custom Patterns](custom.md).
+If you use a custom Nginx log format, that is not combined plus further values,
+describe it under `parsers`: see [Custom Patterns](custom.md).
 
 ---
 

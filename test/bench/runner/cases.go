@@ -37,6 +37,7 @@ var cases = []testCase{
 	}},
 	{"existing-content-at-start", false, func(e *env) {
 		w := e.file("magento")
+		e.agent.startAt = "beginning"
 		w.burst(500)
 		e.up()
 		w.burst(500)
@@ -441,9 +442,12 @@ var cases = []testCase{
 	{"time-nginx-offset", false, typed("nginx", nil, func(id string, t time.Time) string {
 		return strings.Replace(access(id, t), t.UTC().Format(accessTime), t.In(warsaw).Format(accessTime), 1)
 	})},
-	{"time-prestashop-local", false, typed("prestashop", nil, func(id string, t time.Time) string {
-		return "[" + t.In(warsaw).Format(symfonyTime) + "] app.ERROR: " + id + " x [] []"
-	})},
+	{"time-prestashop-local", false, func(e *env) {
+		e.agent.timezone = "Europe/Warsaw"
+		typed("prestashop", nil, func(id string, t time.Time) string {
+			return "[" + t.In(warsaw).Format(symfonyTime) + "] app.ERROR: " + id + " x [] []"
+		})(e)
+	}},
 	{"time-wordpress-utc", false, typed("wordpress", nil, phpWarning(time.UTC, "UTC"))},
 	{"time-wordpress-short-name", false, typed("wordpress", nil, phpWarning(time.FixedZone("CET", 3600), "CET"))},
 	{"time-wordpress-zone-name", false, typed("wordpress", nil, phpWarning(warsaw, "Europe/Warsaw"))},

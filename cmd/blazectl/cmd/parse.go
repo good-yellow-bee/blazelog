@@ -106,9 +106,9 @@ func runParse(cmd *cobra.Command, args []string) {
 			return
 		}
 	} else {
-		p, ok = getParser(logType)
+		p, ok = parser.New(logType, nil)
 		if !ok {
-			PrintError(fmt.Sprintf("unknown log type: %s", logType), true)
+			PrintError(fmt.Sprintf("unknown log type: %s, known: %s", logType, parser.Names()), true)
 			return
 		}
 	}
@@ -210,27 +210,6 @@ func runParse(cmd *cobra.Command, args []string) {
 
 	// Output results
 	outputEntries(entries)
-}
-
-func getParser(logType string) (parser.Parser, bool) {
-	switch logType {
-	case "nginx", "nginx-access":
-		return parser.NewNginxAccessParser(nil), true
-	case "nginx-error":
-		return parser.NewNginxErrorParser(nil), true
-	case "apache", "apache-access":
-		return parser.NewApacheAccessParser(nil), true
-	case "apache-error":
-		return parser.NewApacheErrorParser(nil), true
-	case "magento":
-		return parser.NewMagentoParser(nil), true
-	case "prestashop":
-		return parser.NewPrestaShopParser(nil), true
-	case "wordpress":
-		return parser.NewWordPressParser(nil), true
-	default:
-		return nil, false
-	}
 }
 
 func outputEntries(entries []*models.LogEntry) {

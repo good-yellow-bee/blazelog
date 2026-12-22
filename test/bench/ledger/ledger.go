@@ -163,7 +163,12 @@ func Compare(caused []Caused, written map[string]Written, rows []Row, opts Optio
 }
 
 // SameText reports whether the row holds every line of the written entry and no line of another one.
+// Text over the size limit may end with the agent's mark instead.
 func SameText(written string, row Row) bool {
+	if kept, marked := cutMark(row.Raw); marked {
+		message, _ := cutMark(row.Message)
+		return len(written) > maxText && len(row.Raw) <= maxText && strings.HasPrefix(written, kept) && strings.Contains(kept, message)
+	}
 	if cut(written, row.Message) {
 		return false
 	}
@@ -199,6 +204,18 @@ func SameText(written string, row Row) bool {
 		}
 	}
 	return true
+}
+
+const maxText = 64 * 1024 // the agent's limit for one entry
+
+var markPattern = regexp.MustCompile(` \[cut by blazelog: \d+ bytes left out\]$`)
+
+// cutMark takes the agent's mark off a text that was cut on purpose.
+func cutMark(text string) (kept string, marked bool) {
+	if at := markPattern.FindStringIndex(text); at != nil {
+		return text[:at[0]], true
+	}
+	return text, false
 }
 
 // cut reports whether the message ends inside a word or a letter of the written text.

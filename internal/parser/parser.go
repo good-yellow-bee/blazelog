@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
@@ -63,8 +66,8 @@ type Options struct {
 	// TimeFormat specifies the expected timestamp format.
 	TimeFormat string
 
-	// TimeZone specifies the timezone for parsing timestamps.
-	TimeZone string
+	// Location is the zone of timestamps that do not name one; nil means UTC.
+	Location *time.Location
 
 	// IncludeRaw includes the original raw line in the LogEntry.
 	IncludeRaw bool
@@ -102,6 +105,19 @@ func (p *BaseParser) Options() *Options {
 	return p.options
 }
 
+// parseLocal parses a timestamp that does not name its zone.
+func (p *BaseParser) parseLocal(layout, value string) (time.Time, error) {
+	loc := p.options.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	t, err := time.ParseInLocation(layout, value, loc)
+	if err != nil {
+		return time.Time{}, ErrInvalidFormat
+	}
+	return t, nil
+}
+
 // ApplyOptions applies parser options to a log entry.
 func (p *BaseParser) ApplyOptions(entry *models.LogEntry, raw string) {
 	if p.options == nil {
@@ -121,9 +137,35 @@ func (p *BaseParser) ApplyOptions(entry *models.LogEntry, raw string) {
 	}
 }
 
+// addTrace keeps the lines after the first one as the stack trace of the entry.
+func (p *BaseParser) addTrace(entry *models.LogEntry, lines []string) {
+	setTrace(entry, lines[1:])
+	if p.options.IncludeRaw {
+		entry.Raw = strings.Join(lines, "\n")
+	}
+}
+
+// setTrace stores the lines that follow the message.
+func setTrace(entry *models.LogEntry, trace []string) {
+	if len(trace) == 0 {
+		return
+	}
+	entry.SetField("stack_trace", strings.Join(trace, "\n"))
+	entry.SetField("multiline", true)
+	frames := 0
+	for _, line := range trace {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			frames++
+		}
+	}
+	if frames > 0 {
+		entry.SetField("stack_frame_count", frames)
+	}
+}
+
 // Scanner buffer sizes for handling large log lines.
 const (
-	scannerInitialBufSize = 64 * 1024  // 64KB initial buffer
+	scannerInitialBufSize = 64 * 1024   // 64KB initial buffer
 	scannerMaxBufSize     = 1024 * 1024 // 1MB max line size
 )
 
@@ -172,14 +214,13 @@ func ParseStreamDefault(ctx context.Context, p Parser, r io.Reader, entries chan
 
 // Registry holds all registered parsers.
 type Registry struct {
-	parsers       map[models.LogType]Parser
+	parsers       []Parser          // in the order auto-detection tries them
 	customParsers map[string]Parser // name -> parser for custom parsers
 }
 
 // NewRegistry creates a new parser registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		parsers:       make(map[models.LogType]Parser),
 		customParsers: make(map[string]Parser),
 	}
 }
@@ -189,14 +230,18 @@ func (r *Registry) Register(p Parser) {
 	if p.Type() == models.LogTypeCustom {
 		r.customParsers[p.Name()] = p
 	} else {
-		r.parsers[p.Type()] = p
+		r.parsers = append(r.parsers, p)
 	}
 }
 
-// Get returns a parser by type.
+// Get returns the first registered parser of a type.
 func (r *Registry) Get(t models.LogType) (Parser, bool) {
-	p, ok := r.parsers[t]
-	return p, ok
+	for _, p := range r.parsers {
+		if p.Type() == t {
+			return p, true
+		}
+	}
+	return nil, false
 }
 
 // GetByName returns a parser by name.
@@ -234,9 +279,7 @@ func (r *Registry) AutoDetect(line string) (Parser, bool) {
 // All returns all registered parsers.
 func (r *Registry) All() []Parser {
 	result := make([]Parser, 0, len(r.parsers)+len(r.customParsers))
-	for _, p := range r.parsers {
-		result = append(result, p)
-	}
+	result = append(result, r.parsers...)
 	for _, p := range r.customParsers {
 		result = append(result, p)
 	}
@@ -246,8 +289,10 @@ func (r *Registry) All() []Parser {
 // Types returns all registered log types.
 func (r *Registry) Types() []models.LogType {
 	result := make([]models.LogType, 0, len(r.parsers))
-	for t := range r.parsers {
-		result = append(result, t)
+	for _, p := range r.parsers {
+		if !slices.Contains(result, p.Type()) {
+			result = append(result, p.Type())
+		}
 	}
 	return result
 }

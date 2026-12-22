@@ -54,6 +54,8 @@ func TestCompare(t *testing.T) {
 }
 
 func TestSameText(t *testing.T) {
+	long := strings.Repeat("a", 70_000)
+	mark := " [cut by blazelog: 69000 bytes left out]"
 	tests := []struct {
 		name    string
 		written string
@@ -72,6 +74,9 @@ func TestSameText(t *testing.T) {
 		{"whole message", "[1] zażółć []", Row{Raw: "[1] zażółć []", Message: "zażółć"}, true},
 		{"other encoding, converted", "za\xbf\xf3\xb3\xe6 end", Row{Raw: "zażółć end"}, true},
 		{"other encoding, replaced", "za\xbf\xf3\xb3\xe6 end", Row{Raw: "za\uFFFD\uFFFD end"}, true},
+		{"cut with a mark", long, Row{Raw: long[:1000] + mark, Message: long[:900] + mark}, true},
+		{"cut with a mark, other text", long, Row{Raw: "b" + long[:1000] + mark}, false},
+		{"short text cut with a mark", "one two", Row{Raw: "one" + mark}, false},
 		{"other encoding, cut", "za\xbf\xf3\xb3\xe6 end", Row{Raw: "za"}, false},
 	}
 	for _, tt := range tests {

@@ -8,10 +8,10 @@ BlazeLog supports multiple log formats with automatic detection and intelligent 
 
 | Type | Description | Auto-Detect |
 |------|-------------|-------------|
-| [`nginx`](nginx.md) | Nginx access and error logs | Yes |
-| [`apache`](apache.md) | Apache access and error logs | Yes |
+| [`nginx`, `nginx-access`, `nginx-error`](nginx.md) | Nginx access and error logs | Yes |
+| [`apache`, `apache-access`, `apache-error`](apache.md) | Apache access and error logs | Error logs only |
 | [`magento`](magento.md) | Magento 2 system/exception logs | Yes |
-| [`prestashop`](prestashop.md) | PrestaShop application logs | Yes |
+| [`prestashop`](prestashop.md) | PrestaShop application logs | As Magento |
 | [`wordpress`](wordpress.md) | WordPress debug.log | Yes |
 | [`auto`](custom.md) | Automatic detection | - |
 
@@ -31,21 +31,16 @@ sources:
 
 ### How It Works
 
-1. Agent reads the first few lines of the log file
-2. Each parser's `CanParse()` method is tested against the lines
-3. First matching parser is selected
-4. If no parser matches, raw lines are forwarded
+1. The first line of each entry is tested by the built-in parsers, then by your own
+2. The first parser that knows the line reads the entry
+3. If no parser does, the line is kept with level `unknown`
 
-### Detection Priority
+### Detection Order
 
-Parsers are tested in order of specificity:
-1. Magento (Monolog format with brackets)
-2. PrestaShop (PrestaShop-specific patterns)
-3. WordPress (PHP error format)
-4. Nginx Access (combined/common format)
-5. Nginx Error (error format)
-6. Apache Access (CLF/combined)
-7. Apache Error (Apache error format)
+1. Magento, 2. PrestaShop, 3. WordPress, 4. nginx, 5. Apache, 6. your own `parsers`
+
+PrestaShop logs look like Magento ones and Apache access logs like nginx ones, so name the type
+for these.
 
 ---
 
@@ -78,7 +73,8 @@ sources:
 
   - name: "nginx-error"
     path: "/var/log/nginx/error.log"
-    type: "nginx"
+    type: "nginx-error"
+    timezone: "Europe/Warsaw"  # the log names no zone; default: UTC
 
   # Application logs
   - name: "magento-system"

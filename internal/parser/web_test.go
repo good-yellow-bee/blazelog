@@ -1,0 +1,217 @@
+package parser
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/good-yellow-bee/blazelog/internal/models"
+)
+
+var warsaw = func() *time.Location {
+	loc, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		panic(err)
+	}
+	return loc
+}()
+
+func mustNew(t *testing.T, name string, loc *time.Location) Parser {
+	t.Helper()
+	p, ok := New(name, &Options{Location: loc})
+	if !ok {
+		t.Fatalf("no parser for type %q", name)
+	}
+	return p
+}
+
+// parseEntry reads the lines of one entry the way the agent does.
+func parseEntry(t *testing.T, p Parser, text string) *models.LogEntry {
+	t.Helper()
+	lines := strings.Split(text, "\n")
+	multi, isMulti := p.(MultiLineParser)
+	if isMulti && !multi.IsStartOfEntry(lines[0]) {
+		t.Errorf("not the start of an entry: %q", lines[0])
+	}
+	var entry *models.LogEntry
+	var err error
+	if len(lines) > 1 {
+		entry, err = multi.ParseMultiLine(lines)
+	} else {
+		entry, err = p.Parse(text)
+	}
+	if err != nil {
+		t.Fatalf("parse %q: %v", text, err)
+	}
+	return entry
+}
+
+func checkFields(t *testing.T, entry *models.LogEntry, want map[string]any) {
+	t.Helper()
+	for field, value := range want {
+		if got := entry.Fields[field]; got != value {
+			t.Errorf("%s = %v, want %v", field, got, value)
+		}
+	}
+}
+
+func TestAccessLogs(t *testing.T) {
+	const head = `192.0.2.1 - - [22/Dec/2026:20:50:04 +0100] `
+	tests := []struct {
+		name, typ, line, message string
+		level                    models.LogLevel
+		fields                   map[string]any
+	}{
+		{"nginx common", "nginx", head + `"GET /a HTTP/1.1" 200 5`, "GET /a 200", models.LevelInfo,
+			map[string]any{"method": "GET", "request_uri": "/a", "status": 200, "body_bytes_sent": 5, "http_referer": nil}},
+		{"nginx main", "nginx", head + `"GET /a HTTP/1.1" 500 5 "-" "curl/8" "198.51.100.7, 10.0.0.1"`, "GET /a 500", models.LevelError,
+			map[string]any{"http_user_agent": "curl/8", "http_x_forwarded_for": "198.51.100.7, 10.0.0.1"}},
+		{"nginx main without proxy", "nginx", head + `"GET /a HTTP/1.1" 500 5 "-" "curl/8" "-"`, "GET /a 500", models.LevelError,
+			map[string]any{"http_x_forwarded_for": nil}},
+		{"nginx with request time", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" 0.250`, "GET /a 200", models.LevelInfo,
+			map[string]any{"request_time": 0.25}},
+		{"nginx with other values", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" rt=0.1 uct="-"`, "GET /a 200", models.LevelInfo,
+			map[string]any{"request_time": nil, "http_x_forwarded_for": nil}},
+		{"nginx broken request", "nginx", head + `"\x16\x03\x01 a b" 400 157 "-" "-" "-"`, `\x16\x03\x01 a b 400`, models.LevelWarning,
+			map[string]any{"request": `\x16\x03\x01 a b`, "method": nil}},
+		{"nginx empty request", "nginx", head + `"" 400 0 "-" "-"`, "- 400", models.LevelWarning, nil},
+		{"nginx space in address", "nginx", head + `"GET /a b HTTP/1.1" 404 5 "-" "-"`, "GET /a b 404", models.LevelWarning,
+			map[string]any{"request_uri": "/a b"}},
+		{"nginx user with space", "nginx", `192.0.2.1 - jan nowak [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5`, "GET /a 200", models.LevelInfo,
+			map[string]any{"remote_user": "jan nowak"}},
+		{"apache quote in browser name", "apache", head + `"GET /a HTTP/1.1" 200 - "-" "x\"quoted\" ua"`, "GET /a 200", models.LevelInfo,
+			map[string]any{"http_user_agent": `x"quoted" ua`, "bytes_sent": 0}},
+		{"apache letters as codes", "apache", head + `"GET /a HTTP/1.1" 200 5 "-" "za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87"`, "GET /a 200", models.LevelInfo,
+			map[string]any{"http_user_agent": "zażółć"}},
+		{"apache broken request", "apache", head + `"GARBAGE" 400 527 "-" "-"`, "GARBAGE 400", models.LevelWarning, nil},
+		{"apache with byte counts", "apache", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" 120 340`, "GET /a 200", models.LevelInfo, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The zone in the line wins over the setting.
+			entry := parseEntry(t, mustNew(t, tt.typ, time.UTC), tt.line)
+			if want := time.Date(2026, 12, 22, 19, 50, 4, 0, time.UTC); !entry.Timestamp.Equal(want) {
+				t.Errorf("time = %s, want %s", entry.Timestamp, want)
+			}
+			if entry.Message != tt.message || entry.Level != tt.level {
+				t.Errorf("got %q %s, want %q %s", entry.Message, entry.Level, tt.message, tt.level)
+			}
+			checkFields(t, entry, tt.fields)
+		})
+	}
+}
+
+func TestErrorLogs(t *testing.T) {
+	const nginx = "2026/12/22 20:50:04 [error] 24#24: *1 "
+	const apache = "[Tue Dec 22 20:50:04.271265 2026] [php:error] [pid 18:tid 19] "
+	const phpTrace = "Stack trace:\n#0 /www/a.php(8): deep('Za\\xC5\\xBC')\n#1 {main}\n  thrown in /www/a.php on line 4"
+	tests := []struct {
+		name, typ, text, message, trace string
+		fields                          map[string]any
+	}{
+		{"nginx one line", "nginx-error", nginx + "open() failed, client: 192.0.2.1, server: shop.example.com, request: \"GET / HTTP/1.1\"",
+			"open() failed, client: 192.0.2.1, server: shop.example.com, request: \"GET / HTTP/1.1\"", "",
+			map[string]any{"client": "192.0.2.1", "server": "shop.example.com", "cid": 1}},
+		{"nginx with trace", "nginx-error", nginx + "FastCGI sent in stderr: \"PHP message: PHP Fatal error:  Zażółć\n" + phpTrace + "\" while reading, client: 192.0.2.1, server: shop.example.com",
+			"FastCGI sent in stderr: \"PHP message: PHP Fatal error:  Zażółć", phpTrace + "\" while reading, client: 192.0.2.1, server: shop.example.com",
+			map[string]any{"client": "192.0.2.1", "server": "shop.example.com", "stack_frame_count": 2}},
+		{"nginx error log as nginx", "nginx", nginx + "a\nb", "a", "b", nil},
+		{"apache trace in codes", "apache-error", apache + `[client 192.0.2.1:55600] PHP Fatal error:  Za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87 \"x\"\n` + strings.ReplaceAll(strings.ReplaceAll(phpTrace, `\`, `\\`), "\n", `\n`),
+			`PHP Fatal error:  Zażółć "x"`, phpTrace,
+			map[string]any{"client_ip": "192.0.2.1", "client_port": 55600, "tid": 19, "module": "php", "stack_frame_count": 2}},
+		{"apache real line breaks", "apache-error", apache + "boom\n" + phpTrace, "boom", phpTrace, nil},
+		{"apache without thread", "apache-error", "[Tue Dec 22 20:50:04.271265 2026] [php:error] [pid 18] [client 192.0.2.1:5] boom", "boom", "",
+			map[string]any{"pid": 18, "tid": nil, "client_ip": "192.0.2.1"}},
+		{"apache with reason", "apache-error", "[Tue Dec 22 20:50:04 2026] [core:error] [pid 18:tid 19] (13)Permission denied: [client 192.0.2.1:5] AH00035: access denied",
+			"(13)Permission denied: AH00035: access denied", "", map[string]any{"client_ip": "192.0.2.1"}},
+		{"apache 2.2", "apache-error", "[Tue Dec 22 20:50:04 2026] [error] [client 2001:db8::1] boom", "boom", "", map[string]any{"client": "2001:db8::1"}},
+		{"apache control code stays", "apache-error", apache + `a\x1b[31mb`, `a\x1b[31mb`, "", nil},
+		{"apache error log as apache", "apache", apache + "boom", "boom", "", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry := parseEntry(t, mustNew(t, tt.typ, warsaw), tt.text)
+			if want := time.Date(2026, 12, 22, 19, 50, 4, 0, time.UTC); !entry.Timestamp.Truncate(time.Second).Equal(want) {
+				t.Errorf("time = %s, want %s", entry.Timestamp, want)
+			}
+			if entry.Level != models.LevelError {
+				t.Errorf("level = %s", entry.Level)
+			}
+			if entry.Message != tt.message {
+				t.Errorf("message = %q, want %q", entry.Message, tt.message)
+			}
+			if got := entry.GetFieldString("stack_trace"); got != tt.trace {
+				t.Errorf("stack_trace = %q, want %q", got, tt.trace)
+			}
+			checkFields(t, entry, tt.fields)
+		})
+	}
+}
+
+func TestStrayLineKeepsAccessEntry(t *testing.T) {
+	entry := parseEntry(t, mustNew(t, "nginx", nil), `192.0.2.1 - - [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 500 5`+"\nstray")
+	if entry.Message != "GET /a 500" || entry.GetFieldString("stack_trace") != "stray" {
+		t.Errorf("got %q, trace %q", entry.Message, entry.GetFieldString("stack_trace"))
+	}
+}
+
+func TestTraceLineStartsNoWebEntry(t *testing.T) {
+	for _, name := range []string{"nginx", "nginx-error", "apache", "apache-error"} {
+		p := mustNew(t, name, nil).(MultiLineParser)
+		for _, line := range []string{"", "Stack trace:", "#0 /www/a.php(8): deep('x')", "  thrown in /www/a.php on line 4", "[previous exception] x"} {
+			if p.IsStartOfEntry(line) {
+				t.Errorf("%s: %q starts an entry", name, line)
+			}
+		}
+	}
+}
+
+func TestNewKnowsEveryRegisteredName(t *testing.T) {
+	for _, p := range DefaultRegistry.All() {
+		if p.Type() == models.LogTypeCustom {
+			continue
+		}
+		if got := mustNew(t, p.Name(), nil); got.Type() != p.Type() {
+			t.Errorf("%s has type %s, want %s", p.Name(), got.Type(), p.Type())
+		}
+	}
+	if _, ok := New("nginx-eror", nil); ok {
+		t.Error("an unknown name gives a parser")
+	}
+}
+
+func TestCustomParserUsesLocation(t *testing.T) {
+	p, err := NewCustomParser(&CustomParserConfig{
+		Name: "local-time", Pattern: `^(?P<timestamp>\S+ \S+) (?P<message>.*)$`,
+		TimestampFormat: "2006-01-02 15:04:05", MessageField: "message",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := parseEntry(t, p.withOptions(&Options{Location: warsaw}), "2026-07-22 21:50:04 x")
+	if want := time.Date(2026, 7, 22, 19, 50, 4, 0, time.UTC); !entry.Timestamp.Equal(want) {
+		t.Errorf("time = %s, want %s", entry.Timestamp, want)
+	}
+}
+
+func TestAutoPicksParserPerEntry(t *testing.T) {
+	p := mustNew(t, "auto", warsaw)
+	tests := []struct {
+		text string
+		typ  models.LogType
+	}{
+		{"[2026-12-22T19:50:04.1+00:00] main.CRITICAL: boom [] []", models.LogTypeMagento},
+		{"[22-Dec-2026 19:50:04 UTC] PHP Fatal error:  boom\nStack trace:\n#0 {main}", models.LogTypeWordPress},
+		{"2026/12/22 20:50:04 [error] 24#24: *1 boom\n#0 {main}", models.LogTypeNginx},
+		{"[Tue Dec 22 20:50:04 2026] [php:error] [pid 18] boom", models.LogTypeApache},
+	}
+	for _, tt := range tests {
+		entry := parseEntry(t, p, tt.text)
+		if entry.Type != tt.typ || !entry.Timestamp.Truncate(time.Second).Equal(time.Date(2026, 12, 22, 19, 50, 4, 0, time.UTC)) {
+			t.Errorf("%q: got %s at %s", tt.text, entry.Type, entry.Timestamp)
+		}
+	}
+	if _, err := p.Parse("something else"); err == nil {
+		t.Error("an unknown line is understood")
+	}
+}
