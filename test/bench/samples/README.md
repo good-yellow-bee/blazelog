@@ -4,7 +4,7 @@ Real log lines per format and version, read by `go test ./test/bench/samples` th
 own collector. All of them come from throwaway shops and test containers with invented errors.
 
 - `<sample>.txt`: the log as the program wrote it. Changed only so: container addresses became
-  `192.0.2.10`, start-up lines without a date and most debug lines were left out.
+  `192.0.2.10`, start-up lines without a date, most debug lines and what a CGI script wrote by itself were left out.
 - `<sample>.json`: what the agent should make of it. `lines` are the first and last line of an entry,
   `time` is in UTC, `class`, `file` and `line` belong to the outer exception. `zone` is the zone of a
   shop whose log names none; the agent has no setting for it yet.
