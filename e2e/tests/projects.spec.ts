@@ -117,6 +117,67 @@ test.describe('Projects Settings', () => {
     await expect(row).toHaveCount(0);
   });
 
+  test('the window counts the entries of its own project', async ({ page, request }) => {
+    const names = ['A', 'B'].map((letter) => `E2E Count ${letter} ${Date.now()}`);
+    const projects = await Promise.all(names.map((name) => api(request, 'POST', '/projects', { name })));
+    let release = () => {};
+    const opened = new Promise<void>((resolve) => (release = resolve));
+    try {
+      await page.route(`**/projects/${projects[0].id}/logs/count`, async (route) => {
+        await opened;
+        await route.fulfill({ json: { data: { count: 111 } } });
+      });
+      await page.route(`**/projects/${projects[1].id}/logs/count`, (route) => route.fulfill({ json: { data: { count: 222 } } }));
+      await page.goto('/settings/projects');
+      const dialog = modalByTitle(page, 'Delete Project');
+      const open = (name: string) => page.locator('#projects-tbody tr', { hasText: name }).getByRole('button', { name: 'Delete' }).click();
+      await open(names[0]);
+      await page.keyboard.press('Escape');
+      await expect(dialog).not.toBeVisible();
+      await open(names[1]);
+      await expect(dialog).toContainText('222 log entries');
+      const answered = page.waitForResponse(`**/projects/${projects[0].id}/logs/count`);
+      release();
+      await (await answered).finished();
+      await page.waitForTimeout(300);
+      await expect(dialog).toContainText('222 log entries');
+    } finally {
+      for (const project of projects) await api(request, 'DELETE', `/projects/${project.id}`);
+    }
+  });
+
+  test('finds and edits a project, its window stays open while saving', async ({ page, request }) => {
+    const name = `E2E Edit ${Date.now()}`;
+    const project = await api(request, 'POST', '/projects', { name });
+    let release = () => {};
+    const opened = new Promise<void>((resolve) => (release = resolve));
+    try {
+      await page.route(`**/api/v1/projects/${project.id}`, async (route) => {
+        await opened;
+        await route.continue();
+      });
+      await page.goto('/settings/projects');
+      await page.getByPlaceholder('Search projects').fill(name);
+      const rows = page.locator('#projects-tbody tr');
+      await expect(rows).toHaveCount(1);
+      await rows.getByRole('button', { name: 'Edit' }).click();
+      const dialog = modalByTitle(page, 'Edit Project');
+      await dialog.getByLabel('Description').fill('changed');
+      await dialog.getByRole('button', { name: 'Save' }).click();
+      await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(300);
+      await expect(dialog).toBeVisible();
+      release();
+      await expect(dialog).not.toBeVisible();
+      await expect(rows).toContainText('changed');
+      expect((await api(request, 'GET', `/projects/${project.id}`)).description).toBe('changed');
+    } finally {
+      release();
+      await api(request, 'DELETE', `/projects/${project.id}`);
+    }
+  });
+
   test('a project is not deleted while its entries cannot be counted', async ({ page, request }) => {
     const name = `E2E Keep ${Date.now()}`;
     const project = await api(request, 'POST', '/projects', { name });

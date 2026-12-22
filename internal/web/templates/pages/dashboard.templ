@@ -101,7 +101,7 @@ templ AutoRefreshToggle() {
 	</div>
 }
 
-// StatsCards renders the stats cards grid (HTMX partial)
+// StatsCards renders the stats cards grid
 templ StatsCards(stats DashboardStats) {
 	<div class={ "grid grid-cols-1 gap-5 stagger-grid", templ.KV("sm:grid-cols-3", !features.Alerts), templ.KV("sm:grid-cols-2 lg:grid-cols-4", features.Alerts) }>
 		@StatCard("Total Logs", formatNumber(stats.TotalLogs), "blue", "chart")
@@ -293,7 +293,7 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 						this.noProject = false;
 					}
 				} catch (err) {
-					this.loadError = err.message;
+					if (range === this.timeRange) this.loadError = err.message;
 				}
 			},
 

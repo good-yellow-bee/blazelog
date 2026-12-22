@@ -412,13 +412,9 @@ echo $BLAZELOG_JWT_SECRET
 
 ### SSE Streaming Not Working
 
-**Symptom:** Real-time log view doesn't update
+**Symptom:** An API client gets no events from `/api/v1/logs/stream` (the web interface polls instead)
 
-**Check 1: Browser support**
-- SSE requires EventSource support
-- Check browser console for errors
-
-**Check 2: Proxy configuration**
+**Check 1: Proxy configuration**
 ```nginx
 # Nginx proxy must allow SSE
 location /api/v1/logs/stream {
@@ -430,7 +426,7 @@ location /api/v1/logs/stream {
 }
 ```
 
-**Check 3: Firewall/load balancer**
+**Check 2: Firewall/load balancer**
 - Long-lived connections may be terminated
 - Increase timeout settings
 

@@ -8,6 +8,7 @@ test.skip(!clickhouse, 'needs ClickHouse, see scripts/run-e2e.sh');
 
 test('filters, export and the delete window agree on stored entries', async ({ page, request, loginAsAdmin }) => {
   const name = `E2E Stored ${Date.now()}`;
+  const word = `order${Date.now()}`;
   const shop = await api(request, 'POST', '/projects', { name });
   const other = await api(request, 'POST', '/projects', { name: `${name} other` });
   const entry = (project_id: string, level: string, message: string, fields = {}) => ({
@@ -16,10 +17,10 @@ test('filters, export and the delete window agree on stored entries', async ({ p
   });
   const trace = '#0 Checkout.php(42): pay([card])\n#1 {main}';
   const entries = [
-    entry(shop.id, 'error', 'Payment failed for [email]', { stack_trace: trace }),
-    entry(shop.id, 'info', 'Payment received'),
+    entry(shop.id, 'error', `Payment failed for [email] ${word}`, { stack_trace: trace }),
+    entry(shop.id, 'info', `Payment received ${word}`),
     entry(shop.id, 'unknown', 'line without a level'),
-    entry(other.id, 'error', 'Payment failed in the other shop'),
+    entry(other.id, 'error', `Payment failed in the other shop ${word}`),
   ];
   const insert = 'INSERT INTO blazelog_e2e.logs FORMAT JSONEachRow';
   const stored = await request.post(`${clickhouse}/?query=${encodeURIComponent(insert)}`, {
@@ -36,7 +37,7 @@ test('filters, export and the delete window agree on stored entries', async ({ p
     await page.selectOption('#logs-level-filter', 'unknown');
     await expect(rows).toHaveCount(1);
     await expect(rows).toContainText('line without a level');
-    await page.fill('#logs-search-query', 'Payment');
+    await page.fill('#logs-search-query', word);
     await expect(rows).toContainText('No logs found');
     await page.selectOption('#logs-level-filter', 'error');
     await expect(rows).toContainText('Payment failed for [email]');
@@ -60,7 +61,7 @@ test('filters, export and the delete window agree on stored entries', async ({ p
     await expect(project).toHaveCount(0);
 
     await page.goto('/logs');
-    await page.fill('#logs-search-query', 'Payment');
+    await page.fill('#logs-search-query', word);
     await expect(rows).toHaveCount(1);
     await expect(rows).toContainText('the other shop');
   } finally {

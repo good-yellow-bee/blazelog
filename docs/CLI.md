@@ -8,7 +8,7 @@ BlazeLog provides two CLI tools:
 - **`blazelog-server`** — Server daemon
 
 All management commands use the default database at `./data/blazelog.db`. Use `--db <path>` to override.
-`blazectl` commands that use the database require `BLAZELOG_DB_KEY` to be set; it doesn't encrypt the file. Set `BLAZELOG_MASTER_KEY` when managing SSH credentials: they are stored encrypted with it.
+`blazectl` commands that use the database require `BLAZELOG_DB_KEY` to be set; it doesn't encrypt the file.
 
 ---
 
@@ -334,7 +334,7 @@ All commands support:
 
 | Variable | Description | Required |
 |----------|-------------|----------|
-| `BLAZELOG_MASTER_KEY` | Encrypts stored SSH credentials | Server, `blazectl ssh` |
+| `BLAZELOG_MASTER_KEY` | Encrypts stored SSH credentials | Server |
 | `BLAZELOG_DB_KEY` | Must be set; doesn't encrypt the database file | Server, `blazectl` database commands |
 | `BLAZELOG_JWT_SECRET` | JWT signing secret | Server only |
 | `BLAZELOG_CSRF_SECRET` | CSRF protection (enables Web UI) | Optional |

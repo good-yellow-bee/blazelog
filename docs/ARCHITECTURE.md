@@ -2,6 +2,8 @@
 
 This document describes the internal architecture of BlazeLog.
 
+> In this version the server neither evaluates alert rules nor collects logs over SSH; those parts below describe the planned architecture. `blazectl tail` evaluates alert rules.
+
 ---
 
 ## System Components

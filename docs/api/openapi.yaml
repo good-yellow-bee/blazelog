@@ -23,11 +23,11 @@ tags:
   - name: Logs
     description: Log query and streaming
   - name: Alerts
-    description: Alert rules and history (not available in this version, every call answers 501)
+    description: Alert rules and history (not available in this version, every signed-in call answers 501)
   - name: Projects
     description: Project management
   - name: Connections
-    description: SSH connection management (not available in this version, every call answers 501)
+    description: SSH connection management (not available in this version, every signed-in call answers 501)
 
 paths:
   # ==================== Auth ====================

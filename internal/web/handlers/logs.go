@@ -359,7 +359,7 @@ func parseIntDefault(s string, def int) int {
 func queryError(w http.ResponseWriter, err error) {
 	log.Printf("log query error: %v", err)
 	if errors.Is(err, context.DeadlineExceeded) {
-		http.Error(w, "request timed out", http.StatusGatewayTimeout)
+		http.Error(w, "The query took too long. Choose a shorter time range.", http.StatusGatewayTimeout)
 		return
 	}
 	if errors.Is(err, storage.ErrQueryTooLarge) {

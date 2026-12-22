@@ -109,6 +109,7 @@ auth:
   jwt_secret_env: "BLAZELOG_JWT_SECRET"
   csrf_secret_env: "BLAZELOG_CSRF_SECRET"
   access_token_ttl: "24h"
+  rate_limit_per_user: 1000
 EOF
 
 BLAZELOG_MASTER_KEY="$master_key" \

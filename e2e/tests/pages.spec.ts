@@ -33,7 +33,10 @@ test('no page causes a browser error', async ({ page, request, loginAsAdmin }) =
       await useFields();
       for (const button of buttons) {
         await page.goto(path);
-        await page.locator('main').getByRole('button', { name: button, exact: true }).first().click();
+        // The other projects belong to tests that may delete them meanwhile.
+        const ownRow = path === '/settings/projects' && button !== 'Create Project';
+        const area = ownRow ? page.locator('#projects-tbody tr', { hasText: project.name }) : page.locator('main');
+        await area.getByRole('button', { name: button, exact: true }).first().click();
         await useFields();
       }
     }
@@ -77,6 +80,12 @@ test('the charts survive a change of the window size', async ({ page, loginAsAdm
   await page.setViewportSize({ width: 800, height: 700 });
   await expect.poll(width).not.toBe(before);
   expect(errors).toEqual([]);
+});
+
+test('a failed dashboard request shows its error', async ({ page, loginAsAdmin }) => {
+  await page.route('**/dashboard/stats?*', (route) => route.fulfill({ status: 500, body: 'internal server error' }));
+  await loginAsAdmin();
+  await expect(page.getByRole('alert').filter({ hasText: 'The server could not complete the request.' })).toBeVisible();
 });
 
 test.describe('theme', () => {

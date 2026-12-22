@@ -22,7 +22,7 @@ templ Modal(showVar, title string) {
 			x-transition:leave-start="opacity-100"
 			x-transition:leave-end="opacity-0"
 			class="fixed inset-0 bg-slate-900/40 transition-opacity"
-			@click={ showVar + " = false" }
+			@click={ closeExpr(showVar) }
 		></div>
 
 		<!-- Modal panel -->
@@ -35,7 +35,7 @@ templ Modal(showVar, title string) {
 				x-transition:leave="ease-in duration-150"
 				x-transition:leave-start="opacity-100 translate-y-0 sm:scale-100"
 				x-transition:leave-end="opacity-0 translate-y-4 sm:translate-y-0 sm:scale-95"
-				@keydown.escape.window={ showVar + " = false" }
+				@keydown.escape.window={ closeExpr(showVar) }
 				class="relative z-10 transform overflow-hidden panel dialog text-left transition-all w-full max-w-lg sm:my-8"
 			>
 				<!-- Header -->
@@ -43,7 +43,7 @@ templ Modal(showVar, title string) {
 					<h3 class="text-lg font-semibold text-ink" id="modal-title" x-text={ title }></h3>
 					<button
 						type="button"
-						@click={ showVar + " = false" }
+						@click={ closeExpr(showVar) }
 						class="text-slate-400 hover:text-ink transition-colors"
 					>
 						<svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -81,7 +81,7 @@ templ ModalWithFooter(showVar, title string) {
 			x-transition:leave-start="opacity-100"
 			x-transition:leave-end="opacity-0"
 			class="fixed inset-0 bg-slate-900/40 transition-opacity"
-			@click={ showVar + " = false" }
+			@click={ closeExpr(showVar) }
 		></div>
 
 		<!-- Modal panel -->
@@ -94,7 +94,7 @@ templ ModalWithFooter(showVar, title string) {
 				x-transition:leave="ease-in duration-150"
 				x-transition:leave-start="opacity-100 translate-y-0 sm:scale-100"
 				x-transition:leave-end="opacity-0 translate-y-4 sm:translate-y-0 sm:scale-95"
-				@keydown.escape.window={ showVar + " = false" }
+				@keydown.escape.window={ closeExpr(showVar) }
 				class="relative z-10 transform overflow-hidden panel dialog text-left transition-all w-full max-w-lg sm:my-8"
 			>
 				<!-- Header -->
@@ -102,7 +102,7 @@ templ ModalWithFooter(showVar, title string) {
 					<h3 class="text-lg font-semibold text-ink" id="modal-title" x-text={ title }></h3>
 					<button
 						type="button"
-						@click={ showVar + " = false" }
+						@click={ closeExpr(showVar) }
 						class="text-slate-400 hover:text-ink transition-colors"
 					>
 						<svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -129,4 +129,9 @@ templ ModalFooter() {
 	<div class="flex flex-col-reverse gap-2 px-6 py-4 bg-footer border-t border-hairline sm:flex-row sm:justify-end">
 		{ children... }
 	</div>
+}
+
+// closeExpr closes the window unless its form is being saved.
+func closeExpr(showVar string) string {
+	return showVar + " = " + showVar + " && saving"
 }

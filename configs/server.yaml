@@ -79,7 +79,7 @@ ssh:
     idle_timeout: 5m
 
 # SSH connections for remote log collection (agentless mode)
-# Uncomment and configure to pull logs from remote servers via SSH
+# Not available in this version: the server does not collect logs over SSH
 # ssh_connections:
 #   - name: "web-server-1"
 #     host: "web1.example.com:22"

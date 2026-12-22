@@ -183,7 +183,7 @@ templ UserCreateModal() {
 				</div>
 			}
 			@components.ModalFooter() {
-				<button type="button" @click="showCreateModal = false" class="btn-secondary">Cancel</button>
+				<button type="button" @click="showCreateModal = false" :disabled="saving" class="btn-secondary">Cancel</button>
 				<button
 					type="submit"
 					:disabled="saving"
@@ -245,7 +245,7 @@ templ UserEditModal() {
 				</div>
 			}
 			@components.ModalFooter() {
-				<button type="button" @click="showEditModal = false" class="btn-secondary">Cancel</button>
+				<button type="button" @click="showEditModal = false" :disabled="saving" class="btn-secondary">Cancel</button>
 				<button
 					type="submit"
 					:disabled="saving"
@@ -311,7 +311,7 @@ templ UserPasswordModal() {
 				</div>
 			}
 			@components.ModalFooter() {
-				<button type="button" @click="showPasswordModal = false" class="btn-secondary">Cancel</button>
+				<button type="button" @click="showPasswordModal = false" :disabled="saving" class="btn-secondary">Cancel</button>
 				<button
 					type="submit"
 					:disabled="saving"

@@ -138,7 +138,7 @@ templ ProjectFormModal() {
 			</div>
 		}
 		@components.ModalFooter() {
-			<button type="button" @click="showFormModal = false" class="btn-secondary">Cancel</button>
+			<button type="button" @click="showFormModal = false" :disabled="saving" class="btn-secondary">Cancel</button>
 			<button
 				type="button"
 				@click="saveProject()"
@@ -227,7 +227,7 @@ templ ProjectMembersModal() {
 			</div>
 		}
 		@components.ModalFooter() {
-			<button type="button" @click="showMembersModal = false" class="btn-secondary">Close</button>
+			<button type="button" @click="showMembersModal = false" :disabled="saving" class="btn-secondary">Close</button>
 		}
 	}
 }
@@ -413,7 +413,7 @@ templ ProjectsScript(cspNonce string) {
 						const count = (await res.json()).data.count;
 						if (this.selectedProject === project) this.logCount = count;
 					} catch (e) {
-						if (this.selectedProject === project) this.formError = e.message;
+						if (this.selectedProject === project && this.showDeleteModal) this.formError = e.message;
 					}
 				},
 
@@ -435,7 +435,7 @@ templ ProjectsScript(cspNonce string) {
 						const members = (await res.json()).data || [];
 						if (project === this.selectedProject) this.members = members;
 					} catch (e) {
-						if (project === this.selectedProject) this.formError = e.message;
+						if (project === this.selectedProject && this.showMembersModal) this.formError = e.message;
 					} finally {
 						if (project === this.selectedProject) this.loadingMembers = false;
 					}

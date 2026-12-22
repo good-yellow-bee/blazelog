@@ -12,7 +12,7 @@ templ Message(user *session.Session, title, text, csrfToken, cspNonce string) {
 		if user != nil {
 			<a href="/dashboard" class="btn-secondary">Go to the dashboard</a>
 		} else {
-			<a href="/login" class="btn-secondary">Go to the sign in page</a>
+			<a href="/" class="btn-secondary">Go to the start page</a>
 		}
 	}
 }

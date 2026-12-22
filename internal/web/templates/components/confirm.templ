@@ -22,7 +22,7 @@ templ ConfirmDialog(showVar, onConfirm, title, message string) {
 			x-transition:leave-start="opacity-100"
 			x-transition:leave-end="opacity-0"
 			class="fixed inset-0 bg-slate-900/40 transition-opacity"
-			@click={ showVar + " = false" }
+			@click={ closeExpr(showVar) }
 		></div>
 
 		<!-- Modal panel -->
@@ -35,7 +35,7 @@ templ ConfirmDialog(showVar, onConfirm, title, message string) {
 				x-transition:leave="ease-in duration-150"
 				x-transition:leave-start="opacity-100 translate-y-0 sm:scale-100"
 				x-transition:leave-end="opacity-0 translate-y-4 sm:translate-y-0 sm:scale-95"
-				@keydown.escape.window={ showVar + " = false" }
+				@keydown.escape.window={ closeExpr(showVar) }
 				class="relative z-10 transform overflow-hidden panel dialog text-left transition-all sm:my-8 sm:w-full sm:max-w-md"
 			>
 				<div class="px-4 pb-4 pt-5 sm:p-6">
@@ -70,7 +70,7 @@ templ ConfirmDialog(showVar, onConfirm, title, message string) {
 					</button>
 					<button
 						type="button"
-						@click={ showVar + " = false" }
+						@click={ closeExpr(showVar) }
 						class="btn-secondary mt-3 w-full sm:mt-0 sm:w-auto"
 					>
 						Cancel
@@ -102,7 +102,7 @@ templ ConfirmDialogDynamic(showVar, onConfirm, titleVar, messageVar, errorVar, d
 			x-transition:leave-start="opacity-100"
 			x-transition:leave-end="opacity-0"
 			class="fixed inset-0 bg-slate-900/40 transition-opacity"
-			@click={ showVar + " = false" }
+			@click={ closeExpr(showVar) }
 		></div>
 
 		<!-- Modal panel -->
@@ -115,7 +115,7 @@ templ ConfirmDialogDynamic(showVar, onConfirm, titleVar, messageVar, errorVar, d
 				x-transition:leave="ease-in duration-150"
 				x-transition:leave-start="opacity-100 translate-y-0 sm:scale-100"
 				x-transition:leave-end="opacity-0 translate-y-4 sm:translate-y-0 sm:scale-95"
-				@keydown.escape.window={ showVar + " = false" }
+				@keydown.escape.window={ closeExpr(showVar) }
 				class="relative z-10 transform overflow-hidden panel dialog text-left transition-all sm:my-8 sm:w-full sm:max-w-md"
 			>
 				<div class="px-4 pb-4 pt-5 sm:p-6">
@@ -150,7 +150,7 @@ templ ConfirmDialogDynamic(showVar, onConfirm, titleVar, messageVar, errorVar, d
 					</button>
 					<button
 						type="button"
-						@click={ showVar + " = false" }
+						@click={ closeExpr(showVar) }
 						class="btn-secondary mt-3 w-full sm:mt-0 sm:w-auto"
 					>
 						Cancel

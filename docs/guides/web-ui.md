@@ -94,7 +94,7 @@ The log viewer lists, searches and exports log entries.
 
 Click **Paused** to switch live on. The page then reloads the newest entries with the current filters every 5 seconds:
 - It waits while the tab is hidden, while an entry or the export is open, and while you are further down the list (**Live, on hold**)
-- It stops when you change the page, click **Live**, or a request fails; the entries stay on the screen after a failure
+- It stops when you change the page, click **Live**, or a reload fails; the entries then stay on the screen
 
 ### Log Details
 

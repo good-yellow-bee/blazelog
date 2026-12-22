@@ -1,6 +1,7 @@
 package web
 
 import (
+	"log"
 	"net/http"
 	"strings"
 
@@ -46,6 +47,7 @@ func (s *Server) Routes() chi.Router {
 		csrf.Path("/"),
 		csrf.FieldName("csrf_token"), // Match the form field name
 		csrf.ErrorHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			log.Printf("form rejected: %v", csrf.FailureReason(r))
 			handlers.RenderMessage(w, r, http.StatusForbidden, "The form has expired",
 				"Go back, reload the page and try again.")
 		})),

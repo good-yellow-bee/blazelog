@@ -714,6 +714,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			// State
 			logs: [],
 			projects: [],
+			projectsLoaded: false,
 			projectsError: '',
 			page: 1,
 			perPage: 50,
@@ -783,6 +784,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			async fetchProjects() {
 				try {
 					this.projects = await (await request('/logs/projects')).json();
+					this.projectsLoaded = true;
 				} catch (err) {
 					this.projectsError = err.message;
 				}
@@ -817,7 +819,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 					params.set('per_page', this.perPage);
 					const data = await (await request(`/logs/data?${params}`)).json();
 					if (sequence !== this.loadSequence) return; // a newer request is running
-					if (liveReload && this.isReading()) return;
+					if (liveReload && (!this.isLive || this.isReading())) return;
 					this.logs = data.items || [];
 					this.total = data.total || 0;
 					this.totalPages = data.total_pages || 0;
@@ -835,8 +837,6 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 					if (this.filterExpr && err.message.includes('filter')) {
 						this.filterError = err.message;
 						this.showMessage('The advanced filter is not valid', 'text-danger');
-					} else if (this.hasNoProject()) {
-						this.renderLogs();
 					} else {
 						this.showMessage(err.message, 'text-danger');
 					}
@@ -846,7 +846,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			},
 
 			hasNoProject() {
-				return !{{ isAdmin }} && !this.projectsError && this.projects.length === 0;
+				return !{{ isAdmin }} && this.projectsLoaded && this.projects.length === 0;
 			},
 
 			// XSS-safe DOM rendering using createElement and textContent
@@ -1044,7 +1044,8 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			startLive() {
 				this.isLive = true;
 				this.liveHeld = false;
-				this.applyFilters();
+				this.page = 1;
+				this.loadLogs(true);
 				this.liveTimer = setInterval(() => {
 					if (document.hidden) return;
 					this.liveHeld = this.isReading();
@@ -1137,6 +1138,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			this.modalView = 'context';
 			this.contextPanel.anchorLog = log;
 			this.contextPanel.loading = true;
+			this.contextPanel.loadingMore = false;
 			this.contextPanel.beforeLogs = [];
 			this.contextPanel.afterLogs = [];
 			this.contextPanel.hasMoreBefore = false;
@@ -1182,6 +1184,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 
 		async loadMoreBefore() {
 			if (!this.contextPanel.anchorLog || this.contextPanel.loadingMore) return;
+			const sequence = this.contextSequence;
 			this.contextPanel.loadingMore = true;
 			this.contextPanel.error = null;
 
@@ -1192,6 +1195,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				}
 
 				const ctx = await this.fetchContext(this.contextPanel.anchorLog.id, params);
+				if (sequence !== this.contextSequence) return;
 
 				// Prepend new logs
 				this.contextPanel.beforeLogs = [...(ctx.before || []), ...this.contextPanel.beforeLogs];
@@ -1200,14 +1204,15 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 
 					this.renderContextLogs();
 			} catch (err) {
-				this.contextPanel.error = err.message;
+				if (sequence === this.contextSequence) this.contextPanel.error = err.message;
 			} finally {
-				this.contextPanel.loadingMore = false;
+				if (sequence === this.contextSequence) this.contextPanel.loadingMore = false;
 			}
 		},
 
 		async loadMoreAfter() {
 			if (!this.contextPanel.anchorLog || this.contextPanel.loadingMore) return;
+			const sequence = this.contextSequence;
 			this.contextPanel.loadingMore = true;
 			this.contextPanel.error = null;
 
@@ -1218,6 +1223,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				}
 
 				const ctx = await this.fetchContext(this.contextPanel.anchorLog.id, params);
+				if (sequence !== this.contextSequence) return;
 
 				// Append new logs
 				this.contextPanel.afterLogs = [...this.contextPanel.afterLogs, ...(ctx.after || [])];
@@ -1226,9 +1232,9 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 
 					this.renderContextLogs();
 			} catch (err) {
-				this.contextPanel.error = err.message;
+				if (sequence === this.contextSequence) this.contextPanel.error = err.message;
 			} finally {
-				this.contextPanel.loadingMore = false;
+				if (sequence === this.contextSequence) this.contextPanel.loadingMore = false;
 			}
 		},
 

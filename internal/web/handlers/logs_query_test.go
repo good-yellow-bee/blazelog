@@ -122,7 +122,7 @@ func TestListAndExport_UseTheSameFilters(t *testing.T) {
 		req.URL.RawQuery += "&" + q.Encode()
 		return req
 	}
-	expression := url.Values{"filter": {`level == "error"`}}
+	expression := url.Values{"filter": {`level == "error"`}, "q": {"timeout"}, "level": {"info"}, "source": {"web"}}
 
 	for _, q := range []url.Values{query, expression} {
 		var got []storage.LogFilter
@@ -140,12 +140,37 @@ func TestListAndExport_UseTheSameFilters(t *testing.T) {
 			t.Fatalf("filters differ: %+v", got)
 		}
 		if q.Has("filter") {
-			if got[1].FilterSQL == "" {
-				t.Error("filter expression is not applied")
+			if f := got[1]; f.FilterSQL == "" || f.MessageContains != "" || f.Level != "" || f.Source != "" {
+				t.Errorf("filter = %+v, want only the expression", f)
 			}
 		} else if f := got[1]; f.MessageContains != "timeout" || f.Level != "error" || f.Type != "nginx" ||
 			f.Source != "web" || f.SearchMode != storage.SearchModePhrase {
 			t.Errorf("filter = %+v", f)
 		}
+	}
+}
+
+type failingStats struct {
+	storage.LogRepository
+}
+
+func (failingStats) GetHTTPStats(context.Context, *storage.AggregationFilter) (*storage.HTTPStatsResult, error) {
+	return nil, storage.ErrQueryTooLarge
+}
+
+type failingStatsStorage struct {
+	mockLogStorage
+}
+
+func (s *failingStatsStorage) Logs() storage.LogRepository {
+	return failingStats{s.mockLogStorage.Logs()}
+}
+
+func TestDashboardStats_AFailedQueryIsAnError(t *testing.T) {
+	h := NewHandler(nil, &failingStatsStorage{}, nil, "csrf")
+	rec := httptest.NewRecorder()
+	h.GetDashboardStats(rec, logsRequest(t.Context(), "/dashboard/stats"))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "choose a shorter time range") {
+		t.Errorf("status = %d, body = %q, want the error of the query", rec.Code, rec.Body.String())
 	}
 }

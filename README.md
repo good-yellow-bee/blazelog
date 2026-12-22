@@ -39,7 +39,7 @@ BlazeLog is a universal log analyzer built in Go that provides real-time streami
 │                              ▼                                              │
 │  ┌───────────────────────────────────────────────────────────────────┐     │
 │  │                     BLAZELOG CENTRAL SERVER                        │     │
-│  │ Log Processor │ Alert Engine │ Notifier │ SSH Connector │ REST API│     │
+│  │ Log Processor │ REST API                                          │     │
 │  └───────────────────────────────────────────────────────────────────┘     │
 │                              │                                              │
 │                              ▼                                              │

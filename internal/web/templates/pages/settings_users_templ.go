@@ -186,7 +186,7 @@ func UserCreateModal() templ.Component {
 					}()
 				}
 				ctx = templ.InitializeContext(ctx)
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "<button type=\"button\" @click=\"showCreateModal = false\" class=\"btn-secondary\">Cancel</button> <button type=\"submit\" :disabled=\"saving\" class=\"btn-primary w-auto\"><span x-show=\"!saving\">Create</span> <span x-show=\"saving\">Creating...</span></button>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 10, "<button type=\"button\" @click=\"showCreateModal = false\" :disabled=\"saving\" class=\"btn-secondary\">Cancel</button> <button type=\"submit\" :disabled=\"saving\" class=\"btn-primary w-auto\"><span x-show=\"!saving\">Create</span> <span x-show=\"saving\">Creating...</span></button>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -285,7 +285,7 @@ func UserEditModal() templ.Component {
 					}()
 				}
 				ctx = templ.InitializeContext(ctx)
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "<button type=\"button\" @click=\"showEditModal = false\" class=\"btn-secondary\">Cancel</button> <button type=\"submit\" :disabled=\"saving\" class=\"btn-primary w-auto\"><span x-show=\"!saving\">Save</span> <span x-show=\"saving\">Saving...</span></button>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "<button type=\"button\" @click=\"showEditModal = false\" :disabled=\"saving\" class=\"btn-secondary\">Cancel</button> <button type=\"submit\" :disabled=\"saving\" class=\"btn-primary w-auto\"><span x-show=\"!saving\">Save</span> <span x-show=\"saving\">Saving...</span></button>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -384,7 +384,7 @@ func UserPasswordModal() templ.Component {
 					}()
 				}
 				ctx = templ.InitializeContext(ctx)
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "<button type=\"button\" @click=\"showPasswordModal = false\" class=\"btn-secondary\">Cancel</button> <button type=\"submit\" :disabled=\"saving\" class=\"btn-primary w-auto\"><span x-show=\"!saving\">Reset Password</span> <span x-show=\"saving\">Resetting...</span></button>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "<button type=\"button\" @click=\"showPasswordModal = false\" :disabled=\"saving\" class=\"btn-secondary\">Cancel</button> <button type=\"submit\" :disabled=\"saving\" class=\"btn-primary w-auto\"><span x-show=\"!saving\">Reset Password</span> <span x-show=\"saving\">Resetting...</span></button>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

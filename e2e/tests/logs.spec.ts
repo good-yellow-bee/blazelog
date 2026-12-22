@@ -2,6 +2,19 @@ import { readFile } from 'fs/promises';
 import type { Page } from '@playwright/test';
 import { test, expect, api, mockLogs } from '../fixtures/auth';
 
+// Lets the page's clock run and the requests it caused arrive.
+async function pass(page: Page, ms: number) {
+  await page.clock.runFor(ms);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
+// Holds the answers of a route until release() is called.
+function gate() {
+  let release = () => {};
+  const opened = new Promise<void>((resolve) => (release = resolve));
+  return { opened, release };
+}
+
 test.describe('Log Viewer', () => {
   test.beforeEach(async ({ loginAs }) => {
     await loginAs('admin');
@@ -181,16 +194,15 @@ test.describe('Log Viewer', () => {
     }).toBeGreaterThanOrEqual(4);
     await page.click('text=Live');
     const sent = queries.length;
-    await page.clock.runFor(15000);
+    await pass(page, 15000);
     expect(queries.length).toBe(sent);
   });
 
   test('a late context answer does not reopen a closed entry', async ({ page }) => {
     await mockLogs(page, [{ id: '1', timestamp: new Date().toISOString(), level: 'info', message: 'closed again' }]);
-    let answer = () => {};
-    const closed = new Promise<void>((resolve) => (answer = resolve));
+    const { opened, release } = gate();
     await page.route('**/logs/1/context?*', async (route) => {
-      await closed;
+      await opened;
       await route.fulfill({ json: { data: { target: { id: '1', message: 'closed again' }, before: [], after: [] } } });
     });
     await page.goto('/logs');
@@ -198,10 +210,88 @@ test.describe('Log Viewer', () => {
     await page.click('text=View Context');
     await page.keyboard.press('Escape');
     const answered = page.waitForResponse('**/logs/1/context?*');
-    answer();
+    release();
     await (await answered).finished();
     await page.waitForTimeout(300);
     await expect(page.getByRole('dialog', { name: 'Log entry' })).toBeHidden();
+  });
+
+  test('earlier entries of a closed context stay out of the next one', async ({ page }) => {
+    const entry = (id: string) => ({ id, timestamp: new Date().toISOString(), level: 'info', message: `entry ${id}` });
+    await mockLogs(page, [entry('a'), entry('b')]);
+    const { opened, release } = gate();
+    await page.route('**/logs/*/context?*', async (route) => {
+      const url = new URL(route.request().url());
+      const id = url.pathname.split('/')[2];
+      const more = url.searchParams.get('after') === '0';
+      if (more) await opened;
+      const before = [entry(`${id}-${more ? 'earlier' : 'before'}`)];
+      await route.fulfill({ json: { data: { target: entry(id), before, after: [], has_more_before: true } } });
+    });
+    const openContext = async (id: string) => {
+      await page.locator('#logs-tbody tr', { hasText: `entry ${id}` }).click();
+      await page.click('text=View Context');
+      await expect(page.locator('#context-before-logs')).toContainText(`entry ${id}-before`);
+    };
+
+    await page.goto('/logs');
+    await openContext('a');
+    await page.click('text=Load 10 earlier');
+    await page.keyboard.press('Escape');
+    await openContext('b');
+    const answered = page.waitForResponse('**/logs/a/context?*');
+    release();
+    await (await answered).finished();
+    await page.waitForTimeout(300);
+    await expect(page.locator('#context-before-logs')).not.toContainText('entry a');
+    await page.click('text=Load 10 earlier');
+    await expect(page.locator('#context-before-logs')).toContainText('entry b-earlier');
+  });
+
+  test('a late answer of an older filter is ignored', async ({ page }) => {
+    const { opened, release } = gate();
+    await page.route('**/logs/data?*', async (route) => {
+      const level = new URL(route.request().url()).searchParams.get('level') ?? 'all';
+      if (level === 'all') await opened;
+      const items = [{ id: level, timestamp: new Date().toISOString(), level: 'info', message: `list of ${level}` }];
+      await route.fulfill({ json: { items, total: 1, page: 1, per_page: 50, total_pages: 1 } });
+    });
+    const first = page.waitForRequest('**/logs/data?*');
+    await page.goto('/logs');
+    await first;
+    await page.selectOption('#logs-level-filter', 'error');
+    await expect(page.locator('#logs-tbody')).toContainText('list of error');
+    const answered = page.waitForResponse('**/logs/data?*');
+    release();
+    await (await answered).finished();
+    await page.waitForTimeout(300);
+    await expect(page.locator('#logs-tbody')).toContainText('list of error');
+  });
+
+  test('an ended session is told', async ({ page }) => {
+    await page.goto('/logs');
+    await expect(page.locator('#logs-tbody')).toContainText('No logs found');
+    await page.context().clearCookies();
+    await page.selectOption('#logs-level-filter', 'error');
+    await expect(page.locator('#logs-tbody')).toContainText('Your session has ended. Sign in again.');
+  });
+
+  test('paging asks for the next page and a filter returns to the first', async ({ page }) => {
+    const pages: (string | null)[] = [];
+    await page.route('**/logs/data?*', (route) => {
+      const asked = new URL(route.request().url()).searchParams.get('page');
+      pages.push(asked);
+      const items = [{ id: asked, timestamp: new Date().toISOString(), level: 'info', message: `page ${asked}` }];
+      return route.fulfill({ json: { items, total: 100, page: Number(asked), per_page: 50, total_pages: 2 } });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/logs');
+    await expect(page.locator('#logs-tbody')).toContainText('page 1');
+    await page.getByRole('button', { name: 'Next' }).click();
+    await expect(page.locator('#logs-tbody')).toContainText('page 2');
+    await page.selectOption('#logs-level-filter', 'error');
+    await expect(page.locator('#logs-tbody')).toContainText('page 1');
+    expect(pages).toEqual(['1', '2', '1']);
   });
 
   test.describe('live', () => {
@@ -229,11 +319,39 @@ test.describe('Log Viewer', () => {
       const setHidden = (hidden: boolean) =>
         page.evaluate((value) => Object.defineProperty(document, 'hidden', { value, configurable: true }), hidden);
       await setHidden(true);
-      await page.clock.runFor(15000);
+      await pass(page, 15000);
       expect(queries.length).toBe(2);
       await setHidden(false);
       await page.clock.runFor(5000);
       await expect.poll(() => queries.length).toBe(3);
+    });
+
+    test('ignores an answer that arrives after it was switched off', async ({ page }) => {
+      await goLive(page);
+      const { opened, release } = gate();
+      await page.route('**/logs/data?*', async (route) => {
+        await opened;
+        await route.fulfill({ json: { items: [], total: 0, page: 1, per_page: 50, total_pages: 0 } });
+      });
+      const sent = page.waitForRequest('**/logs/data?*');
+      await page.clock.runFor(5000);
+      await sent;
+      await page.getByRole('button', { name: 'Live', exact: true }).click();
+      const answered = page.waitForResponse('**/logs/data?*');
+      release();
+      await (await answered).finished();
+      await pass(page, 0);
+      await expect(page.locator(rows)).toHaveCount(50);
+    });
+
+    test('keeps the list when the first reload fails', async ({ page }) => {
+      await mockLogs(page, entries);
+      await page.goto('/logs');
+      await expect(page.locator(rows)).toHaveCount(50);
+      await page.route('**/logs/data?*', (route) => route.fulfill({ status: 500, body: '' }));
+      await page.getByRole('button', { name: 'Paused' }).click();
+      await expect(page.getByRole('alert').filter({ hasText: 'Live has stopped.' })).toBeVisible();
+      await expect(page.locator(rows)).toHaveCount(50);
     });
 
     test('stops after an error and keeps the list', async ({ page }) => {
@@ -247,7 +365,7 @@ test.describe('Log Viewer', () => {
       await expect(page.getByRole('alert').filter({ hasText: 'Live has stopped.' })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Paused' })).toBeVisible();
       await expect(page.locator(rows)).toHaveCount(50);
-      await page.clock.runFor(15000);
+      await pass(page, 15000);
       expect(failed).toBe(1);
     });
 
@@ -256,7 +374,7 @@ test.describe('Log Viewer', () => {
       await page.locator(rows).nth(40).scrollIntoViewIfNeeded();
       const position = await page.evaluate(() => scrollY);
       expect(position).toBeGreaterThan(500);
-      await page.clock.runFor(15000);
+      await pass(page, 15000);
       expect(queries.length).toBe(2);
       expect(await page.evaluate(() => scrollY)).toBe(position);
       await expect(page.getByRole('button', { name: 'Live, on hold' })).toBeAttached();
@@ -269,7 +387,7 @@ test.describe('Log Viewer', () => {
     test('leaves an opened entry alone', async ({ page }) => {
       const queries = await goLive(page);
       await page.locator(rows).nth(3).click();
-      await page.clock.runFor(15000);
+      await pass(page, 15000);
       expect(queries.length).toBe(2);
       await expect(page.locator('#log-message-display')).toHaveText('entry 3');
       await page.keyboard.press('Escape');
