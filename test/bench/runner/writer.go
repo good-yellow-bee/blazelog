@@ -46,13 +46,15 @@ type writer struct {
 	e      *env
 	path   string
 	format format
+	age    time.Duration // how old the entries claim to be
 	mu     sync.Mutex
 	f      *os.File
 }
 
 // writer opens a log file that gets Magento entries until its format is changed.
 func (e *env) writer(name string) *writer {
-	w := &writer{e: e, path: e.path(name), format: magento}
+	// Old entries show whether the stored time is the entry's own or that of its arrival.
+	w := &writer{e: e, path: e.path(name), format: magento, age: 5 * time.Hour}
 	w.reopen()
 	return w
 }
@@ -69,8 +71,8 @@ func (w *writer) reopen() *os.File {
 }
 
 func (w *writer) entry() string {
-	now := time.Now()
-	return w.format(w.e.cause(now), now) + "\n"
+	t := time.Now().Add(-w.age)
+	return w.format(w.e.cause(t), t) + "\n"
 }
 
 func (w *writer) raw(s string) {

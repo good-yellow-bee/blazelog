@@ -35,7 +35,8 @@ type env struct {
 	background bool           // the log also holds entries nobody caused
 	quiet      time.Duration  // silence that ends the wait for stored rows
 	tolerance  time.Duration
-	mayExit    bool // the agent refusing to run is the failure under test, not a broken bench
+	mayRefuse  string // agent log text; refusing to start with it is the failure under test, not a broken bench
+	refused    bool
 	notes      []string
 }
 
@@ -69,11 +70,10 @@ func newEnv(index int, name string, db clickhouse, root string) *env {
 }
 
 func (e *env) close() {
-	if e.agent.proc != nil {
-		e.agent.proc.stop(syscall.SIGKILL)
-	}
-	if e.server.proc != nil {
-		e.server.proc.stop(syscall.SIGKILL)
+	for _, p := range []*process{e.agent.proc, e.server.proc} {
+		if p != nil {
+			p.kill()
+		}
 	}
 	e.network.cut()
 	e.store.cut()
@@ -137,9 +137,10 @@ func (e *env) waitAgent(before int) {
 		return !e.agent.proc.running() || e.agentLogCount(startedLine) >= before+len(e.agent.sources)
 	})
 	if !e.agent.proc.running() {
-		if !e.mayExit {
+		if e.mayRefuse == "" || e.agent.proc.crashed() || e.agentLogCount(e.mayRefuse) == 0 {
 			check(fmt.Errorf("agent exited: %s", tail(e.agent.logPath())))
 		}
+		e.refused = true
 		e.notes = append(e.notes, fmt.Sprintf("agent exited with code %d", e.agent.proc.cmd.ProcessState.ExitCode()))
 	}
 }
@@ -149,6 +150,23 @@ func (e *env) waitFor(what string, limit time.Duration, done func() bool) {
 		if time.Now().After(deadline) {
 			check(fmt.Errorf("waited %s for %s; agent log: %s", limit, what, tail(e.agent.logPath())))
 		}
+	}
+}
+
+// mayMiss allows the agent to refuse to start because this path does not exist.
+func (e *env) mayMiss(path string) { e.mayRefuse = "file does not exist: " + path }
+
+// stop ends a process that must still be running; one that crashed before is a broken case.
+func (e *env) stop(p *process, sig syscall.Signal) {
+	if !p.running() {
+		check(fmt.Errorf("%s had exited before it was stopped: %s", filepath.Base(p.cmd.Path), tail(p.logPath)))
+	}
+	obeyed := p.stop(sig)
+	if obeyed && sig != syscall.SIGKILL && p.crashed() {
+		check(fmt.Errorf("%s crashed while stopping: %s", filepath.Base(p.cmd.Path), tail(p.logPath)))
+	}
+	if !obeyed {
+		e.notes = append(e.notes, filepath.Base(p.cmd.Path)+" ignored the stop signal for 20 s and was killed")
 	}
 }
 
@@ -184,41 +202,26 @@ func (e *env) written() map[string]ledger.Written {
 }
 
 // result waits until no more rows arrive, then compares the three sides.
+// Reaching the expected number is no reason to stop: a second copy may still come.
 func (e *env) result() ledger.Result {
-	written := e.written()
-	want := 0
-	for _, w := range written {
-		want += w.Count
-	}
-	const step, slow = 200 * time.Millisecond, 500 * time.Millisecond
-	last, quiet, stalled := -1, time.Duration(0), time.Duration(0)
-	for deadline := time.Now().Add(15 * time.Minute); time.Now().Before(deadline); {
-		begin := time.Now()
-		n := e.stored()
-		time.Sleep(step)
-		// On a stalled machine silence proves nothing, so that time does not count.
-		if took := time.Since(begin); took > slow {
-			stalled += took
-		} else {
-			quiet += took
-		}
-		if n != last {
-			last, quiet = n, 0
-		}
-		// Complete is not enough to stop: a second copy may still come.
-		if quiet > e.quiet || (n >= want && quiet > 3*time.Second) {
-			break
-		}
-	}
+	count := func() (int, error) { return e.db.count(e.dbName) }
+	stalled, err := ledger.Settle(count, 200*time.Millisecond, 500*time.Millisecond, e.quiet, 15*time.Minute)
 	if stalled > 5*time.Second {
 		e.notes = append(e.notes, fmt.Sprintf("machine stalled for %s", stalled.Round(time.Second)))
 	}
-	written = e.written() // a web server may log only after it answered
-	rows, err := e.db.rows(e.dbName)
 	check(err)
-	res := ledger.Compare(e.caused, written, rows, ledger.Options{TimeTolerance: e.tolerance, Background: e.background})
-	if res.Written == 0 {
-		check(fmt.Errorf("nothing was written, the case proves nothing"))
+	if !e.server.proc.running() {
+		check(fmt.Errorf("server is not running at the end: %s", tail(e.server.logPath())))
+	}
+	if !e.refused && !e.agent.proc.running() {
+		check(fmt.Errorf("agent is not running at the end: %s", tail(e.agent.logPath())))
+	}
+
+	rows, err := e.db.rows(e.dbName, e.background)
+	check(err)
+	res := ledger.Compare(e.caused, e.written(), rows, ledger.Options{TimeTolerance: e.tolerance, Background: e.background})
+	if res.Caused == 0 || res.Silent > 0 || res.Written != res.Caused {
+		check(fmt.Errorf("caused %d errors, the log holds %d, %d are missing (%s)", res.Caused, res.Written, res.Silent, res.Example))
 	}
 	return res
 }

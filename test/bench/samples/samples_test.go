@@ -2,11 +2,13 @@
 package samples
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,13 +41,18 @@ func TestSamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for name, words := range known {
+		if len(words) > 0 {
+			t.Fatalf("known-failures.list: unexpected text behind %s: %v", name, words)
+		}
+	}
 	checks := 0
 	for _, file := range files {
 		name := strings.TrimSuffix(file, ".txt")
 		for _, result := range checkSample(t, name) {
 			checks++
 			full := name + "/" + result.check
-			listed := known[full]
+			_, listed := known[full]
 			delete(known, full)
 			t.Run(full, func(t *testing.T) {
 				switch {
@@ -83,19 +90,21 @@ func checkSample(t *testing.T, name string) []checkResult {
 		t.Fatal(err)
 	}
 	var want expected
-	if err := json.Unmarshal(data, &want); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&want); err != nil {
 		t.Fatalf("%s.json: %v", name, err)
 	}
 	if len(want.Entries) == 0 {
 		t.Fatalf("%s.json lists no entries", name)
 	}
 
-	got, collectErr := collect(t, want.Type, want.Zone, name+".txt")
+	got := collect(t, want.Type, want.Zone, name+".txt")
 	lines := strings.Split(strings.ReplaceAll(string(text), "\r\n", "\n"), "\n")
 
 	// One result per check, holding the first difference.
 	names := []string{"entries"}
-	errs := map[string]error{"entries": collectErr}
+	errs := map[string]error{"entries": nil}
 	compare := func(check string, wanted bool, ok bool, format string, args ...any) {
 		if !wanted {
 			return
@@ -111,7 +120,7 @@ func checkSample(t *testing.T, name string) []checkResult {
 	compare("entries", true, len(got) == len(want.Entries), "got %d entries, want %d", len(got), len(want.Entries))
 	for _, w := range want.Entries {
 		first := lines[w.Lines[0]-1]
-		entry := find(got, first)
+		entry := take(&got, first)
 		found := entry != nil
 		if !found {
 			entry = &models.LogEntry{}
@@ -136,7 +145,7 @@ func checkSample(t *testing.T, name string) []checkResult {
 }
 
 // collect reads the whole file as the agent does with a source of this type.
-func collect(t *testing.T, typ, zone, file string) ([]*models.LogEntry, error) {
+func collect(t *testing.T, typ, zone, file string) []*models.LogEntry {
 	t.Helper()
 	path, err := filepath.Abs(file)
 	if err != nil {
@@ -148,24 +157,29 @@ func collect(t *testing.T, typ, zone, file string) ([]*models.LogEntry, error) {
 	}
 	c, err := agent.NewCollector(agent.SourceConfig{Name: "sample", Type: typ, Path: path, Location: location}, nil, nil)
 	if err != nil {
-		return nil, err
+		t.Fatalf("%s: %v", file, err)
 	}
 	defer c.Stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := c.Start(ctx); err != nil {
-		return nil, err
+		t.Fatalf("%s: %v", file, err)
 	}
 	var entries []*models.LogEntry
 	for e := range c.Entries() {
 		entries = append(entries, e)
 	}
-	return entries, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	return entries
 }
 
-func find(entries []*models.LogEntry, first string) *models.LogEntry {
-	for _, e := range entries {
+// take returns the first entry with this first line and removes it, so that repeated lines need as many entries.
+func take(entries *[]*models.LogEntry, first string) *models.LogEntry {
+	for i, e := range *entries {
 		if head, _, _ := strings.Cut(e.Raw, "\n"); head == first {
+			*entries = slices.Delete(*entries, i, i+1)
 			return e
 		}
 	}
@@ -174,6 +188,7 @@ func find(entries []*models.LogEntry, first string) *models.LogEntry {
 
 func row(e *models.LogEntry) ledger.Row {
 	r := ledger.Row{Raw: e.Raw, Message: e.Message}
+	r.Trace, _ = e.Fields["stack_trace"].(string)
 	for _, v := range e.Fields {
 		if s, ok := v.(string); ok {
 			r.Extra = append(r.Extra, s)
