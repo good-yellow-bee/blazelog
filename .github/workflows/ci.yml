@@ -54,7 +54,7 @@ jobs:
       - name: Run linters
         run: make lint LINT_FLAGS="--new-from-merge-base=$BASE"
         env:
-          BASE: ${{ github.event.before || 'origin/main' }}
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'origin/main' }}
 
   test:
     name: Test
