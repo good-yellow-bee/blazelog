@@ -18,6 +18,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR cancels its older run; tags and other refs never cancel or wait.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   REGISTRY: ghcr.io
   IMAGE_SERVER: ghcr.io/good-yellow-bee/blazelog-server
