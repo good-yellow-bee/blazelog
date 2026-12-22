@@ -19,15 +19,10 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/templates/pages"
 	"github.com/gorilla/csrf"
-	"golang.org/x/time/rate"
 )
 
 const maxFilterLength = 1000
 const maxStreamDuration = 30 * time.Minute
-
-// Export rate limiter: 10 requests per minute globally
-// Note: rate.Limiter is already thread-safe, no mutex needed
-var exportLimiter = rate.NewLimiter(rate.Every(6*time.Second), 10) // 10/min with burst of 10
 
 func (h *Handler) ShowLogs(w http.ResponseWriter, r *http.Request) {
 	sess := GetSession(r)
@@ -384,8 +379,8 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Rate limit exports (10 per minute globally)
-	if !exportLimiter.Allow() {
+	// Rate limit exports (10 per minute)
+	if h.exportLimiter != nil && !h.exportLimiter.Allow() {
 		http.Error(w, "export rate limit exceeded, try again later", http.StatusTooManyRequests)
 		return
 	}

@@ -1126,7 +1126,7 @@ paths:
     get:
       tags: [Health]
       summary: Liveness probe
-      description: Kubernetes liveness check - returns 200 if process is running
+      description: Liveness check - returns 200 if process is running
       security: []
       responses:
         '200':
@@ -1144,7 +1144,7 @@ paths:
     get:
       tags: [Health]
       summary: Readiness probe
-      description: Kubernetes readiness check - returns 200 if ready to serve traffic
+      description: Readiness check - returns 200 if ready to serve traffic
       security: []
       responses:
         '200':

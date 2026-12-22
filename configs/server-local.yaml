@@ -1,0 +1,43 @@
+# BlazeLog server for development: no encryption, reachable from this machine only.
+# Never use it for real logs.
+
+server:
+  grpc_address: "127.0.0.1:9443"
+  http_address: "127.0.0.1:8080"
+  allow_insecure: true
+
+database:
+  # SQLite: users, projects, alert rules
+  path: "./data/blazelog.db"
+
+auth:
+  access_token_ttl: "15m"
+  refresh_token_ttl: "168h"  # 7 days
+  rate_limit_per_ip: 100
+  rate_limit_per_user: 1000
+  lockout_threshold: 5
+  lockout_duration: "15m"
+
+api:
+  # Safety limits for query/stream endpoints
+  max_query_range: "24h"
+  query_timeout: "10s"
+  stream_max_duration: "30m"
+  stream_poll_interval: "1s"
+
+metrics:
+  enabled: false
+
+clickhouse:
+  # Log storage
+  enabled: true
+  addresses:
+    - "localhost:9000"
+  database: "blazelog"
+  username: "blazelog"
+  password_env: "CLICKHOUSE_PASSWORD"
+  batch_size: 1000
+  flush_interval: "1s"
+  max_buffer_size: 100000
+  max_open_conns: 10
+  retention_days: 30

@@ -2,22 +2,11 @@
 
 ## Environment Variables
 
-### Required (Server)
+See [Secrets](DEPLOYMENT.md#secrets) for the variables the server needs, their rules and how to make good values.
 
-| Variable | Description | Generation |
-|----------|-------------|------------|
-| `BLAZELOG_MASTER_KEY` | Encrypts stored SSH credentials | `openssl rand -base64 32` |
-| `BLAZELOG_DB_KEY` | Required at start; reserved for database encryption, doesn't encrypt the file today | `openssl rand -base64 32` |
-| `BLAZELOG_JWT_SECRET` | JWT signing secret | `openssl rand -base64 32` |
-| `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Initial admin password (first startup only) | strong password (min 12 chars) |
-
-### Optional
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BLAZELOG_CSRF_SECRET` | CSRF protection secret (enables Web UI) | - |
+| Optional variable | Description | Default |
+|-------------------|-------------|---------|
 | `BLAZELOG_WEB_UI_ENABLED` | Enable Web UI (`true`/`false`) | `true` |
-| `CLICKHOUSE_PASSWORD` | ClickHouse password (prod profile) | - |
 
 ### Disabling Web UI
 
@@ -50,19 +39,19 @@ server:
   # HTTP listen address for REST API and Web UI
   http_address: ":8080"  # default
 
-  # Explicitly allow non-TLS operation (development only)
-  allow_insecure: true
+  # Allow running without encryption (trial on one machine only)
+  allow_insecure: false  # default
 
   # HTTPS configuration for HTTP API
   http_tls:
-    enabled: false
-    cert_file: "/etc/blazelog/certs/http.crt"
-    key_file: "/etc/blazelog/certs/http.key"
+    enabled: true  # required unless allow_insecure is true
+    cert_file: "/etc/blazelog/certs/web.crt"
+    key_file: "/etc/blazelog/certs/web.key"
 
   # TLS/mTLS configuration
   tls:
-    # Enable mTLS (false for development)
-    enabled: false
+    # Enable mTLS
+    enabled: true  # required unless allow_insecure is true
 
     # Server certificate
     cert_file: "/etc/blazelog/certs/server.crt"
@@ -125,7 +114,20 @@ auth:
   # Lockout duration (default: 30m)
   lockout_duration: "30m"
 
+  # Session cookies only over HTTPS. Always on with http_tls, set it behind an HTTPS proxy
+  use_secure_cookies: false
+
+# Log storage
+clickhouse:
+  enabled: true
+  addresses: ["localhost:9000"]
+  database: "blazelog"
+  username: "blazelog"
+  password_env: "CLICKHOUSE_PASSWORD"
+  retention_days: 90
 ```
+
+At start the server and the agent log every key in the file that they do not know or do not use.
 
 ---
 
@@ -143,8 +145,8 @@ server:
 
   # TLS configuration
   tls:
-    # Enable mTLS
-    enabled: false
+    # Enable mTLS, false only for a trial on one machine
+    enabled: true  # default
 
     # Agent certificate
     cert_file: "/etc/blazelog/certs/agent.crt"
@@ -182,12 +184,6 @@ sources:
     path: "/var/log/nginx/error.log"
     follow: true
 
-  # Application logs with glob patterns
-  - name: "app-logs"
-    type: "auto"
-    path: "/var/log/app/*.log"
-    follow: true
-
 # Labels for categorization
 labels:
   environment: "production"
@@ -217,19 +213,11 @@ labels:
 ### Certificate Generation
 
 ```bash
-# Initialize Certificate Authority
-blazectl ca init
-
-# Generate server certificate
-blazectl cert server \
-  --output /etc/blazelog/certs/ \
-  --cn server.example.com \
-  --san DNS:server.example.com,IP:10.0.0.1
-
-# Generate agent certificate
-blazectl cert agent \
-  --name agent-1 \
-  --output /etc/blazelog/certs/
+# deployments/docker/setup.sh does this for the Docker install.
+blazelog ca init --output-dir ca
+blazelog cert server --ca-dir ca --name server --out server --hosts server.example.com,10.0.0.1
+blazelog cert server --ca-dir ca --name web --out server --hosts server.example.com,10.0.0.1
+blazelog cert agent --ca-dir ca --name agent --out agent
 ```
 
 ### Certificate Files
@@ -275,78 +263,19 @@ database:
 
 ### ClickHouse (Production)
 
-Configure via Docker Compose prod profile or external ClickHouse:
+Part of the Docker Compose install. For your own ClickHouse:
 
 ```yaml
 clickhouse:
-  address: "localhost:9000"
+  enabled: true
+  addresses: ["localhost:9000"]
   database: "blazelog"
-  user: "blazelog"
+  username: "blazelog"
   password_env: "CLICKHOUSE_PASSWORD"
 ```
 
 - Used for: log storage, high-volume queries
 - Good for: production, large-scale deployments
-
----
-
-## Configuration Validation
-
-```bash
-# Validate server config
-blazelog-server -c /etc/blazelog/server.yaml validate
-
-# Validate agent config
-blazelog-agent -c /etc/blazelog/agent.yaml validate
-```
-
----
-
-## Common Configurations
-
-### Development
-
-```yaml
-server:
-  grpc_address: ":9443"
-  http_address: ":8080"
-  allow_insecure: true
-  tls:
-    enabled: false
-
-database:
-  path: "./data/blazelog.db"
-```
-
-### Production (Single Node)
-
-```yaml
-server:
-  grpc_address: ":9443"
-  http_address: ":8080"
-  allow_insecure: false
-  http_tls:
-    enabled: true
-    cert_file: "/etc/blazelog/certs/http.crt"
-    key_file: "/etc/blazelog/certs/http.key"
-  tls:
-    enabled: true
-    cert_file: "/etc/blazelog/certs/server.crt"
-    key_file: "/etc/blazelog/certs/server.key"
-    client_ca_file: "/etc/blazelog/certs/ca.crt"
-
-metrics:
-  enabled: true
-  address: ":9090"
-
-database:
-  path: "/var/lib/blazelog/blazelog.db"
-
-```
-
-### Production (ClickHouse)
-
-Use Docker Compose with `--profile prod` or configure external ClickHouse.
 
 ---
 

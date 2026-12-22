@@ -53,11 +53,15 @@ func main() {
 }
 
 func runAgent(cmd *cobra.Command, args []string) error {
+	cmd.SilenceUsage = true // the usage text would bury the error
+
 	// Load configuration
 	cfg, err := LoadConfig(configFile)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+
+	cfg.WarnIgnoredSettings(log.Printf)
 
 	// Override server address if provided
 	if serverAddr != "" {
@@ -85,6 +89,11 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	bufferMaxSize, err := parseBufferSize(cfg.Reliability.BufferMaxSize)
+	if err != nil {
+		return fmt.Errorf("reliability.buffer_max_size: %w", err)
+	}
+
 	agentCfg := &agent.Config{
 		ID:            cfg.Agent.ID,
 		Name:          cfg.Agent.Name,
@@ -98,7 +107,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 
 		// Reliability settings
 		BufferDir:         cfg.Reliability.BufferDir,
-		BufferMaxSize:     parseBufferSize(cfg.Reliability.BufferMaxSize),
+		BufferMaxSize:     bufferMaxSize,
 		HeartbeatInterval: cfg.Reliability.HeartbeatInterval,
 		ReconnectInitial:  cfg.Reliability.ReconnectInitial,
 		ReconnectMax:      cfg.Reliability.ReconnectMax,

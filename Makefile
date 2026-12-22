@@ -275,17 +275,13 @@ docker-push:
 	docker push $(DOCKER_REGISTRY)/blazelog-server:$(DOCKER_TAG)
 	docker push $(DOCKER_REGISTRY)/blazelog-agent:$(DOCKER_TAG)
 
-## docker-compose-dev: Start development environment
-docker-compose-dev:
-	cd deployments/docker && docker compose --profile dev up -d
-
-## docker-compose-prod: Start production environment
-docker-compose-prod:
-	cd deployments/docker && docker compose --profile prod up -d
+## docker-compose-up: Start server and database (run deployments/docker/setup.sh first)
+docker-compose-up:
+	cd deployments/docker && docker compose up -d --build --wait
 
 ## docker-compose-down: Stop all containers
 docker-compose-down:
-	cd deployments/docker && docker compose down
+	cd deployments/docker && docker compose --profile agent down
 
 # Systemd targets
 ## install-systemd: Install systemd service files (requires sudo)
