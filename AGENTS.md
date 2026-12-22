@@ -27,7 +27,7 @@
 
 ## Testing Guidelines
 - Unit tests: `make test` or `go test ./internal/...`.
-- Integration tests (require ClickHouse): `go test -tags=integration ./...`.
+- Integration tests (require ClickHouse): `BLAZELOG_TEST_CLICKHOUSE=localhost:9000 make test-integration`.
 - Coverage HTML: `make test-coverage` generates `coverage.html`.
 
 ## Commit & Pull Request Guidelines

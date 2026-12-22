@@ -31,7 +31,7 @@ The script builds the server image and writes:
 | `certs/agent/` | Certificate of the agent on this machine |
 | `logs/` | The folder the agent on this machine reads |
 
-Keep a safe copy of `.env` and `certs/`. Without `BLAZELOG_MASTER_KEY` the saved connection passwords can't be read.
+Keep a safe copy of `.env` and `certs/`. Without `BLAZELOG_MASTER_KEY` stored SSH credentials can't be read.
 
 ## 3. Start
 

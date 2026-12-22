@@ -225,7 +225,7 @@ Multiple jump hosts are planned for a future release.
 
 ## Key Encryption
 
-SSH private keys are encrypted at rest using AES-256-GCM.
+SSH credentials saved with `blazectl ssh create` are encrypted with AES-256-GCM.
 
 ### Master Key
 
@@ -236,14 +236,11 @@ export BLAZELOG_MASTER_KEY=$(openssl rand -hex 32)
 # Store securely - needed on every server start
 ```
 
-### Encrypted Key Storage
+### What Is Stored
 
-When you configure SSH connections, BlazeLog encrypts the keys:
-
-1. Reads private key from `key_file`
-2. Encrypts with master key
-3. Stores encrypted version in database
-4. Original file can be deleted (optional)
+- With a key: the path of the key file and its passphrase, encrypted with the master key. The key itself stays in its file, so keep that file and let only the BlazeLog user read it (`chmod 600`).
+- With a password: the password, encrypted with the master key.
+- Host, port and user name are stored as plain text; the database file itself is not encrypted.
 
 ### Best Practices
 

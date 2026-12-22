@@ -265,6 +265,7 @@ database:
 
 - Used for: metadata, users, connections, tokens
 - Good for: development, small deployments
+- The file is not encrypted; see [Encryption at Rest](SECURITY.md#encryption-at-rest)
 
 ### ClickHouse (Production)
 

@@ -7,6 +7,7 @@ The supported way to install BlazeLog is Docker Compose: [First Run](guides/firs
 - [Agents on other machines](#agents-on-other-machines)
 - [Trial without encryption](#trial-without-encryption)
 - [Settings and data](#settings-and-data)
+- [Backup](#backup)
 - [Upgrading](#upgrading)
 - [Development](#development)
 - [Systemd](#systemd)
@@ -22,8 +23,8 @@ All commands run in `deployments/docker` unless noted.
 
 | Variable | Rule | Purpose |
 |----------|------|---------|
-| `BLAZELOG_MASTER_KEY` | 32+ characters | Encrypts saved connection passwords and keys |
-| `BLAZELOG_DB_KEY` | 32+ characters | Key for the SQLite database |
+| `BLAZELOG_MASTER_KEY` | 32+ characters | Encrypts stored SSH credentials |
+| `BLAZELOG_DB_KEY` | 32+ characters | Must be set; doesn't encrypt the database file, see [Encryption at Rest](SECURITY.md#encryption-at-rest) |
 | `BLAZELOG_JWT_SECRET` | 32+ characters | Signs API tokens |
 | `BLAZELOG_CSRF_SECRET` | 32+ characters | Protects web UI forms. Not needed with `BLAZELOG_WEB_UI_ENABLED=false` |
 | `CLICKHOUSE_PASSWORD` | 16+ characters | Password of the log database |
@@ -117,6 +118,22 @@ ClickHouse has no published port and sits in a network of its own. To query it: 
 
 ---
 
+## Backup
+
+Keep copies of `.env`, `certs/` and the two data volumes:
+
+```sh
+docker compose stop
+for volume in blazelog-data blazelog-clickhouse-data; do
+  docker run --rm -v "$volume:/from:ro" -v "$PWD:/to" alpine tar -czf "/to/$volume.tar.gz" -C /from .
+done
+docker compose start
+```
+
+The copies are not encrypted: store them on an encrypted disk, readable only by their owner. To restore, unpack each file into an empty volume of the same name while BlazeLog is stopped. Stored SSH credentials need the same `BLAZELOG_MASTER_KEY`.
+
+---
+
 ## Upgrading
 
 ```sh
@@ -124,7 +141,7 @@ git pull
 docker compose up -d --build --wait
 ```
 
-Add `--profile agent` if you use the agent on this machine. Copy `.env`, `certs/` and the volumes to a safe place first.
+Add `--profile agent` if you use the agent on this machine. Make a [backup](#backup) first.
 
 ### From a version before encryption by default
 
@@ -138,7 +155,7 @@ This version refuses weak secrets and unencrypted connections. Before you upgrad
    | `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET` | Everybody signs in again |
    | `CLICKHOUSE_PASSWORD` | None, server and database both read it from `.env` |
    | `BLAZELOG_DB_KEY` | None in this version |
-   | `BLAZELOG_MASTER_KEY` | Saved connection passwords and keys can't be read any more: enter them again |
+   | `BLAZELOG_MASTER_KEY` | Stored SSH credentials can't be read any more: enter them again |
    | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Does not change an existing account. If `admin` still has this password, change it (step 5), then remove the line |
 
 3. **Run `./setup.sh`** with the names your clients and agents use. It adds the missing secrets, keeps the existing ones and creates certificates. If you already have a CA and certificates, put them in `certs/ca/` and `certs/server/` under the names listed in [Certificates](#certificates) first.

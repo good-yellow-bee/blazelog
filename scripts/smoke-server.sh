@@ -26,6 +26,10 @@ if [ "$1" = "--image" ]; then
     alive() { [ "$(docker inspect -f '{{.State.Running}}' "$container")" = "true" ]; }
 else
     binary=$(realpath "$1")
+    if "$binary" health >/dev/null 2>&1; then
+        echo "another server already answers on port 8080" >&2
+        exit 1
+    fi
     cd "$work_dir"
     "$binary" -c server.yaml >server.log 2>&1 &
     pid=$!
@@ -36,7 +40,7 @@ fi
 
 for _ in $(seq 60); do
     alive || { echo "server stopped before it became healthy" >&2; exit 1; }
-    if check >/dev/null 2>&1; then
+    if check >/dev/null 2>&1 && alive; then
         echo "server is healthy"
         exit 0
     fi

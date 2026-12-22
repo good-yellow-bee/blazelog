@@ -69,6 +69,8 @@ Then open <https://localhost:8080>. [First Run](docs/guides/first-run.md) explai
 
 `make build` needs the Go version in `go.mod` and a C compiler. It creates `build/blazelog`, `build/blazelog-server` and `build/blazelog-agent`.
 
+Note: `blazelog-server` and `blazectl` need cgo for SQLite. The database file is not encrypted; see [docs/SECURITY.md](docs/SECURITY.md#encryption-at-rest).
+
 ### Parse logs
 
 ```bash
