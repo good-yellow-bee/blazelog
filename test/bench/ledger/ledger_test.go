@@ -94,6 +94,8 @@ func TestSameText(t *testing.T) {
 		{"trace from a JSON list, without its first frame", `head {"backtrace":["#0 abc","#1 b"]}`, Row{Raw: `head {"backtrace":["#0 abc","#1 b"]}`, Message: `head {"backtrace":["#0 abc","#1 b"]}`, Trace: "#1 b"}, false},
 		{"trace from a JSON list, without its last frame", `head {"backtrace":["#0 abc","#1 b"]}`, Row{Raw: `head {"backtrace":["#0 abc","#1 b"]}`, Message: `head {"backtrace":["#0 abc","#1 b"]}`, Trace: "#0 abc"}, false},
 		{"trace from a JSON list, cut inside a frame", `head {"backtrace":["#0 abc","#1 b"]}`, Row{Raw: `head {"backtrace":["#0 abc","#1 b"]}`, Message: `head {"backtrace":["#0 abc","#1 b"]}`, Trace: "#0 a"}, false},
+		{"trace from a JSON list with other lines", `head {"backtrace":["","#0 a","#1 {main}","thrown"]}`, Row{Raw: `head {"backtrace":["","#0 a","#1 {main}","thrown"]}`, Message: "head", Trace: "#0 a\n#1 {main}\nthrown"}, true},
+		{"trace from a JSON text with indented frames", `{"m":"head","trace":"  #0 a\n  #1 b"}`, Row{Raw: `{"m":"head","trace":"  #0 a\n  #1 b"}`, Message: "head", Trace: "  #0 a\n  #1 b"}, true},
 		{"trace line as message behind a colon", "head\nStack trace:\n#0 a", Row{Raw: "head\nStack trace:\n#0 a", Message: "#0 a"}, false},
 		{"trace line as message", "head\n#0 a", Row{Raw: "head\n#0 a", Message: "#0 a"}, false},
 		{"trace before a quotation mark", "head {\"x\n#0 a\n#1 b\"} []", Row{Raw: "head {\"x\n#0 a\n#1 b\"} []", Message: "head", Trace: "#0 a\n#1 b"}, true},
