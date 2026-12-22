@@ -22,7 +22,7 @@ const (
 	// The window is what may be sent before the first batch is acknowledged. It has
 	// to be larger than the server's insert size, or the server would wait for its
 	// flush interval every time.
-	windowEntries = 20000
+	windowEntries = 15000
 	windowBytes   = 16 * 1024 * 1024
 
 	// ackTimeout is how long a batch may go without a response. The server answers
@@ -38,6 +38,7 @@ const (
 type sentBatch struct {
 	buffer.Batch
 	sequence uint64
+	entries  int
 }
 
 // sendEntries sends the buffered entries until ctx ends, over one connection after another.
@@ -107,11 +108,13 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 				if err != nil {
 					return err
 				}
-				sent = append(sent, sentBatch{batch, sequence})
-				sentEntries += len(batch.Entries)
+				n := len(batch.Entries)
+				batch.Entries = nil // they are on disk, no need to hold them in memory
+				sent = append(sent, sentBatch{batch, sequence, n})
+				sentEntries += n
 				sentBytes += batch.Size
 			}
-			idle = len(batch.Entries) == 0
+			idle = batch.Size == 0
 		}
 
 		// With more to send, only look whether something has come in.
@@ -161,19 +164,19 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 
 			batch := sent[0]
 			sent = sent[1:]
-			sentEntries -= len(batch.Entries)
+			sentEntries -= batch.entries
 			sentBytes -= batch.Size
 			if resp.Error != "" {
-				total := atomic.AddUint64(&a.entriesRefused, uint64(len(batch.Entries)))
+				total := atomic.AddUint64(&a.entriesRefused, uint64(batch.entries))
 				atomic.AddUint64(&a.errorCount, 1)
-				log.Printf("[agent] ERROR: the server refused %d entries for good, %d since start: %s", len(batch.Entries), total, resp.Error)
+				log.Printf("[agent] ERROR: the server refused %d entries for good, %d since start: %s", batch.entries, total, resp.Error)
 			} else {
 				if refusing {
 					log.Printf("[agent] the server stores entries again")
 					refusing = false
 					retry.Reset()
 				}
-				atomic.AddUint64(&a.entriesSent, uint64(len(batch.Entries)))
+				atomic.AddUint64(&a.entriesSent, uint64(batch.entries))
 			}
 			if err := a.buffer.Ack(batch.Batch); err != nil {
 				log.Printf("[agent] %v", err)

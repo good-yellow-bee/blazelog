@@ -65,7 +65,8 @@ func DefaultConfig() Config {
 // Batch is a group of entries read from the buffer.
 type Batch struct {
 	Entries []*blazelogv1.LogEntry
-	Size    int64 // bytes the entries take
+	Size    int64 // bytes the entries take, 0 for an empty batch
+	count   int
 	end     int64 // position after the last entry
 }
 
@@ -447,6 +448,7 @@ func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 		batch.Size += size
 		batch.end += size
 		batch.Entries = append(batch.Entries, entry)
+		batch.count++
 	}
 	b.next = batch.end
 	return batch, nil
@@ -459,7 +461,7 @@ func (b *DiskBuffer) Rewind() {
 	b.next = b.acked
 }
 
-// Ack removes the entries of a batch. Batches are acknowledged in the order Next
+// Ack removes the entries of a batch; its Entries need not be kept until then. Batches are acknowledged in the order Next
 // returned them, and not after a Rewind.
 func (b *DiskBuffer) Ack(batch Batch) error {
 	b.mu.Lock()
@@ -469,7 +471,7 @@ func (b *DiskBuffer) Ack(batch Batch) error {
 		return ErrBufferClosed
 	}
 	b.acked = batch.end
-	b.count -= len(batch.Entries)
+	b.count -= batch.count
 
 	if b.acked == b.end {
 		return b.reset()
