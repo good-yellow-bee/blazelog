@@ -277,8 +277,9 @@ copy is read only after it has not grown for 10 seconds.
 **Entries of several lines.** Lines that do not start a new entry, such as a stack trace,
 belong to the entry before them: `fields.stack_trace` holds the trace and `message` the text
 before it; without a trace `message` is the first line, or the whole text of an exception.
-An access log line is always an entry of its own. The last entry of a file is sent after one second without new lines, a last line
-without a line end after five; what is added to them later becomes an entry of its own.
+An access log line is always an entry of its own. The last entry of a file is sent after one
+second without new lines, a last line without a line end after five; what is added to them
+later becomes an entry of its own.
 
 **Limits.** `message`, `raw` and `fields.stack_trace` hold at most 65,536 bytes each. Longer
 text is cut at a character and ends with `[cut by blazelog: N bytes left out]`. Bytes that
