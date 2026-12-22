@@ -100,7 +100,7 @@ Log File → Tailer → Parser → Buffer → gRPC Stream → Server
 
 1. **Tailer** detects new content via fsnotify
 2. **Parser** converts raw lines to structured LogEntry
-3. **Buffer** writes entries to the agent's disk (at most every second), then the read position is saved
+3. **Buffer** writes entries to the agent's disk (after 1 second at the latest, sooner at 1000 entries or 4 MB), then the read position is saved
 4. **gRPC Stream** sends LogBatch to server, a stream and a disk buffer for each project. The server checks the agent's key and project for every batch
 5. **Batch Writer** (`internal/storage/log_buffer.go`) joins the batches of all agents (1000 rows or 5 seconds)
 6. **ClickHouse** stores logs with MergeTree engine; entries the same agent has stored already are left out

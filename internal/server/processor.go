@@ -47,7 +47,8 @@ func NewProcessor(verbose bool, logBuffer LogBuffer) *Processor {
 //
 // The batch carries the ID and project that Handler.admit gave it.
 //
-// The channel gets one result: nil once the entries are stored, or why they are not.
+// The channel gets one result: nil once the entries are stored (at once without a
+// log buffer), or why they are not.
 func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) <-chan error {
 	// Console output
 	for _, entry := range batch.Entries {
@@ -88,6 +89,7 @@ func recordTime(entry *blazelogv1.LogEntry) time.Time {
 	}
 	ts := entry.Timestamp.AsTime()
 	if ts.Year() < minYear || ts.Year() > maxYear {
+		log.Printf("warning: entry with the time %s is stored as %d", ts.Format(time.RFC3339), minYear)
 		return time.Unix(0, 0).UTC()
 	}
 	return ts

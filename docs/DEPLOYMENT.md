@@ -175,7 +175,7 @@ Add `--profile agent` if you use the agent on this machine. Make a [backup](#bac
 
 ### Going back
 
-The log table does not change, so you can install the older version again. An older agent cannot read the disk buffer of this one: let the agent send everything first (stop it when every `buffer.dat` under its `buffer_dir` has shrunk to 20 bytes), then delete these files.
+The log table does not change, so you can install the older version again. An older agent cannot read the disk buffer of this one. Before going back, stop the agent and check that every `buffer.dat` under its `buffer_dir` has 20 bytes, which means empty. If one is larger, start the agent again with the server running and repeat. Only then delete these files: deleting a larger one loses the entries in it.
 
 ### From a version without agent keys
 
@@ -299,14 +299,17 @@ sudo journalctl -u blazelog-server -f
 
 ### One Server per Table
 
-Run one BlazeLog server for each ClickHouse logs table. The server checks which entries are
-already stored before it inserts, and this holds only while nobody else writes to the table.
-With two servers, or two copies of one behind a load balancer, entries sent again after a
-crash can be stored twice. When you replace a server, stop the old one before you start the
-new one. To split the load, give each server its own database (`clickhouse.database`).
+Run one BlazeLog server for each ClickHouse logs table: do not scale the `server` service
+(`--scale server=2`, `replicas`), and do not point a second installation at the same database.
+The server checks which entries are already stored before it inserts, and this holds only
+while nobody else writes to the table. With two servers, entries sent again after a crash can
+be stored twice. When you replace a server, stop the old one before you start the new one. To
+split the load, give each server its own database (`clickhouse.database`).
 
-After a crash the server also waits for the inserts it left running. It needs to see them;
-if its log says "cannot see running inserts", run this as a ClickHouse administrator:
+After a crash the server also waits for the inserts it left running, for which it must be
+able to see them. The ClickHouse user of the Docker install is. If the server's log says
+"cannot see running inserts", run this as a ClickHouse administrator, with the user from
+`clickhouse.username`:
 
 ```sql
 GRANT SELECT ON system.processes TO blazelog;
@@ -324,8 +327,8 @@ Available metrics:
 - `blazelog_http_requests_total{method,path,status}` - HTTP request count
 - `blazelog_http_request_duration_seconds{method,path}` - Request latency
 - `blazelog_grpc_streams_active` - Active agent connections
-- `blazelog_grpc_batches_total` - Log batches received
-- `blazelog_grpc_entries_total` - Log entries processed
+- `blazelog_grpc_batches_total` - Log batches stored
+- `blazelog_grpc_entries_total` - Log entries stored
 - `blazelog_grpc_project_refusals_total` - Batches not stored because of their project
 - `blazelog_buffer_pending_entries` - Pending buffer entries
 - `blazelog_storage_query_duration_seconds` - Storage query latency

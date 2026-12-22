@@ -23,8 +23,8 @@ func ToProtoLogEntry(entry *models.LogEntry) *blazelogv1.LogEntry {
 	}
 
 	timestamp := entry.Timestamp
-	if timestamp.IsZero() {
-		timestamp = time.Now()
+	if year := timestamp.Year(); year < 1970 || year > 2105 {
+		timestamp = time.Now() // missing, or one the database cannot hold
 	}
 	protoEntry := &blazelogv1.LogEntry{
 		Timestamp:  timestamppb.New(timestamp),
@@ -106,8 +106,8 @@ func fitValue(value interface{}) interface{} {
 	}
 }
 
-// entryNamespace is the UUID namespace of entry IDs. Changing it would make a
-// resent entry look new.
+// entryNamespace is the UUID namespace of entry IDs. Changing it would make an
+// entry that is read again look new.
 var entryNamespace = uuid.MustParse("5f0f2f0e-3a55-4c52-9d0c-0f6f3b7c1c1a")
 
 // entryID returns the ID of the entry that ends at pos: the same one each time the

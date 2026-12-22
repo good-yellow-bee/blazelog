@@ -315,7 +315,8 @@ meanwhile, so keep at least one rotated file uncompressed.
 
 1. **The server or ClickHouse is away:**
    - Check connectivity to server
-   - "the server cannot store entries now" in the agent's log gives the server's reason
+   - "cannot connect to ..." or "connection to the server failed" in the agent's log: the server is away
+   - "the server cannot store entries now" there: ClickHouse is away, with the server's reason
 
 2. **Server overloaded:**
    - Check server health and `blazelog_buffer_pending_entries`
@@ -336,9 +337,16 @@ meanwhile, so keep at least one rotated file uncompressed.
 The batch was larger than the server takes. The agent keeps to the server's limit, so this
 points to a server and an agent of different versions. These entries are not sent again.
 
+### Buffer Directory in Use
+
+**Symptom:** "buffer directory ... is in use by another agent" when the agent starts
+
+Each agent needs its own `reliability.buffer_dir`. If only one should run, the other is still
+stopping (up to about 10 seconds) or was started by hand.
+
 ### Damaged Records in the Buffer
 
-**Symptom:** "skipped ... damaged records" in the agent's log
+**Symptom:** "skipped ... damaged records" or "skipped a damaged record" in the agent's log
 
 The machine lost power or the disk failed while the agent wrote. The damaged entries are
 left out and counted. If the crash came before their read position was saved, the agent

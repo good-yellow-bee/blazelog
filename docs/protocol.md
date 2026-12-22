@@ -80,7 +80,7 @@ The server sends one response per batch, in the order the batches came:
 | Field | Type | Description |
 |-------|------|-------------|
 | acked_sequence | uint64 | The batch this is about |
-| error | string | Empty: the entries are stored. Else why they are not |
+| error | string | Empty: the entries are stored. Else why they are not. Without ClickHouse (`clickhouse.enabled: false`) the server only prints entries and acknowledges them at once |
 | retry | bool | With an error: true if the agent should send the batch again later, false if it was refused for good |
 | command | ServerCommand | Command for the agent, optional |
 
@@ -151,7 +151,7 @@ Default configuration (server can override via StreamConfig):
 - The agent makes the ID from its own ID, the source, the file's identity and the position in the file, so an entry read or sent again has the same ID
 - The server stores an entry only if the same registered agent has not stored one with its ID yet
 - Entries without an ID, from older agents, get one from the server. Such agents do not resend, so the server acknowledges their batches at once and keeps them in memory until they are stored
-- Changing an agent's `id` changes the IDs of entries it reads from then on
+- Changing an agent's `id` changes the IDs of entries it reads from then on; entries in its disk buffer keep theirs
 
 ## Heartbeat Protocol
 
@@ -182,7 +182,7 @@ Commands sent via HeartbeatResponse or StreamResponse:
 3. Reconnects with exponential backoff
 4. Sends again everything that was not acknowledged
 
-An agent that gets no response for 2 minutes reconnects too.
+An agent whose batches get no response for 2 minutes reconnects too.
 
 ### ClickHouse Unavailable
 

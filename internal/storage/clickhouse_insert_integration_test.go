@@ -28,6 +28,9 @@ func openEmptyDatabase(t *testing.T) *ClickHouseStorage {
 	}
 	admin := NewClickHouseStorage(&config)
 	if err := admin.Open(); err != nil {
+		if os.Getenv("CLICKHOUSE_TEST_ADDR") != "" {
+			t.Fatal(err)
+		}
 		t.Skipf("ClickHouse not available: %v", err)
 	}
 	name := "insert_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -148,7 +151,11 @@ func TestInsertBatch_WaitsForAnInsertLeftRunning(t *testing.T) {
 			SELECT '`+record[0].ID+`', 'p', 'a', 'error', toDateTime64('2026-12-01 00:00:00', 3, 'UTC') FROM numbers(1) WHERE sleep(2) = 0`)
 		left <- err
 	}()
-	time.Sleep(500 * time.Millisecond)
+	for running := 0; running == 0; time.Sleep(10 * time.Millisecond) {
+		if err := store.db.QueryRow("SELECT toInt64(count()) FROM system.processes WHERE startsWith(query_id, ?) AND current_database = currentDatabase()", insertQueryPrefix).Scan(&running); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	restarted := &clickhouseLogRepo{db: store.db}
 	if err := restarted.InsertBatch(context.Background(), record); err != nil {
@@ -159,6 +166,23 @@ func TestInsertBatch_WaitsForAnInsertLeftRunning(t *testing.T) {
 	}
 	if rows, _ := rowCount(t, store); rows != 1 {
 		t.Errorf("%d rows, want 1", rows)
+	}
+}
+
+func TestInsertBatch_FailedInsertIsNotSettled(t *testing.T) {
+	store := openEmptyDatabase(t)
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, store, "ALTER TABLE logs ADD CONSTRAINT only_good CHECK message != 'bad'")
+	repo := &clickhouseLogRepo{db: store.db}
+	records := recordsAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), 0, 2)
+	if err := repo.InsertBatch(context.Background(), records[:1]); err != nil || !repo.settled {
+		t.Fatalf("error %v, settled %v after a good insert", err, repo.settled)
+	}
+	records[1].Message = "bad"
+	if err := repo.InsertBatch(context.Background(), records[1:]); err == nil || repo.settled {
+		t.Errorf("error %v, settled %v after a failed insert", err, repo.settled)
 	}
 }
 

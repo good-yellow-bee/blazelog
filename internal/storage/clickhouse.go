@@ -303,7 +303,7 @@ func (r *clickhouseLogRepo) awaitRunningInserts(ctx context.Context) error {
 	for {
 		var running int
 		err := r.db.QueryRowContext(ctx,
-			"SELECT toInt64(count()) FROM system.processes WHERE startsWith(query_id, ?)", insertQueryPrefix).Scan(&running)
+			"SELECT toInt64(count()) FROM system.processes WHERE startsWith(query_id, ?) AND current_database = currentDatabase()", insertQueryPrefix).Scan(&running)
 		var exception *clickhouse.Exception
 		if errors.As(err, &exception) && exception.Code == codeAccessDenied {
 			log.Printf("warning: cannot see running inserts, entries resent after a crash may be stored twice; "+

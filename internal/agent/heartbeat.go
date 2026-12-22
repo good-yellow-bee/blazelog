@@ -59,9 +59,9 @@ func (h *Heartbeater) SetVerbose(v bool) {
 }
 
 // Start begins the heartbeat loop.
-// Returns a channel that signals when reconnection is needed (too many missed heartbeats).
-func (h *Heartbeater) Start(ctx context.Context) <-chan struct{} {
-	reconnectCh := make(chan struct{}, 1)
+// Returns a channel that gets the client to replace after too many missed heartbeats.
+func (h *Heartbeater) Start(ctx context.Context) <-chan *Client {
+	reconnectCh := make(chan *Client, 1)
 
 	h.mu.Lock()
 	if h.running {
@@ -76,7 +76,7 @@ func (h *Heartbeater) Start(ctx context.Context) <-chan struct{} {
 }
 
 // run is the main heartbeat loop.
-func (h *Heartbeater) run(ctx context.Context, reconnectCh chan<- struct{}) {
+func (h *Heartbeater) run(ctx context.Context, reconnectCh chan<- *Client) {
 	ticker := time.NewTicker(h.config.Interval)
 	defer ticker.Stop()
 
@@ -97,7 +97,7 @@ func (h *Heartbeater) run(ctx context.Context, reconnectCh chan<- struct{}) {
 }
 
 // sendHeartbeat sends a single heartbeat.
-func (h *Heartbeater) sendHeartbeat(ctx context.Context, reconnectCh chan<- struct{}) {
+func (h *Heartbeater) sendHeartbeat(ctx context.Context, reconnectCh chan<- *Client) {
 	// Skip if not connected
 	if !h.connMgr.IsConnected() {
 		h.logf("skipping heartbeat, not connected")
@@ -129,7 +129,7 @@ func (h *Heartbeater) sendHeartbeat(ctx context.Context, reconnectCh chan<- stru
 		if int(missed) >= h.config.MaxMissed {
 			h.logf("max missed heartbeats reached, triggering reconnect")
 			select {
-			case reconnectCh <- struct{}{}:
+			case reconnectCh <- client:
 			default:
 			}
 			h.missedCount.Store(0)

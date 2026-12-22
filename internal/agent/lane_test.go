@@ -60,7 +60,7 @@ func TestAgent_RefusedProjectWaitsAndDoesNotHoldUpOthers(t *testing.T) {
 	a.start(t)
 	a.writeTo(t, second, 1000, 1250)
 	eventually(t, "the refused project is reported", func() bool {
-		return strings.Contains(strings.Join(a.problems(), ";"), `250 entries of project "shop-b" wait on disk: project "shop-b" is not`)
+		return strings.Contains(strings.Join(a.problems(), ";"), `entries of project "shop-b" wait on disk: project "shop-b" is not`)
 	})
 	a.write(t, 0, 300)
 	eventually(t, "only the refused project waits", func() bool { return server.count() == 300 && a.BufferLen() == 250 })

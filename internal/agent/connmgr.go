@@ -14,6 +14,9 @@ import (
 // registerTimeout ends a registration on a connection that has gone silent.
 const registerTimeout = 15 * time.Second
 
+// repeatLogAfter is how often a failure that lasts is logged again.
+const repeatLogAfter = time.Minute
+
 // ConnState represents the connection state.
 type ConnState int32
 
@@ -147,6 +150,7 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 
 	attempts := 0
 	lastFailure := ""
+	var logged time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -159,19 +163,14 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 		if err == nil {
 			cm.backoff.Reset()
 			cm.setState(ConnStateConnected)
-			if lastFailure != "" {
-				log.Printf("[agent] connected to the server")
-			}
 			cm.logf("connected successfully, agent_id=%s", cm.agentID)
+			if attempts > 0 {
+				log.Printf("[agent] connected to %s after %d failed attempts", cm.config.ServerAddress, attempts)
+			}
 			if cm.onConnected != nil {
 				cm.onConnected()
 			}
 			return nil
-		}
-
-		if err.Error() != lastFailure && ctx.Err() == nil {
-			lastFailure = err.Error()
-			log.Printf("[agent] cannot connect to the server, trying again: %v", err)
 		}
 
 		attempts++
@@ -180,6 +179,10 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 			return fmt.Errorf("max retries (%d) exceeded: %w", cm.config.MaxRetries, err)
 		}
 
+		if (err.Error() != lastFailure || time.Since(logged) >= repeatLogAfter) && ctx.Err() == nil {
+			lastFailure, logged = err.Error(), time.Now()
+			log.Printf("[agent] cannot connect to %s, trying again: %v", cm.config.ServerAddress, err)
+		}
 		delay := cm.backoff.Next()
 		cm.logf("connect failed (attempt %d): %v, retrying in %v", attempts, err, delay)
 
@@ -192,11 +195,9 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	}
 }
 
-// TriggerReconnect signals that the client has to be replaced, unless it already is.
+// TriggerReconnect signals that the connection of the broken client has to be
+// replaced. It does nothing if that has happened already.
 func (cm *ConnManager) TriggerReconnect(broken *Client) {
-	if broken == nil || broken != cm.Client() {
-		return
-	}
 	select {
 	case cm.reconnectCh <- broken:
 	default:

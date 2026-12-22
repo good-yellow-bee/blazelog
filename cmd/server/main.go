@@ -418,6 +418,9 @@ func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStora
 	return api.New(apiConfig, store, logStore)
 }
 
+// minBufferSize is the least clickhouse.max_buffer_size.
+const minBufferSize = 15000
+
 // initClickHouse initializes ClickHouse storage and returns a LogBuffer and LogStorage.
 func initClickHouse(cfg *Config) (*storage.LogBuffer, storage.LogStorage, error) {
 	// Parse flush interval
@@ -458,11 +461,18 @@ func initClickHouse(cfg *Config) (*storage.LogBuffer, storage.LogStorage, error)
 
 	log.Printf("clickhouse initialized at %v (database: %s)", cfg.ClickHouse.Addresses, cfg.ClickHouse.Database)
 
+	// An agent sends up to 15,000 entries ahead; with less room it is refused all the time.
+	maxBufferSize := cfg.ClickHouse.MaxBufferSize
+	if maxBufferSize < minBufferSize {
+		log.Printf("warning: clickhouse max_buffer_size %d is too small, using %d", maxBufferSize, minBufferSize)
+		maxBufferSize = minBufferSize
+	}
+
 	// Create LogBuffer
 	bufferConfig := &storage.LogBufferConfig{
 		BatchSize:     cfg.ClickHouse.BatchSize,
 		FlushInterval: flushInterval,
-		MaxSize:       cfg.ClickHouse.MaxBufferSize,
+		MaxSize:       maxBufferSize,
 	}
 	logBuffer := storage.NewLogBuffer(logStorage.Logs(), bufferConfig)
 
