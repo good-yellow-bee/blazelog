@@ -182,11 +182,11 @@ sources:
     path: "/var/log/nginx/error.log"
     follow: true
 
-  # Application logs with glob patterns
-  - name: "app-logs"
-    type: "auto"
-    path: "/var/log/app/*.log"
-    follow: true
+  # A path pattern: new files, such as one per day, are picked up while running
+  - name: "prestashop"
+    type: "prestashop"
+    path: "/var/www/prestashop/var/logs/*.log"
+    start_at: "end"  # first start only: "end" (default) or "beginning"
 
 # Labels for categorization
 labels:
@@ -194,6 +194,56 @@ labels:
   project: "my-project"
   team: "ops"
 ```
+
+### How Files Are Read
+
+**First start.** `start_at` decides what happens to content that is already there. The
+default, `end`, skips it, because old logs can be huge; `beginning` reads it all. It counts
+only once per source: from then on the agent goes on where it stopped, also after a crash.
+A changed `name` or `path` makes it a new source. Files that appear later, or whose
+directory could not be read at first, are always read from their beginning.
+
+**Saved positions.** `positions.json` in `reliability.buffer_dir` (default
+`.blazelog/buffer` in the home directory; give an absolute path, `~` is not expanded) holds
+the place reached in each file. Keep this directory on a disk that survives restarts, in a
+container on a volume. Without it a source starts anew, and the agent's log says so. The agent does not start with a damaged
+file, since going on without it would skip or repeat logs; delete the file to start anew.
+
+**Missing files.** The agent waits for a file or directory that does not exist yet, or that
+it may not read, and says so in its log. Other sources are not affected.
+When the files of a path are gone at a start, as on a disk that is mounted late, their
+positions are kept for 30 days, and reading goes on there once they are back.
+
+**Rotation.** Renamed files are read to their end, including lines written late, before and
+after an agent restart. After a restart the agent looks for them in the directory of the
+log, so keep at least one rotated file there uncompressed (`delaycompress` in logrotate).
+Compressed files are never read. A path through a link is followed when the link changes
+while the agent runs. When it changes while the agent is off, lines added to the old target
+in the meantime may not be read. For daily files behind a link, give a pattern for the files
+themselves, like `app-*.log`.
+
+**copytruncate.** Lines written between the copy and the truncation are only
+in the old content, and lost if the agent did not read them in that moment. What was not read before the truncation is read from the
+copy, as long as that is uncompressed, in the same directory and named like `app.log.1`,
+`app.log-20260102` or `app-20260102.log`. Contents are told apart by their first line and
+the last 256 bytes read, so logs without times in their lines can be mistaken for each
+other. Prefer rotation by rename where the program supports it.
+When the pattern also matches the copies (`app.log*`), a file that looks like an unfinished
+copy is read only after it has not grown for 10 seconds.
+
+**Entries of several lines.** For `magento`, `prestashop`, `wordpress` and custom parsers,
+lines that do not start a new entry, such as a stack trace, belong to the entry before them:
+`message` is the first line, `fields.stack_trace` the rest. With other types each line is an
+entry. The last entry of a file is sent after one second without new lines, a last line
+without a line end after five; what is added to them later becomes an entry of its own.
+
+**Limits.** `message`, `raw` and `fields.stack_trace` hold at most 65,536 bytes each. Longer
+text is cut at a character and ends with `[cut by blazelog: N bytes left out]`. Bytes that
+are not valid UTF-8 are replaced with `�`.
+
+**Lines that are not understood** are kept with level `unknown` and their raw text. The
+agent logs their number per source, and sends it with its status. The server does not show
+it yet.
 
 ---
 

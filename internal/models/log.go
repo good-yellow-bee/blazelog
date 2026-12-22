@@ -4,6 +4,8 @@ package models
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/good-yellow-bee/blazelog/internal/position"
 )
 
 // LogLevel represents the severity level of a log entry.
@@ -63,6 +65,9 @@ type LogEntry struct {
 
 	// FilePath is the path to the source file.
 	FilePath string `json:"file_path,omitempty"`
+
+	// Position is where reading goes on after this entry; nil if it was not read by the agent.
+	Position *position.Position `json:"-"`
 }
 
 // NewLogEntry creates a new LogEntry with initialized maps.
