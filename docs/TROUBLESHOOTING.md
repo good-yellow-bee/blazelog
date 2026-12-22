@@ -561,16 +561,16 @@ ls /var/log/nginx/*.log
 ```
 
 **Check 3: Log rotation**
-- BlazeLog handles rotation automatically
-- Check agent logs for rotation events
+- BlazeLog handles rotation automatically, see "How Files Are Read" in CONFIGURATION.md
+- The agent's log names files it waits for, cannot read, or lost while it was off
 
 **Check 4: File encoding**
-- Logs must be UTF-8 encoded
+- Bytes that are not UTF-8 are replaced, so logs in other encodings lose their special letters
 - Binary files are not supported
 
 ### Parser Errors
 
-**Symptom:** "failed to parse log line"
+**Symptom:** "entries not understood (kept with level unknown)" in the agent's log
 
 **Check 1: Correct parser type**
 ```yaml
@@ -581,8 +581,7 @@ sources:
 ```
 
 **Check 2: Custom log format**
-- If using custom Nginx/Apache format, try `type: "auto"`
-- Consider custom regex parser
+- For your own Nginx/Apache format, add a custom regex parser
 
 **Check 3: Log file content**
 ```bash
