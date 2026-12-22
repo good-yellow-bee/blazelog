@@ -11,6 +11,9 @@ import (
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 )
 
+// registerTimeout ends a registration on a connection that has gone silent.
+const registerTimeout = 15 * time.Second
+
 // ConnState represents the connection state.
 type ConnState int32
 
@@ -77,7 +80,7 @@ type ConnManager struct {
 
 	// Internal
 	mu          sync.Mutex
-	reconnectCh chan struct{}
+	reconnectCh chan *Client // the client to replace
 	stopCh      chan struct{}
 }
 
@@ -91,7 +94,7 @@ func NewConnManager(config ConnManagerConfig) *ConnManager {
 			2.0,
 			0.1,
 		),
-		reconnectCh: make(chan struct{}, 1),
+		reconnectCh: make(chan *Client, 1),
 		stopCh:      make(chan struct{}),
 	}
 	cm.state.Store(int32(ConnStateDisconnected))
@@ -179,13 +182,21 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	}
 }
 
-// TriggerReconnect signals that a reconnection is needed.
+// TriggerReconnect signals that the current connection has to be replaced.
 func (cm *ConnManager) TriggerReconnect() {
 	select {
-	case cm.reconnectCh <- struct{}{}:
+	case cm.reconnectCh <- cm.Client():
 	default:
 		// Already pending
 	}
+}
+
+// Run keeps a connection open until ctx ends or Close is called.
+func (cm *ConnManager) Run(ctx context.Context) {
+	if err := cm.Connect(ctx); err != nil {
+		cm.logf("connect: %v", err)
+	}
+	cm.RunReconnectLoop(ctx)
 }
 
 // RunReconnectLoop runs the reconnection loop until context is canceled.
@@ -196,8 +207,10 @@ func (cm *ConnManager) RunReconnectLoop(ctx context.Context) {
 			return
 		case <-cm.stopCh:
 			return
-		case <-cm.reconnectCh:
-			cm.handleReconnect(ctx)
+		case broken := <-cm.reconnectCh:
+			if broken == cm.Client() { // else it was replaced meanwhile
+				cm.handleReconnect(ctx)
+			}
 		}
 	}
 }
@@ -259,7 +272,9 @@ func (cm *ConnManager) doConnect(ctx context.Context) error {
 
 	// Register
 	cm.setState(ConnStateRegistering)
-	resp, err := client.Register(ctx, cm.config.AgentInfo)
+	registerCtx, cancel := context.WithTimeout(ctx, registerTimeout)
+	defer cancel()
+	resp, err := client.Register(registerCtx, cm.config.AgentInfo)
 	if err != nil {
 		return fmt.Errorf("register: %w", err)
 	}

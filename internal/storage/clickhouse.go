@@ -9,9 +9,11 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/ext"
 	"github.com/google/uuid"
 )
 
@@ -185,10 +187,11 @@ func (s *ClickHouseStorage) Migrate() error {
 	// Create materialized views for dashboards (Milestone 21)
 	materializedViews := []string{
 		// Hourly error counts for error rate dashboards
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_hourly_errors_mv
+		fmt.Sprintf(`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_hourly_errors_mv
 		ENGINE = SummingMergeTree()
 		PARTITION BY toYYYYMM(hour)
 		ORDER BY (agent_id, type, level, hour)
+		TTL toDate(hour) + INTERVAL %d DAY DELETE
 		AS SELECT
 			agent_id,
 			type,
@@ -197,13 +200,14 @@ func (s *ClickHouseStorage) Migrate() error {
 			count() AS count
 		FROM logs
 		WHERE level IN ('error', 'fatal', 'warning')
-		GROUP BY agent_id, type, level, hour`,
+		GROUP BY agent_id, type, level, hour`, s.config.RetentionDays),
 
 		// Daily log volume for capacity planning
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_daily_volume_mv
+		fmt.Sprintf(`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_daily_volume_mv
 		ENGINE = SummingMergeTree()
 		PARTITION BY toYYYYMM(day)
 		ORDER BY (agent_id, type, day)
+		TTL day + INTERVAL %d DAY DELETE
 		AS SELECT
 			agent_id,
 			type,
@@ -213,13 +217,14 @@ func (s *ClickHouseStorage) Migrate() error {
 			countIf(level = 'fatal') AS fatal_count,
 			countIf(level = 'warning') AS warning_count
 		FROM logs
-		GROUP BY agent_id, type, day`,
+		GROUP BY agent_id, type, day`, s.config.RetentionDays),
 
 		// HTTP status distribution for web server monitoring
-		`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_http_stats_mv
+		fmt.Sprintf(`CREATE MATERIALIZED VIEW IF NOT EXISTS logs_http_stats_mv
 		ENGINE = SummingMergeTree()
 		PARTITION BY toYYYYMM(hour)
 		ORDER BY (agent_id, hour, http_status)
+		TTL toDate(hour) + INTERVAL %d DAY DELETE
 		AS SELECT
 			agent_id,
 			toStartOfHour(timestamp) AS hour,
@@ -227,13 +232,17 @@ func (s *ClickHouseStorage) Migrate() error {
 			count() AS count
 		FROM logs
 		WHERE http_status > 0
-		GROUP BY agent_id, hour, http_status`,
+		GROUP BY agent_id, hour, http_status`, s.config.RetentionDays),
 	}
 
 	for _, mv := range materializedViews {
 		if _, err := s.db.ExecContext(ctx, mv); err != nil {
 			fmt.Printf("warning: failed to create materialized view: %v\n", err)
 		}
+	}
+
+	if err := s.applyRetentionTTL(ctx); err != nil {
+		return fmt.Errorf("apply retention TTL: %w", err)
 	}
 
 	return nil
@@ -253,13 +262,136 @@ func (s *ClickHouseStorage) Logs() LogRepository {
 type clickhouseLogRepo struct {
 	db        *sql.DB
 	readSlots chan struct{} // holds one element per running read query
+
+	insertMu sync.Mutex
+	settled  bool // no insert with an unknown outcome is left, under insertMu
 }
 
-// InsertBatch inserts multiple log entries using batch insert.
+// InsertBatch stores the entries whose ID is not in the table yet, so a batch
+// can be repeated after any error. It relies on being the table's only writer:
+// calls run one at a time.
 func (r *clickhouseLogRepo) InsertBatch(ctx context.Context, entries []*LogRecord) error {
 	if len(entries) == 0 {
 		return nil
 	}
+
+	r.insertMu.Lock()
+	defer r.insertMu.Unlock()
+
+	if !r.settled {
+		if err := r.awaitRunningInserts(ctx); err != nil {
+			return fmt.Errorf("wait for earlier inserts: %w", err)
+		}
+	}
+	entries, err := r.withoutStored(ctx, entries)
+	if err != nil {
+		return fmt.Errorf("look up stored entries: %w", err)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+
+	r.settled = false
+	if err := r.insert(ctx, entries); err != nil {
+		return err
+	}
+	r.settled = true
+	return nil
+}
+
+// insertQueryPrefix starts the query ID of every insert into the logs table.
+const insertQueryPrefix = "blazelog-insert-"
+
+const codeAccessDenied = 497
+
+// awaitRunningInserts waits for the inserts ClickHouse is still working on after
+// their client went away: a lookup made before they end would miss their entries.
+func (r *clickhouseLogRepo) awaitRunningInserts(ctx context.Context) error {
+	for {
+		var running int
+		err := r.db.QueryRowContext(ctx,
+			"SELECT toInt64(count()) FROM system.processes WHERE startsWith(query_id, ?)", insertQueryPrefix).Scan(&running)
+		var exception *clickhouse.Exception
+		if errors.As(err, &exception) && exception.Code == codeAccessDenied {
+			log.Printf("warning: cannot see running inserts, entries resent after a crash may be stored twice; "+
+				"grant SELECT ON system.processes to the ClickHouse user: %v", err)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if running == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%d still running: %w", running, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// withoutStored returns the entries whose ID is neither in the table nor repeated in the batch.
+func (r *clickhouseLogRepo) withoutStored(ctx context.Context, entries []*LogRecord) ([]*LogRecord, error) {
+	sent, err := ext.NewTable("sent", ext.Column("ts", "DateTime64(3, 'UTC')"), ext.Column("id", "UUID"))
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(entries))
+	var first, last time.Time
+	for _, entry := range entries {
+		if entry.ID == "" || seen[entry.ID] {
+			continue
+		}
+		seen[entry.ID] = true
+		if err := sent.Append(entry.Timestamp, entry.ID); err != nil {
+			return nil, err
+		}
+		if first.IsZero() || entry.Timestamp.Before(first) {
+			first = entry.Timestamp
+		}
+		if entry.Timestamp.After(last) {
+			last = entry.Timestamp
+		}
+	}
+	if len(seen) == 0 {
+		return entries, nil
+	}
+
+	// A repeated entry has the same timestamp, which lets the primary key narrow the search.
+	rows, err := r.db.QueryContext(clickhouse.Context(ctx, clickhouse.WithExternalTable(sent)), `
+		SELECT toString(id) FROM logs
+		WHERE timestamp >= fromUnixTimestamp64Milli(?) AND timestamp <= fromUnixTimestamp64Milli(?)
+			AND (timestamp, id) IN (SELECT ts, id FROM sent)
+	`, first.UnixMilli(), last.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		delete(seen, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	fresh := make([]*LogRecord, 0, len(entries))
+	for _, entry := range entries {
+		if entry.ID == "" || seen[entry.ID] {
+			fresh = append(fresh, entry)
+			delete(seen, entry.ID)
+		}
+	}
+	return fresh, nil
+}
+
+// insert writes the entries in one ClickHouse insert.
+func (r *clickhouseLogRepo) insert(ctx context.Context, entries []*LogRecord) error {
+	ctx = clickhouse.Context(ctx, clickhouse.WithQueryID(insertQueryPrefix+uuid.NewString()))
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

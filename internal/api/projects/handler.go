@@ -81,11 +81,16 @@ type ProjectUserResponse struct {
 }
 
 type Handler struct {
-	storage storage.Storage
+	storage    storage.Storage
+	logStorage storage.LogStorage
 }
 
 func NewHandler(store storage.Storage) *Handler {
 	return &Handler{storage: store}
+}
+
+func NewHandlerWithLogStorage(store storage.Storage, logStore storage.LogStorage) *Handler {
+	return &Handler{storage: store, logStorage: logStore}
 }
 
 // Request types
@@ -295,6 +300,16 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.logStorage != nil {
+		deleted, err := h.logStorage.Logs().DeleteByProject(ctx, id)
+		if err != nil {
+			log.Printf("delete project logs error: %v", err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "failed to delete project logs")
+			return
+		}
+		log.Printf("deleted %d logs for project %s (%s)", deleted, project.Name, project.ID)
+	}
+
 	if err := h.storage.Projects().Delete(ctx, id); err != nil {
 		log.Printf("delete project error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
@@ -303,6 +318,127 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("project deleted: %s (%s)", project.Name, project.ID)
 	jsonNoContent(w)
+}
+
+// LogCountResponse reports how many logs belong to a project.
+type LogCountResponse struct {
+	ProjectID string `json:"project_id"`
+	Count     int64  `json:"count"`
+}
+
+// EraseLogsRequest requests counting or deleting logs matching text within a project.
+type EraseLogsRequest struct {
+	Text    string `json:"text"`
+	Confirm bool   `json:"confirm"`
+}
+
+// EraseLogsResponse reports the preview or result of erasing matching logs.
+type EraseLogsResponse struct {
+	ProjectID string `json:"project_id"`
+	Text      string `json:"text"`
+	Matching  int64  `json:"matching"`
+	Deleted   int64  `json:"deleted"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+// LogCount returns the number of logs stored for a project (admin only).
+func (h *Handler) LogCount(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if id == "" {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "project id required")
+		return
+	}
+
+	ctx := r.Context()
+	project, err := h.storage.Projects().GetByID(ctx, id)
+	if err != nil {
+		log.Printf("project log count error: get: %v", err)
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
+	}
+	if project == nil {
+		jsonError(w, http.StatusNotFound, errCodeNotFound, "project not found")
+		return
+	}
+
+	var count int64
+	if h.logStorage != nil {
+		count, err = h.logStorage.Logs().CountByProject(ctx, id)
+		if err != nil {
+			log.Printf("project log count error: %v", err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+			return
+		}
+	}
+
+	jsonOK(w, &LogCountResponse{ProjectID: id, Count: count})
+}
+
+// EraseLogs previews or deletes logs matching a searched text within a project (admin only).
+func (h *Handler) EraseLogs(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if id == "" {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "project id required")
+		return
+	}
+
+	var req EraseLogsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "invalid request body")
+		return
+	}
+	req.Text = strings.TrimSpace(req.Text)
+	if req.Text == "" {
+		jsonError(w, http.StatusBadRequest, errCodeValidationFailed, "text is required")
+		return
+	}
+
+	ctx := r.Context()
+	project, err := h.storage.Projects().GetByID(ctx, id)
+	if err != nil {
+		log.Printf("erase project logs error: get: %v", err)
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
+	}
+	if project == nil {
+		jsonError(w, http.StatusNotFound, errCodeNotFound, "project not found")
+		return
+	}
+	if h.logStorage == nil {
+		jsonError(w, http.StatusServiceUnavailable, errCodeInternalError, "log storage is not configured")
+		return
+	}
+
+	if !req.Confirm {
+		count, err := h.logStorage.Logs().CountByProjectText(ctx, id, req.Text)
+		if err != nil {
+			log.Printf("erase project logs preview error: %v", err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+			return
+		}
+		jsonOK(w, &EraseLogsResponse{
+			ProjectID: id,
+			Text:      req.Text,
+			Matching:  count,
+			Confirmed: false,
+		})
+		return
+	}
+
+	deleted, err := h.logStorage.Logs().DeleteByProjectText(ctx, id, req.Text)
+	if err != nil {
+		log.Printf("erase project logs delete error: %v", err)
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
+	}
+	log.Printf("erased %d matching logs in project %s (%s)", deleted, project.Name, project.ID)
+	jsonOK(w, &EraseLogsResponse{
+		ProjectID: id,
+		Text:      req.Text,
+		Matching:  deleted,
+		Deleted:   deleted,
+		Confirmed: true,
+	})
 }
 
 // GetUsers returns users in a project.

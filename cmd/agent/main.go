@@ -74,14 +74,27 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// Build masker from config (validates custom patterns)
+	masker, err := cfg.buildMasker()
+	if err != nil {
+		return fmt.Errorf("init masker: %w", err)
+	}
+
 	// Build agent config
 	sources := make([]agent.SourceConfig, len(cfg.Sources))
 	for i, src := range cfg.Sources {
+		maskingEnabled := src.Masking
+		if maskingEnabled == nil {
+			maskingEnabled = cfg.Masking.Enabled
+		}
 		sources[i] = agent.SourceConfig{
-			Name:   src.Name,
-			Type:   src.Type,
-			Path:   src.Path,
-			Follow: src.Follow,
+			Name:    src.Name,
+			Type:    src.Type,
+			Path:    src.Path,
+			Follow:  src.Follow,
+			StartAt: src.StartAt,
+			Masking: maskingEnabled,
+			Masker:  masker,
 		}
 	}
 

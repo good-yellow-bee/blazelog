@@ -1,284 +1,313 @@
 package buffer
 
 import (
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
-	"google.golang.org/protobuf/types/known/timestamppb"
+	"google.golang.org/protobuf/proto"
 )
 
-func createTestEntry(msg string) *blazelogv1.LogEntry {
-	return &blazelogv1.LogEntry{
-		Timestamp: timestamppb.Now(),
-		Level:     blazelogv1.LogLevel_LOG_LEVEL_INFO,
-		Message:   msg,
-		Source:    "test",
-	}
-}
-
-func TestDiskBuffer_WriteRead(t *testing.T) {
-	dir := t.TempDir()
-	cfg := Config{
-		Dir:       dir,
-		MaxSize:   10 * 1024 * 1024,
-		SyncEvery: 1,
-	}
-
-	buf, err := NewDiskBuffer(cfg)
+func open(t *testing.T, cfg Config) *DiskBuffer {
+	t.Helper()
+	b, err := NewDiskBuffer(cfg)
 	if err != nil {
 		t.Fatalf("NewDiskBuffer: %v", err)
 	}
-	defer buf.Close()
+	t.Cleanup(func() { b.Close() })
+	return b
+}
 
-	// Write entries
-	entries := []*blazelogv1.LogEntry{
-		createTestEntry("entry 1"),
-		createTestEntry("entry 2"),
-		createTestEntry("entry 3"),
+// numbered returns the entries from..to-1.
+func numbered(from, to int) []*blazelogv1.LogEntry {
+	var entries []*blazelogv1.LogEntry
+	for i := from; i < to; i++ {
+		entries = append(entries, &blazelogv1.LogEntry{Id: fmt.Sprintf("id-%d", i), Message: fmt.Sprintf("entry %d", i)})
 	}
+	return entries
+}
 
-	if err := buf.Write(entries); err != nil {
+func write(t *testing.T, b *DiskBuffer, from, to int) {
+	t.Helper()
+	if err := b.Write(numbered(from, to)); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-
-	if buf.Len() != 3 {
-		t.Errorf("expected Len 3, got %d", buf.Len())
-	}
-
-	// Read entries
-	read, err := buf.Read(2)
-	if err != nil {
-		t.Fatalf("Read: %v", err)
-	}
-
-	if len(read) != 2 {
-		t.Errorf("expected 2 entries, got %d", len(read))
-	}
-	if read[0].Message != "entry 1" {
-		t.Errorf("expected 'entry 1', got %s", read[0].Message)
-	}
-	if read[1].Message != "entry 2" {
-		t.Errorf("expected 'entry 2', got %s", read[1].Message)
-	}
-
-	// Remaining should be 1
-	if buf.Len() != 1 {
-		t.Errorf("expected Len 1 after read, got %d", buf.Len())
-	}
-
-	// Read remaining
-	read, err = buf.Read(10)
-	if err != nil {
-		t.Fatalf("Read remaining: %v", err)
-	}
-
-	if len(read) != 1 {
-		t.Errorf("expected 1 entry, got %d", len(read))
-	}
-	if read[0].Message != "entry 3" {
-		t.Errorf("expected 'entry 3', got %s", read[0].Message)
-	}
-
-	// Should be empty now
-	if buf.Len() != 0 {
-		t.Errorf("expected Len 0, got %d", buf.Len())
-	}
 }
 
-func TestDiskBuffer_Persistence(t *testing.T) {
-	dir := t.TempDir()
-	cfg := Config{
-		Dir:       dir,
-		MaxSize:   10 * 1024 * 1024,
-		SyncEvery: 1,
-	}
-
-	// Write to buffer
-	buf1, err := NewDiskBuffer(cfg)
+// expect reads the entries from..to-1 with Next.
+func expect(t *testing.T, b *DiskBuffer, from, to int) Batch {
+	t.Helper()
+	batch, err := b.Next(to-from, 1<<30)
 	if err != nil {
-		t.Fatalf("NewDiskBuffer: %v", err)
+		t.Fatalf("Next: %v", err)
 	}
-
-	entries := []*blazelogv1.LogEntry{
-		createTestEntry("persistent 1"),
-		createTestEntry("persistent 2"),
+	if len(batch.Entries) != to-from {
+		t.Fatalf("Next returned %d entries, want %d", len(batch.Entries), to-from)
 	}
-	if err := buf1.Write(entries); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-	buf1.Close()
-
-	// Reopen and verify
-	buf2, err := NewDiskBuffer(cfg)
-	if err != nil {
-		t.Fatalf("NewDiskBuffer reopen: %v", err)
-	}
-	defer buf2.Close()
-
-	if buf2.Len() != 2 {
-		t.Errorf("expected Len 2 after reopen, got %d", buf2.Len())
-	}
-
-	read, err := buf2.Read(2)
-	if err != nil {
-		t.Fatalf("Read after reopen: %v", err)
-	}
-
-	if len(read) != 2 {
-		t.Errorf("expected 2 entries, got %d", len(read))
-	}
-	if read[0].Message != "persistent 1" {
-		t.Errorf("expected 'persistent 1', got %s", read[0].Message)
-	}
-}
-
-func TestDiskBuffer_MaxSize(t *testing.T) {
-	dir := t.TempDir()
-	cfg := Config{
-		Dir:       dir,
-		MaxSize:   500, // Very small for testing
-		SyncEvery: 1,
-	}
-
-	buf, err := NewDiskBuffer(cfg)
-	if err != nil {
-		t.Fatalf("NewDiskBuffer: %v", err)
-	}
-	defer buf.Close()
-
-	// Write many entries - should drop oldest
-	for i := 0; i < 20; i++ {
-		entry := createTestEntry("overflow test entry")
-		if err := buf.Write([]*blazelogv1.LogEntry{entry}); err != nil {
-			t.Fatalf("Write %d: %v", i, err)
+	for i, entry := range batch.Entries {
+		if want := fmt.Sprintf("entry %d", from+i); entry.Message != want {
+			t.Fatalf("got %q, want %q", entry.Message, want)
 		}
 	}
+	return batch
+}
 
-	// Size should be under limit
-	if buf.Size() > cfg.MaxSize {
-		t.Errorf("size %d exceeds max %d", buf.Size(), cfg.MaxSize)
-	}
-
-	// Should have some entries (not all 20 due to overflow)
-	if buf.Len() == 0 {
-		t.Error("expected some entries after overflow handling")
-	}
-	if buf.Len() == 20 {
-		t.Error("expected fewer than 20 entries due to size limit")
+func ack(t *testing.T, b *DiskBuffer, batch Batch) {
+	t.Helper()
+	if err := b.Ack(batch); err != nil {
+		t.Fatalf("Ack: %v", err)
 	}
 }
 
-func TestDiskBuffer_Clear(t *testing.T) {
-	dir := t.TempDir()
-	cfg := Config{
-		Dir:       dir,
-		MaxSize:   10 * 1024 * 1024,
-		SyncEvery: 1,
+func TestDiskBuffer_WritesBetweenReadsKeepEveryEntry(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	write(t, b, 0, 500)
+	first := expect(t, b, 0, 100)
+	write(t, b, 500, 600)
+	second := expect(t, b, 100, 300)
+	ack(t, b, first)
+	write(t, b, 600, 700)
+	ack(t, b, second)
+	ack(t, b, expect(t, b, 300, 700))
+	if b.Len() != 0 || b.Size() != 0 {
+		t.Errorf("Len %d, Size %d after everything was acknowledged", b.Len(), b.Size())
 	}
+	write(t, b, 700, 710)
+	expect(t, b, 700, 710)
+}
 
-	buf, err := NewDiskBuffer(cfg)
-	if err != nil {
-		t.Fatalf("NewDiskBuffer: %v", err)
-	}
-	defer buf.Close()
+func TestDiskBuffer_RestartGoesOnAfterAcknowledged(t *testing.T) {
+	cfg := Config{Dir: t.TempDir()}
+	b := open(t, cfg)
+	write(t, b, 0, 1000)
+	ack(t, b, expect(t, b, 0, 400))
+	expect(t, b, 400, 600) // sent, not acknowledged
 
-	// Write entries
-	entries := []*blazelogv1.LogEntry{
-		createTestEntry("clear 1"),
-		createTestEntry("clear 2"),
+	// No Close: the agent was killed.
+	b = open(t, cfg)
+	if b.Len() != 600 {
+		t.Errorf("Len = %d after restart, want 600", b.Len())
 	}
-	if err := buf.Write(entries); err != nil {
-		t.Fatalf("Write: %v", err)
+	if recent := b.Recent(); len(recent) != 600 || !recent["id-999"] || recent["id-399"] {
+		t.Errorf("%d recent IDs, want those of the 600 entries left", len(recent))
 	}
-
-	if buf.Len() != 2 {
-		t.Errorf("expected Len 2, got %d", buf.Len())
-	}
-
-	// Clear
-	if err := buf.Clear(); err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-
-	if buf.Len() != 0 {
-		t.Errorf("expected Len 0 after clear, got %d", buf.Len())
-	}
-	if buf.Size() != 0 {
-		t.Errorf("expected Size 0 after clear, got %d", buf.Size())
+	ack(t, b, expect(t, b, 400, 1000))
+	if b = open(t, cfg); b.Len() != 0 {
+		t.Errorf("Len = %d after restart, want 0", b.Len())
 	}
 }
 
-func TestDiskBuffer_EmptyRead(t *testing.T) {
-	dir := t.TempDir()
-	cfg := Config{
-		Dir:       dir,
-		MaxSize:   10 * 1024 * 1024,
-		SyncEvery: 1,
-	}
+func TestDiskBuffer_Rewind(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	write(t, b, 0, 10)
+	ack(t, b, expect(t, b, 0, 3))
+	expect(t, b, 3, 10)
+	b.Rewind()
+	expect(t, b, 3, 10)
+}
 
-	buf, err := NewDiskBuffer(cfg)
-	if err != nil {
-		t.Fatalf("NewDiskBuffer: %v", err)
+func TestDiskBuffer_NextLimitsBytes(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	big := func(n int) *blazelogv1.LogEntry { return &blazelogv1.LogEntry{Message: strings.Repeat("x", n)} }
+	if err := b.Write([]*blazelogv1.LogEntry{big(400), big(400), big(400), big(5000), big(10)}); err != nil {
+		t.Fatal(err)
 	}
-	defer buf.Close()
-
-	// Read from empty buffer
-	read, err := buf.Read(10)
-	if err != nil {
-		t.Fatalf("Read empty: %v", err)
-	}
-
-	if len(read) != 0 {
-		t.Errorf("expected nil or empty, got %d entries", len(read))
+	for i, want := range []int{2, 1, 1, 1, 0} {
+		batch, err := b.Next(100, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batch.Entries) != want {
+			t.Errorf("batch %d has %d entries, want %d", i, len(batch.Entries), want)
+		}
 	}
 }
 
-func TestDiskBuffer_ClosedOperations(t *testing.T) {
-	dir := t.TempDir()
-	cfg := Config{
-		Dir:       dir,
-		MaxSize:   10 * 1024 * 1024,
-		SyncEvery: 1,
+func TestDiskBuffer_FullTakesNothingAndDropsNothing(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir(), MaxSize: 2000})
+	written := 0
+	for {
+		err := b.Write(numbered(written, written+10))
+		if errors.Is(err, ErrBufferFull) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		written += 10
 	}
+	if b.Len() != written || b.Size() > 2000 {
+		t.Errorf("Len %d, Size %d, want %d entries in at most 2000 bytes", b.Len(), b.Size(), written)
+	}
+	ack(t, b, expect(t, b, 0, 10))
+	write(t, b, written, written+10)
+	expect(t, b, 10, written+10)
+}
 
-	buf, err := NewDiskBuffer(cfg)
+func TestDiskBuffer_CompactsWhileReading(t *testing.T) {
+	cfg := Config{Dir: t.TempDir()}
+	b := open(t, cfg)
+	entries := numbered(0, 3000)
+	for _, entry := range entries {
+		entry.Raw = strings.Repeat("r", 4000)
+	}
+	if err := b.Write(entries); err != nil {
+		t.Fatal(err)
+	}
+	full := b.Size()
+	for i := 0; i < 2500; i += 100 {
+		ahead := expect(t, b, i, i+100)
+		ack(t, b, ahead)
+	}
+	info, err := os.Stat(b.path)
 	if err != nil {
-		t.Fatalf("NewDiskBuffer: %v", err)
+		t.Fatal(err)
 	}
-
-	buf.Close()
-
-	// Operations on closed buffer should fail
-	err = buf.Write([]*blazelogv1.LogEntry{createTestEntry("test")})
-	if err != ErrBufferClosed {
-		t.Errorf("Write on closed: expected ErrBufferClosed, got %v", err)
+	if info.Size() > full/2 {
+		t.Errorf("file has %d of %d bytes, acknowledged entries were not removed", info.Size(), full)
 	}
+	write(t, b, 3000, 3010)
+	expect(t, b, 2500, 3010)
+	b = open(t, cfg)
+	expect(t, b, 2500, 3010)
+}
 
-	_, err = buf.Read(1)
-	if err != ErrBufferClosed {
-		t.Errorf("Read on closed: expected ErrBufferClosed, got %v", err)
+func TestDiskBuffer_SkipsDamagedRecords(t *testing.T) {
+	size := func(entry *blazelogv1.LogEntry) int64 { return recordHeaderSize + int64(proto.Size(entry)) }
+	tests := map[string]struct {
+		damage func(t *testing.T, f *os.File, length int64)
+		want   []string
+	}{
+		"last record cut in its data": {
+			func(t *testing.T, f *os.File, length int64) { truncate(t, f, length-3) },
+			[]string{"entry 0", "entry 1", "entry 2"},
+		},
+		"last record cut in its length": {
+			func(t *testing.T, f *os.File, length int64) { truncate(t, f, length-size(numbered(3, 4)[0])+2) },
+			[]string{"entry 0", "entry 1", "entry 2"},
+		},
+		"zeros at the end": {
+			func(t *testing.T, f *os.File, length int64) { truncate(t, f, length+100) },
+			[]string{"entry 0", "entry 1", "entry 2", "entry 3"},
+		},
+		"changed byte in the middle": {
+			func(t *testing.T, f *os.File, _ int64) {
+				if _, err := f.WriteAt([]byte{0xff}, headerSize+size(numbered(0, 1)[0])+recordHeaderSize+4); err != nil {
+					t.Fatal(err)
+				}
+			},
+			[]string{"entry 0", "entry 2", "entry 3"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{Dir: t.TempDir()}
+			b := open(t, cfg)
+			write(t, b, 0, 4)
+			b.Close()
+
+			f, err := os.OpenFile(b.path, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.damage(t, f, info.Size())
+			f.Close()
+
+			b = open(t, cfg)
+			if b.Damaged() != 1 || b.Len() != len(tt.want) {
+				t.Errorf("Damaged %d, Len %d, want 1 and %d", b.Damaged(), b.Len(), len(tt.want))
+			}
+			write(t, b, 9, 10) // the buffer still works
+			batch, err := b.Next(100, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, entry := range batch.Entries {
+				got = append(got, entry.Message)
+			}
+			if want := append(tt.want, "entry 9"); strings.Join(got, ",") != strings.Join(want, ",") {
+				t.Errorf("read %q, want %q", got, want)
+			}
+			ack(t, b, batch)
+			if b.Len() != 0 {
+				t.Errorf("Len %d after everything was acknowledged", b.Len())
+			}
+		})
 	}
 }
 
-func TestDiskBuffer_DirectoryCreation(t *testing.T) {
-	// Non-existent nested directory
-	dir := filepath.Join(t.TempDir(), "nested", "buffer", "dir")
-	cfg := Config{
-		Dir:       dir,
-		MaxSize:   10 * 1024 * 1024,
-		SyncEvery: 1,
+func truncate(t *testing.T, f *os.File, size int64) {
+	t.Helper()
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDiskBuffer_ConvertsFirstFormat(t *testing.T) {
+	cfg := Config{Dir: t.TempDir()}
+	path := filepath.Join(cfg.Dir, "buffer.dat")
+	var data []byte
+	for i := 0; i < 20; i++ {
+		record, err := proto.Marshal(&blazelogv1.LogEntry{Message: fmt.Sprintf("entry %d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(binary.BigEndian.AppendUint32(data, uint32(len(record))), record...)
+	}
+	if err := os.WriteFile(path, data[:len(data)-2], 0644); err != nil {
+		t.Fatal(err)
 	}
 
-	buf, err := NewDiskBuffer(cfg)
+	b := open(t, cfg)
+	if b.Damaged() != 1 {
+		t.Errorf("Damaged = %d, want the cut last record", b.Damaged())
+	}
+	ids := expect(t, b, 0, 19).Entries
+	if ids[0].Id == "" || ids[0].Id == ids[1].Id {
+		t.Errorf("IDs %q and %q, want two different ones", ids[0].Id, ids[1].Id)
+	}
+	again := expect(t, open(t, cfg), 0, 19).Entries
+	if again[0].Id != ids[0].Id {
+		t.Error("the entry has another ID after a restart")
+	}
+}
+
+func TestDiskBuffer_FileMode(t *testing.T) {
+	cfg := Config{Dir: t.TempDir()}
+	path := filepath.Join(cfg.Dir, "buffer.dat")
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	open(t, cfg)
+	info, err := os.Stat(path)
 	if err != nil {
-		t.Fatalf("NewDiskBuffer with nested dir: %v", err)
+		t.Fatal(err)
 	}
-	defer buf.Close()
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("mode %o, want 600", info.Mode().Perm())
+	}
+}
 
-	// Verify directory was created
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		t.Error("directory was not created")
+func TestDiskBuffer_Closed(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	b.Close()
+	if err := b.Write(numbered(0, 1)); !errors.Is(err, ErrBufferClosed) {
+		t.Errorf("Write after Close: %v", err)
+	}
+	if _, err := b.Next(1, 1); !errors.Is(err, ErrBufferClosed) {
+		t.Errorf("Next after Close: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
 	}
 }

@@ -225,6 +225,33 @@ blazectl ssh delete --id <uuid> --force
 
 ---
 
+## Log Erasure (Admin)
+
+### Delete logs matching a searched text within a project
+
+```bash
+blazectl logs erase --project <name> --text "<search>" --clickhouse-addr 127.0.0.1:9000
+blazectl logs erase --project-id <uuid> --text "<search>" --clickhouse-addr 127.0.0.1:9000 --force
+```
+
+First prints how many entries in that project match the searched text (across `message`, `raw`, `uri`, `fields`, and `labels`), asks for confirmation, deletes matching rows from `logs`, and updates the summary materialized views (`logs_hourly_errors_mv`, `logs_daily_volume_mv`, `logs_http_stats_mv`).
+
+### Delete a project and its logs
+
+```bash
+blazectl project delete --name <name> --clickhouse-addr 127.0.0.1:9000
+```
+
+When `--clickhouse-addr` (or `BLAZELOG_CLICKHOUSE_ADDR`) is set, displays how many log entries belong to the project before asking for confirmation, then deletes both the project's ClickHouse logs (and summary view counts) and the project record.
+
+**ClickHouse flags / environment variables:**
+- `--clickhouse-addr` / `BLAZELOG_CLICKHOUSE_ADDR` — ClickHouse native address (`host:port`)
+- `--clickhouse-db` / `BLAZELOG_CLICKHOUSE_DB` — Database name (default: `blazelog`)
+- `--clickhouse-user` / `BLAZELOG_CLICKHOUSE_USER` — Username (default: `blazelog`)
+- `--clickhouse-password` / `CLICKHOUSE_PASSWORD` — Password
+
+---
+
 ## Log Parsing
 
 ### Parse log files

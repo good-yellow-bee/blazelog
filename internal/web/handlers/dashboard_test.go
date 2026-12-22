@@ -72,6 +72,22 @@ func (r *mockLogRepo) GetContext(ctx context.Context, filter *storage.ContextFil
 	return &storage.ContextResult{}, nil
 }
 
+func (r *mockLogRepo) CountByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (r *mockLogRepo) DeleteByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (r *mockLogRepo) CountByProjectText(ctx context.Context, projectID, text string) (int64, error) {
+	return 0, nil
+}
+
+func (r *mockLogRepo) DeleteByProjectText(ctx context.Context, projectID, text string) (int64, error) {
+	return 0, nil
+}
+
 func TestHandler_HasLogStorage(t *testing.T) {
 	// Test that handler can be created with nil logStorage
 	h := NewHandler(nil, nil, nil, "csrf")

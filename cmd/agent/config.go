@@ -9,19 +9,34 @@ import (
 	"strings"
 	"time"
 
+	"github.com/good-yellow-bee/blazelog/internal/agent"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
-	"github.com/google/uuid"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 	"gopkg.in/yaml.v3"
 )
 
 // Config represents the agent configuration.
 type Config struct {
-	Server      ServerConfig                 `yaml:"server"`
-	Agent       AgentConfig                  `yaml:"agent"`
-	Reliability ReliabilityConfig            `yaml:"reliability"`
-	Parsers     []parser.CustomParserConfig  `yaml:"parsers"`
-	Sources     []SourceConfig               `yaml:"sources"`
-	Labels      map[string]string            `yaml:"labels"`
+	Server      ServerConfig                `yaml:"server"`
+	Agent       AgentConfig                 `yaml:"agent"`
+	Reliability ReliabilityConfig           `yaml:"reliability"`
+	Masking     MaskingConfig               `yaml:"masking"`
+	Parsers     []parser.CustomParserConfig `yaml:"parsers"`
+	Sources     []SourceConfig              `yaml:"sources"`
+	Labels      map[string]string           `yaml:"labels"`
+}
+
+// MaskingConfig configures personal data masking in the agent.
+type MaskingConfig struct {
+	Enabled  *bool                  `yaml:"enabled"`  // default: true
+	Patterns []MaskingPatternConfig `yaml:"patterns"` // custom owner patterns applied after built-in rules
+}
+
+// MaskingPatternConfig defines one custom masking regex pattern.
+type MaskingPatternConfig struct {
+	Name        string `yaml:"name"`
+	Pattern     string `yaml:"pattern"`
+	Replacement string `yaml:"replacement"` // default: [secret]
 }
 
 // ServerConfig contains server connection settings.
@@ -41,7 +56,7 @@ type TLSConfig struct {
 
 // AgentConfig contains agent settings.
 type AgentConfig struct {
-	ID            string        `yaml:"id"`             // optional, auto-generated if empty
+	ID            string        `yaml:"id"`             // optional; if empty, one is generated and kept in the buffer directory
 	Name          string        `yaml:"name"`           // human-readable name
 	ProjectID     string        `yaml:"project_id"`     // project this agent belongs to
 	BatchSize     int           `yaml:"batch_size"`     // entries per batch (default: 100)
@@ -63,6 +78,12 @@ type SourceConfig struct {
 	Type   string `yaml:"type"`   // parser type: nginx, apache, magento, prestashop, wordpress
 	Path   string `yaml:"path"`   // file path or glob pattern
 	Follow bool   `yaml:"follow"` // tail mode (default: true)
+
+	// StartAt is where the first start of the source begins: "end" (default) or "beginning".
+	StartAt string `yaml:"start_at"`
+
+	// Masking controls personal data masking for this source (nil = inherit agent default, which is true).
+	Masking *bool `yaml:"masking"`
 }
 
 // LoadConfig loads configuration from a YAML file.
@@ -88,9 +109,6 @@ func LoadConfig(path string) (*Config, error) {
 
 // setDefaults sets default values for missing config fields.
 func (c *Config) setDefaults() {
-	if c.Agent.ID == "" {
-		c.Agent.ID = uuid.New().String()
-	}
 	if c.Agent.Name == "" {
 		hostname, _ := os.Hostname()
 		c.Agent.Name = hostname
@@ -154,8 +172,32 @@ func (c *Config) Validate() error {
 		if src.Type == "" {
 			return fmt.Errorf("sources[%d].type is required", i)
 		}
+		switch src.StartAt {
+		case "", "end", agent.StartAtBeginning:
+		default:
+			return fmt.Errorf("sources[%d].start_at must be \"beginning\" or \"end\", not %q", i, src.StartAt)
+		}
+	}
+	if _, err := c.buildMasker(); err != nil {
+		return err
 	}
 	return nil
+}
+
+// buildMasker compiles the configured custom masking patterns.
+func (c *Config) buildMasker() (*privacy.Masker, error) {
+	if len(c.Masking.Patterns) == 0 {
+		return privacy.Default(), nil
+	}
+	patterns := make([]privacy.CustomPattern, len(c.Masking.Patterns))
+	for i, p := range c.Masking.Patterns {
+		patterns[i] = privacy.CustomPattern{
+			Name:        p.Name,
+			Pattern:     p.Pattern,
+			Replacement: p.Replacement,
+		}
+	}
+	return privacy.New(patterns)
 }
 
 // Hostname returns the system hostname.

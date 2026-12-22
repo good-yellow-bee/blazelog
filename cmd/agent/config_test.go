@@ -62,6 +62,27 @@ labels:
 	}
 }
 
+func TestLoadConfigStartAt(t *testing.T) {
+	for value, ok := range map[string]bool{"beginning": true, "end": true, "start": false} {
+		configFile := filepath.Join(t.TempDir(), "agent.yaml")
+		content := `
+server: {address: "localhost:9443"}
+sources:
+  - {name: "shop", type: "magento", path: "/var/log/*.log", start_at: "` + value + `"}
+`
+		if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(configFile)
+		if (err == nil) != ok {
+			t.Errorf("start_at %q: error %v", value, err)
+		}
+		if ok && cfg.Sources[0].StartAt != value {
+			t.Errorf("StartAt = %q, want %q", cfg.Sources[0].StartAt, value)
+		}
+	}
+}
+
 func TestLoadConfigDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	configFile := filepath.Join(tmpDir, "agent.yaml")
@@ -87,9 +108,6 @@ sources:
 	}
 
 	// Check defaults were applied
-	if cfg.Agent.ID == "" {
-		t.Error("Agent.ID should be auto-generated")
-	}
 	if cfg.Agent.BatchSize != 100 {
 		t.Errorf("Agent.BatchSize = %d, want 100 (default)", cfg.Agent.BatchSize)
 	}
@@ -155,6 +173,64 @@ func TestLoadConfigFileNotFound(t *testing.T) {
 	_, err := LoadConfig("/nonexistent/config.yaml")
 	if err == nil {
 		t.Fatal("expected error for nonexistent file")
+	}
+}
+
+func TestLoadConfigMasking(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "agent.yaml")
+	validYAML := `
+server:
+  address: "localhost:9443"
+masking:
+  patterns:
+    - name: "tax-id"
+      pattern: '\bNIP-\d{10}\b'
+      replacement: "[nip]"
+sources:
+  - name: "masked-default"
+    type: "magento"
+    path: "/tmp/a.log"
+  - name: "unmasked"
+    type: "magento"
+    path: "/tmp/b.log"
+    masking: false
+`
+	if err := os.WriteFile(cfgPath, []byte(validYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Sources[0].Masking != nil {
+		t.Errorf("expected nil (default on) for source 0, got %v", *cfg.Sources[0].Masking)
+	}
+	if cfg.Sources[1].Masking == nil || *cfg.Sources[1].Masking {
+		t.Errorf("expected explicit false for source 1")
+	}
+	if len(cfg.Masking.Patterns) != 1 || cfg.Masking.Patterns[0].Replacement != "[nip]" {
+		t.Errorf("unexpected patterns: %+v", cfg.Masking.Patterns)
+	}
+
+	invalidYAML := `
+server:
+  address: "localhost:9443"
+masking:
+  patterns:
+    - name: "broken"
+      pattern: "[unclosed"
+sources:
+  - name: "s"
+    type: "magento"
+    path: "/tmp/a.log"
+`
+	badPath := filepath.Join(tmpDir, "bad.yaml")
+	if err := os.WriteFile(badPath, []byte(invalidYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(badPath); err == nil {
+		t.Fatal("expected error for invalid masking pattern")
 	}
 }
 

@@ -100,6 +100,22 @@ database:
   # Database file path
   path: "./data/blazelog.db"  # default
 
+# ClickHouse log storage
+clickhouse:
+  enabled: true
+  addresses:
+    - "localhost:9000"
+  database: "blazelog"
+  username: "blazelog"
+  password_env: "CLICKHOUSE_PASSWORD"
+  batch_size: 1000
+  flush_interval: "5s"
+  max_buffer_size: 100000
+  # Log retention in days (default: 30). Applied on every server start to `logs`
+  # and its summary views. Lowering retention_days deletes older logs; the server
+  # logs every TTL change at startup.
+  retention_days: 30
+
 # Authentication settings
 auth:
   # JWT secret environment variable name
@@ -170,6 +186,16 @@ agent:
   # Batch flush interval
   flush_interval: 1s  # default
 
+# Personal data masking (enabled by default before entries touch disk).
+# What was masked cannot be brought back.
+masking:
+  enabled: true  # default
+  patterns:
+    # Optional custom patterns applied after built-in rules
+    - name: "tax-id"
+      pattern: '\bNIP-\d{10}\b'
+      replacement: "[nip]"  # defaults to [secret]
+
 # Log sources to collect
 sources:
   # Nginx logs
@@ -177,17 +203,18 @@ sources:
     type: "nginx"
     path: "/var/log/nginx/access.log"
     follow: true
+    # masking: false  # explicitly disable masking for this source only
 
   - name: "nginx-error"
     type: "nginx"
     path: "/var/log/nginx/error.log"
     follow: true
 
-  # Application logs with glob patterns
-  - name: "app-logs"
-    type: "auto"
-    path: "/var/log/app/*.log"
-    follow: true
+  # A path pattern: new files, such as one per day, are picked up while running
+  - name: "prestashop"
+    type: "prestashop"
+    path: "/var/www/prestashop/var/logs/*.log"
+    start_at: "end"  # first start only: "end" (default) or "beginning"
 
 # Labels for categorization
 labels:
@@ -195,6 +222,46 @@ labels:
   project: "my-project"
   team: "ops"
 ```
+
+### How Files Are Read
+
+**First start.** `start_at` decides what happens to content that is already there. The
+default, `end`, skips it, because old logs can be huge; `beginning` reads it all. It counts
+only once per source: from then on the agent goes on where it stopped, also after a crash.
+A changed `name` or `path` makes it a new source. Files that appear later are always read
+from their beginning.
+
+**Saved positions.** `positions.json` in `reliability.buffer_dir` (default
+`~/.blazelog/buffer`) holds the place reached in each file. Keep this directory on a disk
+that survives restarts, in a container on a volume. The agent does not start with a damaged
+file, since going on without it would skip or repeat logs; delete the file to start anew.
+
+**Missing files.** The agent waits for a file or directory that does not exist yet, or that
+it may not read, and says so in its log. Other sources are not affected.
+
+**Rotation.** Renamed files are read to their end, including lines written late, before and
+after an agent restart. After a restart the agent looks for them in the directory of the
+log, so keep at least one rotated file there uncompressed (`delaycompress` in logrotate).
+Compressed files are never read.
+
+**copytruncate.** Lines written between the copy and the truncation are in neither file and
+cannot be saved by any reader. What was not read before the truncation is read from the
+copy, as long as that is uncompressed, in the same directory and named like `app.log.1`,
+`app.log-20260102` or `app-20260102.log`. Contents are told apart by their first line and
+the last 256 bytes read, so logs without times in their lines can be mistaken for each
+other. Prefer rotation by rename where the program supports it.
+
+**Entries of several lines.** Lines that do not start a new entry, such as a stack trace,
+belong to the entry before them: `message` is the first line, `fields.stack_trace` the rest.
+The last entry of a file is sent after one second without new lines, a last line without a
+line end after five.
+
+**Limits.** `message`, `raw` and `fields.stack_trace` hold at most 65,536 bytes each. Longer
+text is cut at a character and ends with `[cut by blazelog: N bytes left out]`. Bytes that
+are not valid UTF-8 are replaced with `�`.
+
+**Lines that are not understood** are kept with level `unknown` and their raw text. The
+agent logs their number per source, and sends it to the server with its status.
 
 ---
 

@@ -2,22 +2,11 @@
 package server
 
 import (
-	"fmt"
-	"log"
-	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/google/uuid"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
-)
-
-// ANSI color codes for log levels.
-const (
-	colorReset  = "\033[0m"
-	colorRed    = "\033[31m"
-	colorYellow = "\033[33m"
-	colorBlue   = "\033[34m"
-	colorGray   = "\033[90m"
+	"github.com/google/uuid"
 )
 
 // Size limits for LogEntry fields.
@@ -49,44 +38,63 @@ func NewProcessor(verbose bool, logBuffer LogBuffer) *Processor {
 // configuration, and validation would require a database lookup per batch. Invalid
 // project IDs will simply result in logs that are orphaned until the project is
 // created, or filtered out by project-scoped queries.
-func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) error {
-	// Console output
-	for _, entry := range batch.Entries {
-		output := p.formatEntry(entry, batch.AgentId)
-		log.Print(output)
+//
+// The channel gets one result: nil once the entries are stored, or why they are not.
+func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) <-chan error {
+	if p.logBuffer == nil {
+		done := make(chan error, 1)
+		done <- nil
+		return done
 	}
-
-	// ClickHouse insertion via buffer
-	if p.logBuffer != nil {
-		records := p.convertToRecords(batch)
-		if err := p.logBuffer.AddBatch(records); err != nil {
-			log.Printf("log buffer error: %v", err)
-			// Don't fail the batch - logs already printed
-		}
-	}
-
-	return nil
+	return p.logBuffer.AddBatch(p.convertToRecords(batch))
 }
 
-// truncateString truncates a string to maxLen if it exceeds the limit.
+// truncateString cuts a string to at most maxLen bytes, at a character boundary.
 func truncateString(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
+	for maxLen > 0 && !utf8.RuneStart(s[maxLen]) {
+		maxLen--
+	}
 	return s[:maxLen]
+}
+
+// The years a stored timestamp may have.
+const (
+	minYear = 1970
+	maxYear = 2105
+)
+
+// recordTime returns the entry's time. A time the database cannot hold is stored
+// as the earliest one, so that a repeated entry gets the same.
+func recordTime(entry *blazelogv1.LogEntry) time.Time {
+	if entry.Timestamp == nil {
+		return time.Now()
+	}
+	ts := entry.Timestamp.AsTime()
+	if ts.Year() < minYear || ts.Year() > maxYear {
+		return time.Unix(0, 0).UTC()
+	}
+	return ts
+}
+
+// recordID returns the ID the agent gave the entry, or "" for an agent that gives none.
+func recordID(entry *blazelogv1.LogEntry) string {
+	if entry.Id == "" {
+		return ""
+	}
+	id, err := uuid.Parse(entry.Id)
+	if err != nil {
+		id = uuid.NewSHA1(uuid.Nil, []byte(entry.Id))
+	}
+	return id.String()
 }
 
 // convertToRecords converts a proto batch to storage records.
 func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch) []*LogRecord {
 	records := make([]*LogRecord, 0, len(batch.Entries))
 	for _, entry := range batch.Entries {
-		var ts time.Time
-		if entry.Timestamp != nil {
-			ts = entry.Timestamp.AsTime()
-		} else {
-			ts = time.Now()
-		}
-
 		// Truncate fields to prevent oversized data
 		message := truncateString(entry.Message, maxMessageLen)
 		raw := truncateString(entry.Raw, maxRawLen)
@@ -94,9 +102,9 @@ func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch) []*LogRecord {
 		filePath := truncateString(entry.FilePath, maxFilePathLen)
 
 		record := &LogRecord{
-			ID:         uuid.New().String(),
+			ID:         recordID(entry),
 			ProjectID:  batch.ProjectId,
-			Timestamp:  ts,
+			Timestamp:  recordTime(entry),
 			Level:      levelToString(entry.Level),
 			Message:    message,
 			Source:     source,
@@ -161,63 +169,5 @@ func typeToString(logType blazelogv1.LogType) string {
 		return "wordpress"
 	default:
 		return "unknown"
-	}
-}
-
-// formatEntry formats a log entry for console output.
-func (p *Processor) formatEntry(entry *blazelogv1.LogEntry, agentID string) string {
-	// Format timestamp
-	var timestamp string
-	if entry.Timestamp != nil {
-		timestamp = entry.Timestamp.AsTime().Format(time.DateTime)
-	} else {
-		timestamp = time.Now().Format(time.DateTime)
-	}
-
-	// Format level with color
-	level := p.formatLevel(entry.Level)
-
-	// Format source (truncate if too long)
-	source := entry.Source
-	if len(source) > 15 {
-		source = source[:15]
-	}
-
-	// Format agent ID (use short form)
-	agent := agentID
-	if len(agent) > 8 {
-		agent = agent[:8]
-	}
-
-	// Build output string
-	var sb strings.Builder
-	sb.WriteString(timestamp)
-	sb.WriteString(" ")
-	sb.WriteString(level)
-	sb.WriteString(" ")
-	sb.WriteString(fmt.Sprintf("%-8s", agent))
-	sb.WriteString(" ")
-	sb.WriteString(fmt.Sprintf("%-15s", source))
-	sb.WriteString(" ")
-	sb.WriteString(entry.Message)
-
-	return sb.String()
-}
-
-// formatLevel formats the log level with ANSI colors.
-func (p *Processor) formatLevel(level blazelogv1.LogLevel) string {
-	switch level {
-	case blazelogv1.LogLevel_LOG_LEVEL_DEBUG:
-		return colorGray + "[DEBUG]" + colorReset
-	case blazelogv1.LogLevel_LOG_LEVEL_INFO:
-		return colorBlue + "[INFO] " + colorReset
-	case blazelogv1.LogLevel_LOG_LEVEL_WARNING:
-		return colorYellow + "[WARN] " + colorReset
-	case blazelogv1.LogLevel_LOG_LEVEL_ERROR:
-		return colorRed + "[ERROR]" + colorReset
-	case blazelogv1.LogLevel_LOG_LEVEL_FATAL:
-		return colorRed + "[FATAL]" + colorReset
-	default:
-		return "[UNKN] "
 	}
 }

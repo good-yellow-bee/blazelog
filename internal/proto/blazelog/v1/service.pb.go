@@ -24,12 +24,16 @@ const (
 // StreamResponse is sent from server to agent during log streaming.
 type StreamResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Sequence number being acknowledged.
+	// Sequence number of the batch this response is about. Without an error, its
+	// entries are stored.
 	AckedSequence uint64 `protobuf:"varint,1,opt,name=acked_sequence,json=ackedSequence,proto3" json:"acked_sequence,omitempty"`
 	// Optional command from server.
 	Command *ServerCommand `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
-	// Optional error message.
-	Error         string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	// Why the batch was not stored.
+	Error string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	// With an error: the batch can be stored later and has to be sent again.
+	// Otherwise the server will never take it.
+	Retry         bool `protobuf:"varint,4,opt,name=retry,proto3" json:"retry,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -85,15 +89,23 @@ func (x *StreamResponse) GetError() string {
 	return ""
 }
 
+func (x *StreamResponse) GetRetry() bool {
+	if x != nil {
+		return x.Retry
+	}
+	return false
+}
+
 var File_blazelog_v1_service_proto protoreflect.FileDescriptor
 
 const file_blazelog_v1_service_proto_rawDesc = "" +
 	"\n" +
-	"\x19blazelog/v1/service.proto\x12\vblazelog.v1\x1a\x17blazelog/v1/agent.proto\x1a\x15blazelog/v1/log.proto\"\x83\x01\n" +
+	"\x19blazelog/v1/service.proto\x12\vblazelog.v1\x1a\x17blazelog/v1/agent.proto\x1a\x15blazelog/v1/log.proto\"\x99\x01\n" +
 	"\x0eStreamResponse\x12%\n" +
 	"\x0eacked_sequence\x18\x01 \x01(\x04R\rackedSequence\x124\n" +
 	"\acommand\x18\x02 \x01(\v2\x1a.blazelog.v1.ServerCommandR\acommand\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05error2\xe7\x01\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\x12\x14\n" +
+	"\x05retry\x18\x04 \x01(\bR\x05retry2\xe7\x01\n" +
 	"\n" +
 	"LogService\x12G\n" +
 	"\bRegister\x12\x1c.blazelog.v1.RegisterRequest\x1a\x1d.blazelog.v1.RegisterResponse\x12D\n" +

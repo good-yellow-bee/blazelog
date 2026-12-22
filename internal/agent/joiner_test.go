@@ -1,0 +1,185 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
+	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/parser"
+)
+
+const testTrace = "Stack trace:\n#0 /app/a.php(12): foo()\n\n#1 {main}"
+
+// collect reads a file with the given content once and returns its entries.
+func collect(t *testing.T, logType, content string) ([]*models.LogEntry, *Collector) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "x.log")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewCollector(SourceConfig{Name: "shop", Type: logType, Path: path}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	var entries []*models.LogEntry
+	for e := range c.Entries() {
+		entries = append(entries, e)
+	}
+	return entries, c
+}
+
+// The registry is not safe for writes while other tests read it.
+func init() {
+	custom, err := parser.NewCustomParser(&parser.CustomParserConfig{
+		Name: "joiner-custom", Pattern: `^(?P<timestamp>\S+) (?P<level>\w+) (?P<message>.*)$`,
+		StartPattern: `^\d{4}-`, LevelField: "level", MessageField: "message",
+	}, nil)
+	if err != nil {
+		panic(err)
+	}
+	parser.Register(custom)
+}
+
+func TestTraceBelongsToItsEntry(t *testing.T) {
+	t.Parallel()
+	for logType, start := range map[string]string{
+		"magento":       "[2026-01-02T03:04:05.000000+00:00] main.CRITICAL: ",
+		"prestashop":    "[2026-01-02 03:04:05] request.CRITICAL: ",
+		"wordpress":     "[02-Jan-2026 03:04:05 UTC] PHP Fatal error:  ",
+		"joiner-custom": "2026-01-02T03:04:05Z ERROR ",
+	} {
+		t.Run(logType, func(t *testing.T) {
+			entries, c := collect(t, logType, start+"first\n"+testTrace+"\n"+start+"second\n"+start+"third\n"+testTrace)
+			if len(entries) != 3 {
+				t.Fatalf("got %d entries, want 3", len(entries))
+			}
+			for i, want := range []struct{ message, trace string }{{"first", testTrace}, {"second", ""}, {"third", testTrace}} {
+				e := entries[i]
+				if !strings.HasSuffix(e.Message, want.message) {
+					t.Errorf("entry %d: message %q", i, e.Message)
+				}
+				if got := e.GetFieldString("stack_trace"); got != want.trace {
+					t.Errorf("entry %d: trace %q", i, got)
+				}
+			}
+			if p := c.Problems(); p != "" {
+				t.Errorf("problems: %s", p)
+			}
+		})
+	}
+}
+
+func TestLinesNotUnderstoodAreKept(t *testing.T) {
+	t.Parallel()
+	entries, c := collect(t, "nginx", "what is this\n\nzam\xf3wienie\n")
+	if len(entries) != 2 {
+		t.Fatalf("got %d entries, want 2", len(entries))
+	}
+	for i, want := range []string{"what is this", "zam\uFFFDwienie"} {
+		e := entries[i]
+		if e.Level != models.LevelUnknown || e.Type != models.LogTypeNginx || e.Raw != want || e.Message != want || e.Timestamp.IsZero() {
+			t.Errorf("entry %d: %+v", i, e)
+		}
+	}
+	if p := c.Problems(); !strings.HasPrefix(p, "shop: 2 entries not understood") {
+		t.Errorf("Problems() = %q", p)
+	}
+
+	buf, err := buffer.NewDiskBuffer(buffer.Config{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Close()
+	a := &Agent{collectors: []*Collector{c}, buffer: buf}
+	if status := a.buildStatus(); len(status.Errors) != 1 || status.Errors[0] != c.Problems() {
+		t.Errorf("status errors: %v", status.Errors)
+	}
+}
+
+func TestEntryThatStartsWellButIsNotUnderstoodKeepsItsTrace(t *testing.T) {
+	t.Parallel()
+	entries, _ := collect(t, "magento", "[2026-01-02T03:04:05+00:00] no level\n"+testTrace+"\n")
+	if len(entries) != 1 {
+		t.Fatalf("got %d entries, want 1", len(entries))
+	}
+	e := entries[0]
+	if e.Level != models.LevelUnknown || e.GetFieldString("stack_trace") != testTrace || !strings.HasSuffix(e.Raw, testTrace) {
+		t.Errorf("got %+v", e)
+	}
+}
+
+func TestLongTextIsCutAtACharacter(t *testing.T) {
+	t.Parallel()
+	start := "[2026-01-02T03:04:05+00:00] main.ERROR: "
+	long := strings.Repeat("ż", 5<<20)
+	frame := "#1 /app/ż.php\n"
+	entries, _ := collect(t, "magento", start+long+"\n"+start+"traced\n"+strings.Repeat(frame, 10000)+start+"short\n")
+	if len(entries) != 3 {
+		t.Fatalf("got %d entries, want 3", len(entries))
+	}
+	for i, text := range []string{entries[0].Message, entries[1].GetFieldString("stack_trace")} {
+		raw := entries[i].Raw
+		if len(raw) > MaxEntryBytes || len(raw) < MaxEntryBytes-100 || !utf8.ValidString(raw) || strings.Contains(raw, "\uFFFD") {
+			t.Errorf("entry %d: raw has %d bytes, valid %v", i, len(raw), utf8.ValidString(raw))
+		}
+		if !strings.HasSuffix(text, "bytes left out]") || !strings.HasSuffix(raw, "bytes left out]") {
+			t.Errorf("entry %d: no mark on the cut text", i)
+		}
+	}
+	if entries[1].Message != "traced" || entries[2].Message != "short" {
+		t.Errorf("neighbours harmed: %q, %q", entries[1].Message, entries[2].Message)
+	}
+}
+
+func TestLastEntryArrivesWhileFollowing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c, err := NewCollector(SourceConfig{Name: "shop", Type: "magento", Path: filepath.Join(dir, "*.log"), Follow: true}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+
+	// Two files are written in turns: their traces must not mix.
+	files := map[string]*os.File{}
+	for _, name := range []string{"a", "b"} {
+		f, err := os.Create(filepath.Join(dir, name+".log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		files[name] = f
+	}
+	for _, line := range []string{"[2026-01-02T03:04:05+00:00] main.ERROR: from %", "#0 % one", "#1 % two"} {
+		for name, f := range files {
+			if _, err := f.WriteString(strings.ReplaceAll(line, "%", name) + "\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	for range files {
+		select {
+		case e := <-c.Entries():
+			name := strings.TrimPrefix(e.Message, "from ")
+			if want := "#0 " + name + " one\n#1 " + name + " two"; files[name] == nil || e.GetFieldString("stack_trace") != want {
+				t.Errorf("entry %q has trace %q", e.Message, e.GetFieldString("stack_trace"))
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the last entry did not arrive")
+		}
+	}
+}

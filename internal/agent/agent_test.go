@@ -150,7 +150,7 @@ func TestCollector(t *testing.T) {
 		Path:   logFile,
 		Follow: false,
 	}
-	collector, err := NewCollector(src, map[string]string{"test": "true"})
+	collector, err := NewCollector(src, map[string]string{"test": "true"}, nil)
 	if err != nil {
 		t.Fatalf("NewCollector: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestCollectorUnknownParser(t *testing.T) {
 		Type: "nonexistent-parser-type",
 		Path: "/tmp/test.log",
 	}
-	_, err := NewCollector(src, nil)
+	_, err := NewCollector(src, nil, nil)
 	if err == nil {
 		t.Fatal("expected error for unknown parser type")
 	}
@@ -329,7 +329,7 @@ func TestClientSendBatch(t *testing.T) {
 		{Message: "test log 1"},
 		{Message: "test log 2"},
 	}
-	if err := client.SendBatch(ctx, entries); err != nil {
+	if _, err := client.SendBatch(entries); err != nil {
 		t.Fatalf("SendBatch: %v", err)
 	}
 
@@ -352,6 +352,7 @@ func TestAgentConfig(t *testing.T) {
 		ID:            "test-id",
 		Name:          "test-agent",
 		ServerAddress: "localhost:9443",
+		BufferDir:     t.TempDir(),
 		Sources: []SourceConfig{
 			{Name: "test", Type: "nginx", Path: "/var/log/test.log"},
 		},
@@ -361,6 +362,7 @@ func TestAgentConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	defer agent.buffer.Close()
 
 	// Check defaults
 	if agent.config.BatchSize != 100 {
