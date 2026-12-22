@@ -36,7 +36,7 @@ auth:
   use_secure_cookies: true
 
 api:
-  max_query_range: "24h"
+  max_query_range: "168h"
   query_timeout: "10s"
   stream_max_duration: "30m"
   stream_poll_interval: "1s"
