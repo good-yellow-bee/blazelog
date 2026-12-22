@@ -288,6 +288,11 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 // problems describes what went wrong since the start, for the server's log.
 func (a *Agent) problems() []string {
 	var problems []string
+	for _, c := range a.collectors {
+		if p := c.Problems(); p != "" {
+			problems = append(problems, p)
+		}
+	}
 	if n := atomic.LoadUint64(&a.bufferFull); n > 0 {
 		problems = append(problems, fmt.Sprintf("disk buffer was full %d times, reading waited", n))
 	}
@@ -303,7 +308,7 @@ func (a *Agent) problems() []string {
 // startCollectors creates and starts all log collectors.
 func (a *Agent) startCollectors(ctx context.Context) error {
 	for _, src := range a.config.Sources {
-		collector, err := NewCollector(src, a.config.Labels)
+		collector, err := NewCollector(src, a.config.Labels, a.positions)
 		if err != nil {
 			return fmt.Errorf("create collector for %s: %w", src.Name, err)
 		}

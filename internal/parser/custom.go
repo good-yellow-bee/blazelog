@@ -319,7 +319,7 @@ func (p *CustomParser) ParseMultiLine(lines []string) (*models.LogEntry, error) 
 		return nil, err
 	}
 
-	// Append additional lines to message as stack trace
+	// Keep additional lines as stack trace
 	if len(lines) > 1 {
 		var stackTrace strings.Builder
 		for i := 1; i < len(lines); i++ {
@@ -332,11 +332,6 @@ func (p *CustomParser) ParseMultiLine(lines []string) (*models.LogEntry, error) 
 		entry.Fields["stack_trace"] = stackTrace.String()
 		entry.Fields["stack_frame_count"] = len(lines) - 1
 		entry.Fields["multiline"] = true
-
-		// Append to message if it exists
-		if entry.Message != "" {
-			entry.Message = entry.Message + "\n" + stackTrace.String()
-		}
 	}
 
 	return entry, nil

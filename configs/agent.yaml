@@ -36,12 +36,16 @@ agent:
   flush_interval: 1s
 
 # Log sources to collect
+# path may be a pattern like "/var/log/app/*.log"; files that appear later are picked up.
+# start_at: where the first start of a source begins, "end" (default, old logs can be huge)
+# or "beginning". After that the agent goes on where it stopped.
 sources:
   # Nginx access logs
   - name: "nginx-access"
     type: "nginx"
     path: "/var/log/nginx/access.log"
     follow: true
+    # start_at: "beginning"
 
   # Nginx error logs
   - name: "nginx-error"

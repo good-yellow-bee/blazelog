@@ -1,0 +1,1022 @@
+package tailer
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/good-yellow-bee/blazelog/internal/position"
+)
+
+const (
+	closeAfter    = 10 * time.Minute // a file this long without new data is closed, but still checked
+	rotationAfter = 2 * time.Second  // how long after a rotation missed files are searched
+	missingAfter  = time.Second      // a file is missing for a moment in each rotation
+	listTries     = 3                // a file that is being renamed can be absent from a directory listing
+	listPause     = 10 * time.Millisecond
+	copyAfter     = 10 * time.Second // how long a file may look like an unfinished copy of another
+)
+
+var errNoFile = errors.New("no such file yet, waiting for it")
+
+var (
+	compressedName = regexp.MustCompile(`\.(gz|bz2|xz|zst|lz4|zip|Z)$`)
+	rotatedSuffix  = regexp.MustCompile(`^[._-](\d[\d.:T_-]*|old|bak)$`)
+	rotatedDate    = regexp.MustCompile(`^[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
+)
+
+// reader reads all files of a MultiTailer. Everything runs in one goroutine.
+type reader struct {
+	mt   *MultiTailer
+	opts *Options
+	ctx  context.Context
+
+	streams   []*stream // in reading order: older files of a path come first
+	replaced  []*replacedContent
+	rotations []rotation
+	notFound  map[position.FileID]bool // saved contents the last prune did not find
+	unsure    map[string]time.Time     // possible copies still being written, by path
+	nextGen   map[position.FileID]int  // by file without its generation
+
+	seen     map[string]time.Time // Position.Seen by path
+	links    map[string]string    // where paths that are symbolic links lead
+	reported map[string]string    // current problem by path
+	missing  map[string]time.Time // patterns without a file, since when
+	outbox   []Line               // reports to send
+	buf      []byte
+}
+
+// rotation is a path whose file changed: more than one file may have come and gone.
+type rotation struct {
+	path  string
+	since time.Time // files changed before were noticed
+	until time.Time
+}
+
+// file is a file found on disk.
+type file struct {
+	at   string
+	path string // path it was written under
+	info os.FileInfo
+}
+
+// open finds the files and where to start in each.
+func (r *reader) open(fromEnd bool) error {
+	r.unsure = make(map[string]time.Time)
+	r.nextGen = make(map[position.FileID]int)
+	r.seen = make(map[string]time.Time)
+	r.missing = make(map[string]time.Time)
+	r.links = make(map[string]string)
+
+	for _, pattern := range r.mt.patterns {
+		if _, err := filepath.Match(pattern, ""); err != nil && !r.mt.literal {
+			return fmt.Errorf("invalid glob pattern %q: %w", pattern, err)
+		}
+	}
+	files, missing := r.match()
+	if r.opts.MustExist && len(missing) > 0 {
+		return fmt.Errorf("no files match pattern: %s", missing[0])
+	}
+
+	defer r.updateFiles()
+	if r.opts.Positions == nil {
+		r.begin(files, fromEnd)
+		return nil
+	}
+	saved, known := r.opts.Positions.Files(r.opts.Source, r.mt.key())
+	if known {
+		return r.resume(saved, files)
+	}
+	r.begin(files, fromEnd)
+	start := []position.Position{}
+	for _, s := range r.streams {
+		if s.read > 0 {
+			start = append(start, r.position(s, s.read, s.tail))
+		} else {
+			start = append(start, position.Position{Path: s.path, Seen: r.seen[s.path]})
+		}
+	}
+	for _, pattern := range missing {
+		start = append(start, position.Position{Path: pattern, Seen: time.Now()})
+	}
+	return r.opts.Positions.Begin(r.opts.Source, r.mt.key(), start)
+}
+
+func (r *reader) begin(files []file, fromEnd bool) {
+	if fromEnd {
+		// Files rotated just now would look like missed ones later.
+		for _, found := range slices.Clone(files) {
+			for _, old := range r.rotatedFiles(found.path) {
+				if !old.info.ModTime().Before(found.info.ModTime()) && !slices.ContainsFunc(files, func(f file) bool { return os.SameFile(f.info, old.info) }) {
+					files = append(files, old)
+				}
+			}
+		}
+	}
+	for _, found := range files {
+		f, info, err := openFile(found.at)
+		if err != nil {
+			r.report(found.at, err)
+			continue
+		}
+		s := newStream(found.path, f, info)
+		s.at = found.at
+		if found.at == found.path {
+			r.seen[found.path] = info.ModTime()
+		} else {
+			s.orphan = true
+		}
+		if fromEnd && info.Size() > 0 {
+			if err := s.skipTo(info.Size()); err != nil {
+				r.report(found.at, err)
+			}
+			s.lastData = info.ModTime()
+		}
+		r.streams = append(r.streams, s)
+	}
+}
+
+// resume finds the files read before a restart, wherever they are now.
+func (r *reader) resume(saved []position.Position, matched []file) error {
+	sort.SliceStable(saved, func(i, j int) bool { return saved[i].Seen.Before(saved[j].Seen) })
+	newest := make(map[string]position.Position)
+	for _, p := range saved {
+		r.countGeneration(p.File)
+		newest[p.Path] = p
+	}
+
+	bound := make(map[int]*stream)
+	candidates := r.candidates(saved, matched)
+	r.bind(bound, saved, candidates)
+	for range listTries - 1 {
+		if len(bound) == len(saved) {
+			break
+		}
+		time.Sleep(listPause)
+		closeAll(candidates)
+		candidates = r.candidates(saved, matched)
+		r.bind(bound, saved, candidates)
+	}
+	defer closeAll(candidates)
+
+	var gone []position.FileID
+	for i, p := range saved {
+		if s := bound[i]; s != nil {
+			r.streams = append(r.streams, s)
+			continue
+		}
+		if p.File.HeadLen == 0 {
+			continue
+		}
+		if newest[p.Path].File == p.File {
+			r.report(p.Path, fmt.Errorf("the file read before is gone, lines added to it after byte %d may be missing", p.Offset))
+		}
+		r.replaced = append(r.replaced, &replacedContent{path: p.Path, mark: p, since: time.Now()})
+		if !r.hasCopy(candidates, p) {
+			gone = append(gone, p.File)
+		}
+	}
+	for path, p := range newest {
+		r.seen[path] = p.Seen
+		r.watchRotation(path)
+	}
+	return r.opts.Positions.Forget(r.opts.Source, r.mt.key(), gone...)
+}
+
+// bind finds the files that hold the contents of saved positions.
+func (r *reader) bind(bound map[int]*stream, saved []position.Position, candidates []*stream) {
+	for _, s := range bound {
+		for _, c := range candidates {
+			if os.SameFile(c.info, s.info) {
+				c.close()
+			}
+		}
+	}
+	try := func(fits func(p position.Position, c *stream) bool) {
+		for i, p := range saved {
+			for _, c := range candidates {
+				if bound[i] != nil || c.f == nil || !fits(p, c) || !hasContent(c.f, p) || c.skipTo(p.Offset) != nil {
+					continue
+				}
+				s := *c
+				c.f = nil // owned by s now
+				s.path, s.id, s.hasID, s.orphan = p.Path, p.File, true, true
+				bound[i] = &s
+			}
+		}
+	}
+	try(func(p position.Position, c *stream) bool { return c.id.Inode == p.File.Inode })
+	// The inode can differ in a copy, a restored file or on a network mount.
+	try(func(p position.Position, c *stream) bool { return c.at == p.Path || isRotated(r.target(p.Path), c.at) })
+}
+
+func closeAll(streams []*stream) {
+	for _, s := range streams {
+		s.close()
+	}
+}
+
+// candidates opens the matched files and all others in the directories of saved positions.
+func (r *reader) candidates(saved []position.Position, matched []file) []*stream {
+	files := append([]file(nil), matched...)
+	dirs := make(map[string]bool)
+	for _, p := range saved {
+		r.resolve(p.Path)
+		if dir := filepath.Dir(r.target(p.Path)); !dirs[dir] {
+			dirs[dir] = true
+			files = append(files, listFiles(dir, func(name string) bool { return !compressedName.MatchString(name) })...)
+		}
+	}
+
+	var candidates []*stream
+	seen := make(map[position.FileID]bool)
+	for _, found := range files {
+		f, info, err := openFile(found.at)
+		if err != nil {
+			continue // a matched file is reported when it is opened for reading
+		}
+		c := newStream(found.at, f, info)
+		c.id.Device, c.id.Inode, err = position.Inode(f)
+		if err != nil || seen[c.id] {
+			f.Close()
+			continue
+		}
+		seen[c.id] = true
+		candidates = append(candidates, c)
+	}
+	return candidates
+}
+
+// hasCopy reports whether a file may hold a shorter copy of the content.
+func (r *reader) hasCopy(candidates []*stream, p position.Position) bool {
+	for _, c := range candidates {
+		if c.f != nil && isRotated(r.target(p.Path), c.at) && hasHead(c.f, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// pass reads everything there is. It returns false when reading was stopped.
+func (r *reader) pass() bool {
+	for {
+		r.discover()
+		more := false
+		busy := make(map[string]bool)
+		for _, s := range append([]*stream(nil), r.streams...) {
+			if busy[s.path] {
+				continue // an older file of this path comes first
+			}
+			got, ok := r.read(s)
+			if !ok {
+				return false
+			}
+			if got {
+				more, busy[s.path] = true, true
+			}
+		}
+		if !r.giveUpReplaced() || !r.sendReports() {
+			return false
+		}
+		r.updateFiles()
+		if !more {
+			return true
+		}
+	}
+}
+
+func (r *reader) sendReports() bool {
+	for _, line := range r.outbox {
+		if !r.send(line) {
+			return false
+		}
+	}
+	r.outbox = nil
+	return true
+}
+
+// finish sends what waits for more data.
+func (r *reader) finish() {
+	for _, c := range r.replaced {
+		if c.waiting != nil && !r.flush(c.waiting) {
+			return
+		}
+	}
+	for _, s := range r.streams {
+		if !r.flush(s) {
+			return
+		}
+	}
+}
+
+// match lists the files the patterns lead to, oldest first, and the patterns without any.
+func (r *reader) match() (files []file, missing []string) {
+	for _, pattern := range r.mt.patterns {
+		paths := []string{pattern}
+		if !r.mt.literal {
+			if matches, _ := filepath.Glob(pattern); len(matches) > 0 {
+				paths = matches
+			}
+		}
+		found := false
+		for _, path := range paths {
+			info, err := os.Stat(path)
+			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					r.report(path, err)
+				}
+				continue
+			}
+			if !info.Mode().IsRegular() || path != pattern && compressedName.MatchString(path) {
+				continue
+			}
+			found = true
+			r.resolve(path)
+			files = append(files, file{at: path, path: path, info: info})
+		}
+		if !found {
+			missing = append(missing, pattern)
+		}
+	}
+	sortByAge(files)
+	return files, missing
+}
+
+// resolve remembers where a link leads: files are rotated there, not next to the link.
+func (r *reader) resolve(path string) {
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		delete(r.links, path)
+	} else if target, err := filepath.EvalSymlinks(path); err == nil {
+		r.links[path] = target
+	}
+}
+
+// target returns the path itself, or where it leads if it is a link.
+func (r *reader) target(path string) string {
+	if target, ok := r.links[path]; ok {
+		return target
+	}
+	return path
+}
+
+func sortByAge(files []file) {
+	sort.SliceStable(files, func(i, j int) bool { return files[i].info.ModTime().Before(files[j].info.ModTime()) })
+}
+
+// discover compares the files on disk with the streams.
+func (r *reader) discover() {
+	files, missing := r.match()
+	for _, pattern := range missing {
+		since, ok := r.missing[pattern]
+		if !ok {
+			r.missing[pattern] = time.Now()
+		} else if time.Since(since) > missingAfter {
+			r.report(pattern, errNoFile)
+		}
+	}
+	for _, pattern := range r.mt.patterns {
+		if !slices.Contains(missing, pattern) {
+			delete(r.missing, pattern)
+			if r.reported[pattern] == errNoFile.Error() {
+				r.solved(pattern)
+			}
+		}
+	}
+
+	linked := make(map[*stream]bool)
+	var fresh []file
+	for _, found := range files {
+		if s := r.streamOf(found.info); s != nil {
+			if !linked[s] {
+				linked[s], s.at, s.orphan, s.linkTime = true, found.at, false, found.info.ModTime()
+				r.reopen(s, found.info)
+			}
+			continue
+		}
+		fresh = append(fresh, found)
+	}
+
+	kept := r.streams[:0]
+	for _, s := range r.streams {
+		if !linked[s] {
+			if !s.orphan {
+				s.orphan = true
+				r.watchRotation(s.path)
+			}
+			if s.f == nil && !r.follow(s) {
+				continue
+			}
+		}
+		kept = append(kept, s)
+	}
+	r.streams = kept
+
+	fresh = append(fresh, r.missedFiles()...) // at equal age the current file first, to recognize its copy
+	sortByAge(fresh)
+	for _, found := range fresh {
+		r.adopt(found)
+	}
+}
+
+// follow keeps track of a closed file that no configured path leads to.
+func (r *reader) follow(s *stream) bool {
+	info, err := os.Stat(s.at)
+	if err != nil || !os.SameFile(info, s.info) {
+		found := listFiles(filepath.Dir(r.target(s.path)), func(string) bool { return true })
+		i := 0
+		for i < len(found) && !os.SameFile(found[i].info, s.info) {
+			i++
+		}
+		if i == len(found) {
+			return false
+		}
+		s.at, info = found[i].at, found[i].info
+	}
+	r.reopen(s, info)
+	return true
+}
+
+// reopen opens a closed file again once it changed.
+func (r *reader) reopen(s *stream, now os.FileInfo) {
+	if s.f != nil || now.Size() == s.seenSize && now.ModTime().Equal(s.modTime) {
+		return
+	}
+	f, info, err := openFile(s.at)
+	if err != nil {
+		r.report(s.at, err)
+		return
+	}
+	if !os.SameFile(info, s.info) {
+		f.Close()
+		return
+	}
+	s.f, s.lastData = f, time.Now()
+}
+
+func (r *reader) watchRotation(path string) {
+	until := time.Now().Add(rotationAfter)
+	for i := range r.rotations {
+		if r.rotations[i].path == path {
+			r.rotations[i].until = until // r.seen did not change since it began
+			return
+		}
+	}
+	r.rotations = append(r.rotations, rotation{path: path, since: r.seen[path], until: until})
+}
+
+// rotatedFiles lists the files that log rotation left of the one at path.
+func (r *reader) rotatedFiles(path string) []file {
+	target := r.target(path)
+	files := listFiles(filepath.Dir(target), func(name string) bool { return isRotated(target, name) })
+	for i := range files {
+		files[i].path = path
+	}
+	return files
+}
+
+// missedFiles finds files that came and were rotated away before they were seen.
+func (r *reader) missedFiles() []file {
+	maps.DeleteFunc(r.unsure, func(_ string, since time.Time) bool { return time.Since(since) > 2*copyAfter })
+	if len(r.rotations) == 0 {
+		return nil
+	}
+	var files []file
+	active := r.rotations[:0]
+	for _, rot := range r.rotations {
+		for _, found := range r.rotatedFiles(rot.path) {
+			if found.info.ModTime().Before(rot.since) || r.streamOf(found.info) != nil {
+				continue
+			}
+			files = append(files, found)
+		}
+		if time.Now().Before(rot.until) || len(r.unsure) > 0 {
+			active = append(active, rot)
+		}
+	}
+	r.rotations = active
+	if len(active) == 0 {
+		r.prune()
+	}
+	return files
+}
+
+// prune forgets saved positions of contents that are gone.
+func (r *reader) prune() {
+	if r.opts.Positions == nil {
+		return
+	}
+	saved, _ := r.opts.Positions.Files(r.opts.Source, r.mt.key())
+	inUse := make(map[position.FileID]bool)
+	for _, s := range r.streams {
+		inUse[s.id] = true
+	}
+	var unused []position.Position
+	for _, p := range saved {
+		if !inUse[p.File] && p.File.HeadLen > 0 {
+			unused = append(unused, p)
+		}
+	}
+	if len(unused) == 0 {
+		return
+	}
+	candidates := r.candidates(unused, nil)
+	defer closeAll(candidates)
+	var gone []position.FileID
+	notFound := make(map[position.FileID]bool)
+	for _, p := range unused {
+		if r.hasCopy(candidates, p) {
+			continue
+		}
+		// A file that is being renamed can be absent from the list, so once is not enough.
+		if r.notFound[p.File] {
+			gone = append(gone, p.File)
+		} else {
+			notFound[p.File] = true
+		}
+	}
+	r.notFound = notFound
+	if err := r.opts.Positions.Forget(r.opts.Source, r.mt.key(), gone...); err != nil {
+		r.report("positions", err)
+	}
+}
+
+// adopt starts reading a file seen for the first time.
+func (r *reader) adopt(found file) {
+	if !r.opts.ReOpen && r.wasRead(found.path) {
+		return
+	}
+	f, info, err := openFile(found.at)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			r.report(found.at, err)
+		}
+		return
+	}
+	if r.streamOf(info) != nil {
+		f.Close()
+		return
+	}
+
+	s := newStream(found.path, f, info)
+	s.at, s.linkTime = found.at, info.ModTime()
+	if old := r.continued(s); old != nil {
+		r.streams = append([]*stream{old}, r.streams...)
+		return
+	}
+	copied, unsure := r.originalOf(s)
+	if unsure {
+		since, ok := r.unsure[found.at]
+		if !ok {
+			since = time.Now()
+			r.unsure[found.at] = since
+		}
+		if time.Since(since) < copyAfter {
+			f.Close()
+			return
+		}
+	}
+	delete(r.unsure, found.at)
+	s.copied = copied
+
+	// A missed file goes before the one that is at the path now.
+	i := len(r.streams)
+	if found.at != found.path {
+		for j, other := range r.streams {
+			if other.at == found.path {
+				i = j
+				break
+			}
+		}
+	}
+	r.insert(i, s)
+}
+
+func (r *reader) insert(i int, s *stream) {
+	r.streams = append(r.streams, nil)
+	copy(r.streams[i+1:], r.streams[i:])
+	r.streams[i] = s
+}
+
+func (r *reader) wasRead(path string) bool {
+	for _, s := range r.streams {
+		if s.path == path {
+			return true
+		}
+	}
+	return false
+}
+
+// continued returns the replaced content that goes on in the file of s, if it does.
+func (r *reader) continued(s *stream) *stream {
+	for i, c := range r.replaced {
+		if !isRotated(r.target(c.path), s.at) || s.info.Size() <= c.mark.Offset || !hasContent(s.f, c.mark) {
+			continue
+		}
+		old := c.waiting
+		if old == nil {
+			old = &stream{path: c.path, id: c.mark.File, hasID: true}
+			old.f = s.f
+			if err := old.skipTo(c.mark.Offset); err != nil {
+				return nil
+			}
+		}
+		old.moveTo(s)
+		r.replaced = slices.Delete(r.replaced, i, i+1)
+		return old
+	}
+	return nil
+}
+
+// giveUpReplaced sends what was read last from replaced contents whose copy did not appear.
+func (r *reader) giveUpReplaced() bool {
+	for _, c := range r.replaced {
+		if c.waiting != nil && time.Since(c.since) > rotationAfter {
+			if !r.flush(c.waiting) {
+				return false
+			}
+			c.waiting = nil
+		}
+	}
+	r.replaced = slices.DeleteFunc(r.replaced, func(c *replacedContent) bool { return time.Since(c.since) > copyAfter })
+	return true
+}
+
+// originalOf finds the content that s is a copy of, as copytruncate makes them.
+// unsure means that s may be a copy that is not finished yet.
+func (r *reader) originalOf(s *stream) (original position.Position, unsure bool) {
+	for _, c := range r.replaced {
+		if isRotated(r.target(c.path), s.at) && hasHead(s.f, c.mark) && (s.info.Size() <= c.mark.Offset || hasContent(s.f, c.mark)) {
+			return c.mark, false
+		}
+	}
+	for _, o := range r.streams {
+		if o.isCopy() || !isRotated(r.target(o.path), s.at) {
+			continue
+		}
+		if !o.headDone && (o.read > 0 || !o.hasID) { // too little was read to tell
+			unsure = unsure || o.f != nil && sameStart(o.f, s.f)
+			continue
+		}
+		if s.info.Size() >= o.read {
+			if hasContent(s.f, o.mark()) {
+				return o.mark(), false
+			}
+			continue
+		}
+		head := make([]byte, min(s.info.Size(), int64(len(o.head))))
+		if n, _ := s.f.ReadAt(head, 0); n == len(head) && bytes.HasPrefix(o.head, head) {
+			unsure = true
+		}
+	}
+	return position.Position{}, unsure
+}
+
+// sameStart reports whether two files begin with the same bytes.
+func sameStart(a, b *os.File) bool {
+	x, y := make([]byte, headMax), make([]byte, headMax)
+	n, _ := a.ReadAt(x, 0)
+	m, _ := b.ReadAt(y, 0)
+	n = min(n, m)
+	return n > 0 && bytes.Equal(x[:n], y[:n])
+}
+
+// read takes the next chunk of a file. got tells whether there was one.
+func (r *reader) read(s *stream) (got, ok bool) {
+	if s.f == nil {
+		return false, true
+	}
+	info, err := s.f.Stat()
+	if err != nil {
+		return false, r.failed(s, err)
+	}
+	size := info.Size()
+	if size == s.seenSize && size == s.read && info.ModTime().Equal(s.modTime) {
+		r.confirm(s)
+		return false, r.quiet(s)
+	}
+	if s.isCopy() {
+		if hasHead(s.f, s.copied) {
+			return false, true
+		}
+		s.copied = position.Position{}
+	}
+
+	head := r.buf[:len(s.head)]
+	if n, err := s.f.ReadAt(head, 0); err != nil && err != io.EOF {
+		return false, r.failed(s, err)
+	} else if size < s.read || !bytes.Equal(head[:n], s.head) {
+		return true, r.replace(s)
+	}
+
+	// The bytes before the offset are read again in the same call: when they are
+	// still the same, the new ones belong to the same content.
+	start := s.read - int64(len(s.tail))
+	n, err := s.f.ReadAt(r.buf[:len(s.tail)+chunkLen], start)
+	if err != nil && err != io.EOF {
+		return false, r.failed(s, err)
+	}
+	if n < len(s.tail) || !bytes.Equal(r.buf[:len(s.tail)], s.tail) {
+		return true, r.replace(s)
+	}
+	if s.read == 0 && s.hasID && (n < s.id.HeadLen || hashHead(r.buf[:s.id.HeadLen]) != s.id.Head) {
+		return true, r.replace(s) // known from before a restart, but exchanged since
+	}
+	if s.read == 0 && !s.orphan {
+		// Another content may have come and gone since the last look.
+		r.watchRotation(s.path)
+	}
+	r.confirm(s)
+	r.solved(s.at)
+	s.seenSize, s.modTime = size, info.ModTime()
+	if n == len(s.tail) {
+		return false, r.quiet(s)
+	}
+	s.lastData = time.Now()
+	return true, r.sendReports() && r.split(s, r.buf[:n], start)
+}
+
+// confirm notes that the file at the path still held the content of s when it was last looked at.
+// While rotated files are searched, those found late must still count as new after a restart.
+func (r *reader) confirm(s *stream) {
+	searching := slices.ContainsFunc(r.rotations, func(rot rotation) bool { return rot.path == s.path })
+	if !s.orphan && !searching && s.linkTime.After(r.seen[s.path]) {
+		r.seen[s.path] = s.linkTime
+	}
+}
+
+// split sends the complete lines of a chunk that starts at the file offset start.
+func (r *reader) split(s *stream, chunk []byte, start int64) bool {
+	i := len(s.tail)
+	s.addHead(chunk[i:])
+	for i < len(chunk) {
+		if !s.hasPartial() {
+			// A program that does not append leaves a gap of zero bytes after copytruncate.
+			for i < len(chunk) && chunk[i] == 0 {
+				i++
+			}
+		}
+		n := bytes.IndexByte(chunk[i:], '\n')
+		if n < 0 {
+			s.add(chunk[i:], r.opts.MaxLineBytes)
+			break
+		}
+		s.add(chunk[i:i+n], r.opts.MaxLineBytes)
+		i += n + 1
+		if !r.sendText(s, start+int64(i), chunk[max(0, i-tailLen):i]) {
+			return false
+		}
+	}
+	s.read = start + int64(len(chunk))
+	s.tail = append([]byte(nil), chunk[max(0, len(chunk)-tailLen):]...)
+	return true
+}
+
+// quiet handles a file without new data.
+func (r *reader) quiet(s *stream) bool {
+	idle := time.Since(s.lastData)
+	if s.hasPartial() {
+		if idle < r.opts.PartialAfter {
+			return true
+		}
+		if !r.sendText(s, s.read, s.tail) {
+			return false
+		}
+	}
+	if r.opts.QuietAfter > 0 && s.unquiet && idle >= r.opts.QuietAfter && !r.sendQuiet(s) {
+		return false
+	}
+	if idle >= closeAfter {
+		s.close()
+	}
+	return true
+}
+
+// flush sends all that waits, without the time limits.
+func (r *reader) flush(s *stream) bool {
+	if s.hasPartial() && !r.sendText(s, s.read, s.tail) {
+		return false
+	}
+	return r.opts.QuietAfter == 0 || !s.unquiet || r.sendQuiet(s)
+}
+
+// replace handles a file whose content was exchanged in place, as copytruncate does.
+func (r *reader) replace(s *stream) bool {
+	defer r.watchRotation(s.path)
+	old := *s
+	*s = stream{path: s.path, at: s.at, f: s.f, info: s.info, seenSize: -1, modTime: old.modTime, lastData: time.Now(), orphan: s.orphan, linkTime: s.linkTime}
+	if !old.headDone && !old.hasID {
+		return true // not even a line: a copy of it is read like a new file
+	}
+	r.position(&old, old.read, old.tail) // gives the content its identity while the file is at hand
+	old.f = nil
+	c := r.findCopy(&old)
+	for i := 1; i < listTries && c == nil; i++ {
+		time.Sleep(listPause)
+		c = r.findCopy(&old)
+	}
+	if c != nil {
+		// The copy holds what was not read before the file was emptied.
+		old.moveTo(c)
+		for i, other := range r.streams {
+			if other != s && os.SameFile(other.info, c.info) {
+				other.close()
+				r.streams = append(r.streams[:i:i], r.streams[i+1:]...)
+				break
+			}
+		}
+		for i, other := range r.streams {
+			if other == s {
+				r.insert(i, &old)
+				break
+			}
+		}
+	} else {
+		mark := old.mark()
+		mark.File = old.id
+		r.replaced = append(r.replaced, &replacedContent{path: old.path, mark: mark, waiting: &old, since: time.Now()})
+	}
+	return true
+}
+
+// findCopy opens the rotated file that holds the content of s and possibly more.
+func (r *reader) findCopy(s *stream) *stream {
+	var best *stream
+	for _, found := range r.rotatedFiles(s.path) {
+		f, info, err := openFile(found.at)
+		if err != nil {
+			continue
+		}
+		if known := r.streamOf(info); known != nil && !known.isCopy() || !hasContent(f, s.mark()) || best != nil && info.Size() <= best.info.Size() {
+			f.Close()
+			continue
+		}
+		if best != nil {
+			best.close()
+		}
+		best = newStream(found.at, f, info)
+	}
+	return best
+}
+
+func (r *reader) sendText(s *stream, offset int64, tail []byte) bool {
+	text, cut := s.take()
+	s.unquiet = true
+	return r.send(Line{Text: text, Cut: cut, FilePath: s.path, Time: time.Now(), Position: r.position(s, offset, tail)})
+}
+
+func (r *reader) sendQuiet(s *stream) bool {
+	s.unquiet = false
+	return r.send(Line{Quiet: true, FilePath: s.path, Time: time.Now(), Position: r.position(s, s.read, s.tail)})
+}
+
+func (r *reader) send(line Line) bool {
+	select {
+	case r.mt.lines <- line:
+		return true
+	case <-r.ctx.Done():
+	case <-r.mt.done:
+	}
+	return false
+}
+
+// position describes a place in s, giving the file its identity on first use.
+func (r *reader) position(s *stream, offset int64, tail []byte) position.Position {
+	if !s.hasID {
+		device, inode, err := position.Inode(s.f)
+		if err != nil {
+			r.report(s.at, err)
+		}
+		s.id = position.FileID{Device: device, Inode: inode, Head: hashHead(s.head), HeadLen: len(s.head)}
+		s.id.Generation = r.nextGen[s.id]
+		s.hasID = true
+		r.countGeneration(s.id)
+		if s.start == 0 && s.headDone && r.opts.Positions != nil {
+			// Noted before its first entry is committed, so a restart finds it after a rotation.
+			if err := r.opts.Positions.Commit(r.at(s, 0, nil)); err != nil {
+				r.report("positions", err)
+			}
+		}
+	}
+	return r.at(s, offset, tail)
+}
+
+func (r *reader) at(s *stream, offset int64, tail []byte) position.Position {
+	return position.Position{
+		Source: r.opts.Source, Pattern: r.mt.key(),
+		File: s.id, Path: s.path, Offset: offset,
+		Tail: crc32.Checksum(tail, castagnoli), TailLen: len(tail), Seen: r.seen[s.path],
+	}
+}
+
+func (r *reader) countGeneration(id position.FileID) {
+	next := id.Generation + 1
+	id.Generation = 0
+	r.nextGen[id] = max(r.nextGen[id], next)
+}
+
+func (r *reader) streamOf(info os.FileInfo) *stream {
+	for _, s := range r.streams {
+		if os.SameFile(s.info, info) {
+			return s
+		}
+	}
+	return nil
+}
+
+// failed reports a file that cannot be read now and tries it again later.
+func (r *reader) failed(s *stream, err error) bool {
+	r.report(s.at, err)
+	s.close()
+	s.seenSize = -1
+	return true
+}
+
+// report tells about a problem with a path once, until it changes or is solved.
+func (r *reader) report(path string, err error) {
+	if r.reported[path] == err.Error() {
+		return
+	}
+	r.reported[path] = err.Error()
+	r.outbox = append(r.outbox, Line{FilePath: path, Time: time.Now(), Err: fmt.Errorf("%s: %w", path, err)})
+}
+
+func (r *reader) solved(path string) {
+	if _, ok := r.reported[path]; ok {
+		delete(r.reported, path)
+		r.outbox = append(r.outbox, Line{FilePath: path, Time: time.Now(), Err: fmt.Errorf("%s: can be read now", path)})
+	}
+}
+
+func (r *reader) updateFiles() {
+	files := []string{}
+	for _, s := range r.streams {
+		if !s.orphan {
+			files = append(files, s.at)
+		}
+	}
+	r.mt.setFiles(files)
+}
+
+func (r *reader) close() { closeAll(r.streams) }
+
+func openFile(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, info, nil
+}
+
+// listFiles returns the regular files of a directory whose names are wanted.
+func listFiles(dir string, wanted func(name string) bool) []file {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var files []file
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !wanted(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		files = append(files, file{at: path, path: path, info: info})
+	}
+	return files
+}
+
+// isRotated reports whether name is what log rotation makes of the file at path:
+// app.log.1, app.log-20260102 or app-20260102.log for app.log.
+func isRotated(path, name string) bool {
+	base, name := filepath.Base(path), filepath.Base(name)
+	if rest, ok := strings.CutPrefix(name, base); ok {
+		return rotatedSuffix.MatchString(rest)
+	}
+	ext := filepath.Ext(base)
+	rest, ok := strings.CutPrefix(name, strings.TrimSuffix(base, ext))
+	if !ok {
+		return false
+	}
+	rest, ok = strings.CutSuffix(rest, ext)
+	return ok && rotatedDate.MatchString(rest)
+}

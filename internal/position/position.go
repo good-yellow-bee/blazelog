@@ -35,8 +35,9 @@ type Position struct {
 	// Tail is a checksum of the TailLen bytes before Offset, to recognize the content again.
 	Tail    uint32 `json:"tail"`
 	TailLen int    `json:"tail_len"`
-	// ModTime is the file's modification time when the entry was read.
-	ModTime time.Time `json:"mod_time"`
+	// Seen is the modification time of the file at Path when files were last looked for.
+	// A rotated file changed after it may not have been noticed yet.
+	Seen time.Time `json:"seen"`
 }
 
 // Key identifies an entry within one agent: a repeated read of it gives the same key.
