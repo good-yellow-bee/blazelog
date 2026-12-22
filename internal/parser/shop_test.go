@@ -180,6 +180,8 @@ func TestMonologExceptionKeepsMessageAndTraceApart(t *testing.T) {
 		{"cut, JSON in the message", "API said {\"code\":500}\nfor order 7 {" + object + "\n[stacktrace]\n#0 /srv/b" + cut, "API said {\"code\":500}\nfor order 7", "[stacktrace]\n#0 /srv/b" + cut, origin},
 		{"other lines after the context", "one {" + object + "\"} []\nat Foo.bar (x.js:1)", "one", "at Foo.bar (x.js:1)", origin},
 		{"message that starts with a number", "#100000123 is wrong\nStack trace:\n#0 {main} {" + object + `"} []`, "#100000123 is wrong", "Stack trace:\n#0 {main}", origin},
+		{"line break at the end", `one {"exception":"[object] (A\\Boom(code: 0): one at /srv/a.php:5)\n\n"} []`, "one", "", origin},
+		{"cut behind a dump of an array", dump + " {" + object + "\n[stacktrace]\n#0 /srv/b" + cut, dump, "[stacktrace]\n#0 /srv/b" + cut, origin},
 		{"cut inside an escape", `one {"exception":"[object] (Boom(code: 0): one \u01` + cut, "one", "", map[string]any{"is_exception": true, "exception_class": nil}},
 		{"soap fault", `one {"exception":"[object] (SoapFault(code: 0 faultcode: HTTP detail: a (b)): one at /srv/a.php:5)"} []`, "one", "", map[string]any{"exception_class": "SoapFault", "exception_line": 5}},
 	}

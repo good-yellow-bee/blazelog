@@ -210,21 +210,27 @@ var (
 	cutEscape = regexp.MustCompile(`\\(?:u[0-9a-fA-F]{0,3})?( \[cut by blazelog: \d+ bytes left out\])$`)
 )
 
+// contextStarts returns the places where the context can begin.
+func contextStarts(text string) []int {
+	var starts []int
+	for _, at := range jsonStart.FindAllStringIndex(text, -1) {
+		if len(starts) == maxContextTries {
+			break
+		}
+		if !dumpedKey.MatchString(text[at[0]+1:]) {
+			starts = append(starts, at[0])
+		}
+	}
+	return starts
+}
+
 // splitMonologText splits "message {context} [extra]". The context begins at the first place
 // from which everything up to the end is JSON.
 func splitMonologText(text string) (message string, context, extra interface{}) {
 	if len(text) > maxContextText {
 		return text, nil, nil
 	}
-	tries := 0
-	for _, at := range jsonStart.FindAllStringIndex(text, -1) {
-		start := at[0]
-		if dumpedKey.MatchString(text[start+1:]) {
-			continue
-		}
-		if tries++; tries > maxContextTries {
-			break
-		}
+	for _, start := range contextStarts(text) {
 		values, ok := jsonValues(lineBreaks.Replace(text[start+1:]))
 		if !ok {
 			continue
@@ -261,18 +267,18 @@ func splitCutException(text string) (message string, exception interface{}) {
 	if !found {
 		return text, nil
 	}
-	for _, at := range jsonStart.FindAllStringIndex(before+key, maxContextTries) {
-		if !json.Valid([]byte(before[at[0]+1:] + key + "null}")) {
+	for _, start := range contextStarts(before + key) {
+		if !json.Valid([]byte(before[start+1:] + key + "null}")) {
 			continue
 		}
 		value = lineBreaks.Replace(`"[object] ` + value)
 		var whole string
 		if json.NewDecoder(strings.NewReader(value)).Decode(&whole) == nil {
-			return before[:at[0]], whole
+			return before[:start], whole
 		}
 		if json.Unmarshal([]byte(value+`"`), &whole) == nil ||
 			json.Unmarshal([]byte(cutEscape.ReplaceAllString(value, "$1")+`"`), &whole) == nil {
-			return before[:at[0]], whole
+			return before[:start], whole
 		}
 		break
 	}
@@ -323,7 +329,8 @@ func setOrigin(entry *models.LogEntry, exception interface{}) {
 	var class, file, line string
 	switch e := exception.(type) {
 	case string:
-		lines := strings.Split(strings.TrimRight(e, "\n"), "\n")
+		e = strings.TrimRight(e, "\n")
+		lines := strings.Split(e, "\n")
 		outer := e
 		for _, next := range []string{"\n[previous exception]", "\n[stacktrace]"} {
 			outer, _, _ = strings.Cut(outer, next)
