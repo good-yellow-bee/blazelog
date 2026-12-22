@@ -38,4 +38,11 @@ CGO_ENABLED=1 go build -trimpath -tags "$tags" -ldflags "$cgo_ldflags" -o "dist/
 
 if [ "$GOOS" = "linux" ]; then
     CGO_ENABLED=1 go build -trimpath -tags "$tags" -ldflags "$cgo_ldflags" -o "dist/blazelog-server-${suffix}" ./cmd/server
+
+    for binary in dist/*-"$suffix"; do
+        if ldd "$binary" >/dev/null 2>&1; then
+            echo "$binary is not static" >&2
+            exit 1
+        fi
+    done
 fi

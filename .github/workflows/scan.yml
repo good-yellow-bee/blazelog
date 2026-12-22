@@ -1,6 +1,6 @@
 name: Scan
 
-# Called by CI on every pull request and by the weekly Security workflow.
+# Called by CI and by the weekly Security workflow.
 on:
   workflow_call:
 
@@ -36,7 +36,11 @@ jobs:
 
   container-scan:
     name: Image Build and Scan
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -49,9 +53,10 @@ jobs:
           context: .
           file: deployments/docker/Dockerfile.server
           load: true
+          no-cache-filters: runtime # so package fixes always arrive
           tags: blazelog-server:scan
-          cache-from: type=gha,scope=server
-          cache-to: type=gha,mode=max,scope=server
+          cache-from: type=gha,scope=server-${{ runner.arch }}
+          cache-to: type=gha,mode=max,scope=server-${{ runner.arch }}
 
       - name: Start server image
         run: ./scripts/smoke-server.sh --image blazelog-server:scan
@@ -72,9 +77,10 @@ jobs:
           context: .
           file: deployments/docker/Dockerfile.agent
           load: true
+          no-cache-filters: runtime # so package fixes always arrive
           tags: blazelog-agent:scan
-          cache-from: type=gha,scope=agent
-          cache-to: type=gha,mode=max,scope=agent
+          cache-from: type=gha,scope=agent-${{ runner.arch }}
+          cache-to: type=gha,mode=max,scope=agent-${{ runner.arch }}
 
       - name: Start agent image
         run: |

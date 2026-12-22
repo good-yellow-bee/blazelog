@@ -46,10 +46,11 @@ RUN CGO_ENABLED=1 xx-go build \
     && xx-verify /blazelog
 
 # Runtime stage - Alpine for better volume support
-FROM alpine:3.24
+FROM alpine:3.24 AS runtime
 
 # Install ca-certificates and create user
-RUN apk add --no-cache ca-certificates tzdata sqlcipher \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates tzdata sqlcipher \
     && addgroup -g 65532 nonroot \
     && adduser -u 65532 -G nonroot -s /sbin/nologin -D nonroot \
     && mkdir /etc/blazelog

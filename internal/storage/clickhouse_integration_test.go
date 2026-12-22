@@ -17,7 +17,7 @@ func setupClickHouseTest(t *testing.T) (*ClickHouseStorage, func()) {
 
 	address := os.Getenv("BLAZELOG_TEST_CLICKHOUSE")
 	if address == "" {
-		t.Skip("BLAZELOG_TEST_CLICKHOUSE is not set")
+		t.Fatal("BLAZELOG_TEST_CLICKHOUSE is not set")
 	}
 
 	config := &ClickHouseConfig{

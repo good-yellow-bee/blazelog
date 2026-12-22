@@ -52,7 +52,9 @@ jobs:
         uses: ./.github/actions/setup
 
       - name: Run linters
-        run: make lint LINT_FLAGS=--new-from-merge-base=origin/main
+        run: make lint LINT_FLAGS="--new-from-merge-base=$BASE"
+        env:
+          BASE: ${{ github.event.before || 'origin/main' }}
 
   test:
     name: Test
@@ -67,6 +69,7 @@ jobs:
         run: go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
 
       - name: Check coverage threshold
+        shell: bash
         run: |
           COVERAGE=$(go tool cover -func=coverage.out | grep total | awk '{print substr($3, 1, length($3)-1)}')
           echo "Total coverage: ${COVERAGE}%"

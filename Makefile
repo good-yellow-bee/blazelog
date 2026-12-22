@@ -94,7 +94,8 @@ test: proto-check
 
 ## test-integration: Run ClickHouse tests against the server in BLAZELOG_TEST_CLICKHOUSE (host:port)
 test-integration:
-	$(GOTEST) -race -tags=integration -run Integration ./internal/storage/
+	@test -n "$(BLAZELOG_TEST_CLICKHOUSE)" || { echo "ERROR: set BLAZELOG_TEST_CLICKHOUSE=host:port"; exit 1; }
+	$(GOTEST) -count=1 -race -tags=integration -run Integration ./internal/storage/
 
 ## test-coverage: Run tests with coverage report
 test-coverage: test
@@ -110,7 +111,7 @@ lint: $(GOLANGCI_LINT)
 
 ## gosec: Run the security linter (fails on high severity)
 gosec: $(GOSEC)
-	$(GOSEC) -quiet -exclude=G104,G106,G115,G201,G304,G402,G404,G407 -severity=high -confidence=medium -exclude-generated ./...
+	$(GOSEC) -exclude=G104,G106,G115,G201,G304,G402,G404,G407 -severity=high -confidence=medium -exclude-generated ./...
 
 ## vulncheck: Report known vulnerabilities reachable from the code
 vulncheck: $(GOVULNCHECK)
@@ -151,16 +152,16 @@ deps:
 generate: proto-generate templ-generate web-build
 
 ## generate-check: Fail if a committed generated file is out of date
-generate-check: generate
+generate-check: proto-clean generate
 	@git diff --exit-code -- $(GENERATED)
 	@test -z "$$(git ls-files --others -- $(GENERATED))" || { git ls-files --others -- $(GENERATED); exit 1; }
 
 ## check-versions: Fail if a Dockerfile uses another Go version than go.mod
 check-versions:
 	@go_version=$$(awk '$$1 == "go" {print $$2}' go.mod); \
-	if grep -n 'golang:' deployments/docker/Dockerfile.* | grep -v "golang:$$go_version-"; then \
-		echo "ERROR: go.mod wants Go $$go_version"; exit 1; \
-	fi
+	for file in deployments/docker/Dockerfile.agent deployments/docker/Dockerfile.server; do \
+		grep -q "golang:$$go_version-" $$file || { echo "ERROR: $$file doesn't use Go $$go_version from go.mod"; exit 1; }; \
+	done
 
 ## templ-generate: Generate Go code from .templ files
 templ-generate: $(TEMPL)
