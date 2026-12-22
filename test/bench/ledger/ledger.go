@@ -3,11 +3,13 @@ package ledger
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -37,6 +39,7 @@ type Written struct {
 type Row struct {
 	Raw     string
 	Message string
+	Trace   string
 	Extra   []string // every text found in the structured fields
 	Time    time.Time
 }
@@ -58,9 +61,15 @@ type Result struct {
 	Example string
 }
 
-// OK reports whether nothing was lost, doubled or damaged.
-func (r Result) OK() bool {
-	return r.Lost == 0 && r.Doubled == 0 && r.Damaged == 0
+// Kinds names what went wrong; it is empty when nothing was lost, doubled or damaged.
+func (r Result) Kinds() []string {
+	var kinds []string
+	for i, n := range []int{r.Lost, r.Doubled, r.Damaged} {
+		if n > 0 {
+			kinds = append(kinds, allKinds[i])
+		}
+	}
+	return kinds
 }
 
 // ScanFile adds the entries of a log file to found. An entry begins at a line matching start;
@@ -162,82 +171,147 @@ func Compare(caused []Caused, written map[string]Written, rows []Row, opts Optio
 	return res
 }
 
-// SameText reports whether the row holds every line of the written entry and no line of another one.
+// SameText reports whether the row holds the written entry: every line once and in order in Raw,
+// a whole message, and no foreign line in the stack trace.
+// Text over the size limit may end with the agent's mark instead.
 func SameText(written string, row Row) bool {
-	if cut(written, row.Message) {
-		return false
-	}
-	want := map[string]bool{} // line -> found
-	for _, line := range lines(written) {
-		if !utf8.ValidString(line) {
-			line = asciiKey(line)
-		}
-		want[line] = false
-	}
-	find := func(line string) bool {
-		for _, key := range []string{line, asciiKey(line)} {
-			if _, ok := want[key]; ok {
-				want[key] = true
-				return true
-			}
-		}
-		return false
-	}
-	for _, line := range lines(row.Raw) {
-		if !find(line) {
+	if kept, marked := cutMark(row.Raw); marked {
+		if len(written) <= maxText || len(row.Raw) > maxText || len(kept) < maxText/2 || !strings.HasPrefix(written, kept) {
 			return false
 		}
+		written, row.Raw = kept, kept
+		row.Message, _ = cutMark(row.Message)
+		row.Trace, _ = cutMark(row.Trace)
 	}
-	for _, text := range append([]string{row.Message}, row.Extra...) {
-		for _, line := range lines(text) {
-			find(line)
+	return sameLines(written, row.Raw) && wholeMessage(written, row.Message) && inOrder(written, row.Trace)
+}
+
+const maxText = 64 * 1024 // the agent's limit for one entry
+
+var markPattern = regexp.MustCompile(` \[cut by blazelog: \d+ bytes left out\]$`)
+
+// cutMark takes the agent's mark off a text that was cut on purpose.
+func cutMark(text string) (kept string, marked bool) {
+	if at := markPattern.FindStringIndex(text); at != nil {
+		return text[:at[0]], true
+	}
+	return text, false
+}
+
+func sameLines(written, raw string) bool {
+	return slices.EqualFunc(lines(written), lines(raw), func(want, got string) bool {
+		if utf8.ValidString(want) {
+			return want == got
+		}
+		// Any readable conversion of an unknown encoding is accepted, but not leaving the letters out.
+		return ascii(want) == ascii(got) && ascii(got) != got
+	})
+}
+
+// messageEnd matches what may follow a whole message in its log line.
+var messageEnd = regexp.MustCompile(`^(\s*$|\s*\n|\s+[\[{]|"\s*[,}]|"? while |, (client|server|referer|upstream|request): |\s+in /| CONTEXT: )`)
+
+// wholeMessage reports whether the message belongs to the written entry and is not cut.
+func wholeMessage(written, message string) bool {
+	if strings.TrimSpace(message) == "" {
+		return false
+	}
+	head, _, _ := strings.Cut(written, "\n")
+	if id := idPattern.FindString(head); !strings.Contains(message, id) {
+		return false
+	}
+	if !utf8.ValidString(written) {
+		written, message = ascii(written), ascii(message)
+	}
+	if strings.HasPrefix(written, "{") {
+		written += "\n" + unescape(written)
+	}
+
+	found := false
+	for from := 0; ; {
+		at := strings.Index(written[from:], message)
+		if at < 0 {
+			break
+		}
+		found = true
+		from += at + len(message)
+		if messageEnd.MatchString(written[from:]) {
+			return true
 		}
 	}
-	for _, found := range want {
-		if !found {
+	return !found && composed(written, message)
+}
+
+// composed reports whether a message that is no piece of the entry is at least built from its words,
+// each used no more often than it was written. The parsers for access logs build such messages.
+func composed(written, message string) bool {
+	left := map[string]int{}
+	for _, word := range words(written) {
+		left[word]++
+	}
+	for _, word := range words(message) {
+		if left[word]--; left[word] < 0 {
 			return false
 		}
 	}
 	return true
 }
 
-// cut reports whether the message ends inside a word or a letter of the written text.
-func cut(written, message string) bool {
-	if message == "" || !utf8.ValidString(written) {
-		return false
-	}
-	if strings.ContainsRune(message, utf8.RuneError) {
-		return !strings.ContainsRune(written, utf8.RuneError)
-	}
-	i := strings.Index(written, message)
-	if i < 0 {
-		return false // composed by the parser
-	}
-	last, _ := utf8.DecodeLastRuneInString(message)
-	next, _ := utf8.DecodeRuneInString(written[i+len(message):])
-	return unicode.IsLetter(last) && unicode.IsLetter(next)
+func words(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(`"[]{},`, r) })
 }
 
-// asciiKey stands for a line in an unknown encoding: any readable conversion of it is accepted,
-// so only its ASCII part counts. The prefix keeps it apart from ordinary lines.
-func asciiKey(line string) string {
-	return "\x00" + strings.Map(func(r rune) rune {
+// inOrder reports whether each line of the trace is part of the written entry, in the same order.
+func inOrder(written, trace string) bool {
+	rest := lines(written)
+	if !utf8.ValidString(written) {
+		trace = ascii(trace)
+		for i := range rest {
+			rest[i] = ascii(rest[i])
+		}
+	} else if strings.HasPrefix(written, "{") {
+		rest = lines(unescape(written))
+	}
+	for _, line := range lines(trace) {
+		at := slices.IndexFunc(rest, func(w string) bool { return strings.Contains(w, strings.TrimSpace(line)) })
+		if at < 0 {
+			return false
+		}
+		rest = rest[at+1:]
+	}
+	return true
+}
+
+var escapePattern = regexp.MustCompile(`(\\u[0-9a-fA-F]{4})+|\\.`)
+
+func unescape(text string) string {
+	return escapePattern.ReplaceAllStringFunc(text, func(escape string) string {
+		var out string
+		if err := json.Unmarshal([]byte(`"`+escape+`"`), &out); err != nil {
+			return escape
+		}
+		return out
+	})
+}
+
+func ascii(text string) string {
+	return strings.Map(func(r rune) rune {
 		if r > unicode.MaxASCII {
 			return -1
 		}
 		return r
-	}, line)
+	}, text)
 }
 
 func timeOK(caused, stored time.Time, tolerance time.Duration) bool {
 	return caused.IsZero() || caused.Sub(stored).Abs() <= tolerance
 }
 
-// lines returns the non-blank lines, trimmed.
+// lines returns the non-blank lines without white space at their ends.
 func lines(text string) []string {
 	var out []string
-	for _, line := range strings.Split(text, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+	for line := range strings.SplitSeq(text, "\n") {
+		if line = strings.TrimRightFunc(line, unicode.IsSpace); line != "" {
 			out = append(out, line)
 		}
 	}

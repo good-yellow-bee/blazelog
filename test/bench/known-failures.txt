@@ -1,71 +1,72 @@
-# Cases that fail on the current code. The run stays green while they fail and turns red
-# as soon as one of them passes: then take its line out in the same change.
+# Cases that fail on the current code, each with the ways it fails: lost, doubled, damaged.
+# The run turns red when a case fails in another way, and as soon as one passes: then take its
+# line out in the same change.
 
 # Reading files
-existing-content-at-start
-missing-file-at-start
-path-pattern
-daily-new-file
-rotate-rename-late-lines
-rotate-rename-inside-trace
-rotate-rename-no-file-events
-rotate-copytruncate-burst
-copytruncate-quick-regrowth
-slow-write-trace
-parallel-writers-trace
+existing-content-at-start     lost
+missing-file-at-start         lost
+path-pattern                  lost
+daily-new-file                lost
+rotate-rename-late-lines      lost
+rotate-rename-inside-trace    damaged
+rotate-rename-no-file-events  lost doubled
+rotate-copytruncate-burst     lost
+copytruncate-quick-regrowth   lost
+slow-write-trace              damaged
+parallel-writers-trace        damaged
 
 # Stops of the agent
-agent-stop-gap
-agent-stop-midstream
-agent-kill-midstream
-agent-kill-early-in-resend
-agent-kill-late-in-resend
-agent-buffer-cut
-agent-start-before-server
+agent-stop-gap                lost
+agent-stop-midstream          lost
+agent-kill-midstream          lost
+agent-kill-early-in-resend    doubled
+agent-kill-late-in-resend     lost
+agent-buffer-cut              lost
+agent-start-before-server     lost
 
 # Stops of the server, the database and the network
-server-stop-quiet
-server-stop-outage
-server-kill-outage
-server-kill-during-resend
-database-outage-long
-database-outage-server-stop
-network-cut
-agent-batch-500
+server-stop-quiet             lost
+server-stop-outage            lost
+server-kill-outage            lost
+server-kill-during-resend     lost
+database-outage-long          lost
+database-outage-server-stop   lost
+network-cut                   lost
+agent-batch-500               lost
 
 # Content of the lines
-long-lines-100k
-long-lines-900k
-long-lines-1500k
-long-lines-5m
-many-lines-50k
-other-encoding
-last-line-without-end
-unreadable-lines
-trace-5000-lines
+long-lines-100k               damaged
+long-lines-900k               lost
+long-lines-1500k              lost
+long-lines-5m                 lost
+many-lines-50k                lost
+other-encoding                lost
+last-line-without-end         lost
+unreadable-lines              lost
+trace-5000-lines              damaged
 
 # Entries of several lines
-multiline-magento
-multiline-prestashop
-multiline-wordpress
-multiline-custom
-multiline-nginx-error
-multiline-nginx-error-named
-multiline-apache-error-named
-one-line-prestashop-iso-time
+multiline-magento             damaged
+multiline-prestashop          damaged
+multiline-wordpress           damaged
+multiline-custom              damaged
+multiline-nginx-error         lost
+multiline-nginx-error-named   lost
+multiline-apache-error-named  lost
+one-line-prestashop-iso-time  lost
 
 # Time zones
-time-prestashop-local
-time-wordpress-short-name
-time-wordpress-zone-name
+time-prestashop-local         damaged
+time-wordpress-short-name     damaged
+time-wordpress-zone-name      lost
 
 # Full part
-server-stop-60s
-server-kill-60s
-database-outage-60s-heavy
-network-silent-5min
-web-nginx-access-main
-web-nginx-error
-web-nginx-error-no-php
-web-php-file
-web-apache-error
+server-stop-60s               lost
+server-kill-60s               lost
+database-outage-60s-heavy     lost
+network-silent-5min           lost
+web-nginx-access-main         lost
+web-nginx-error               lost
+web-nginx-error-no-php        lost
+web-php-file                  lost
+web-apache-error              lost

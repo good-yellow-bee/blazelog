@@ -23,7 +23,10 @@ changes it in the sample files.
 
 The Magento samples were written by Magento's own logger classes, without a shop.
 
-## Capture again
+## Capture
+
+These scripts made the Magento, nginx and Apache 2.4.57 samples. The other samples were copied by
+hand from throwaway containers; `shop.sh` captures the older shop versions the same way.
 
 ```bash
 test/bench/samples/capture/magento.sh /tmp/capture/magento
