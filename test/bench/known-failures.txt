@@ -46,15 +46,13 @@ last-line-without-end         lost
 unreadable-lines              lost
 trace-5000-lines              damaged
 
-# Entries of several lines
-multiline-magento             damaged
-multiline-prestashop          damaged
-multiline-wordpress           damaged
-multiline-custom              damaged
+# Entries of one line
+one-line-prestashop-iso-time  damaged
 
 # Time zones
 time-prestashop-local         damaged
 time-wordpress-short-name     damaged
+time-wordpress-zone-name      damaged
 
 # Full part
 server-stop-60s               lost

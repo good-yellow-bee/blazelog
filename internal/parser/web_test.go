@@ -72,6 +72,8 @@ func TestAccessLogs(t *testing.T) {
 			map[string]any{"request_time": 0.25}},
 		{"nginx with other values", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" rt=0.1 uct="-"`, "GET /a 200", models.LevelInfo,
 			map[string]any{"request_time": nil, "http_x_forwarded_for": nil}},
+		{"nginx main, forwarded with ports", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" "unknown, [2001:db8::1]:49152"`, "GET /a 200", models.LevelInfo,
+			map[string]any{"http_x_forwarded_for": "unknown, [2001:db8::1]:49152"}},
 		{"nginx with another quoted value", "nginx", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" "shop.example.com"`, "GET /a 200", models.LevelInfo,
 			map[string]any{"http_x_forwarded_for": nil}},
 		{"nginx without a size", "nginx", head + `"GET /a HTTP/1.1" 304 - "-" "curl/8"`, "GET /a 304", models.LevelInfo,
@@ -90,8 +92,8 @@ func TestAccessLogs(t *testing.T) {
 		{"apache broken request", "apache", head + `"GARBAGE" 400 527 "-" "-"`, "GARBAGE 400", models.LevelWarning, nil},
 		{"apache with virtual host", "apache", "shop.example.com:80 " + head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8"`, "GET /a 200", models.LevelInfo,
 			map[string]any{"vhost": "shop.example.com:80", "remote_host": "192.0.2.1", "ident": nil, "remote_user": nil}},
-		{"apache IPv6 client and user with space", "apache", `2001:db8::1 - jan nowak [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5`, "GET /a 200", models.LevelInfo,
-			map[string]any{"vhost": nil, "remote_host": "2001:db8::1", "remote_user": "jan nowak"}},
+		{"apache IPv6 client and user with space", "apache", `2001:db8::1 ident jan nowak [22/Dec/2026:20:50:04 +0100] "GET /a HTTP/1.1" 200 5`, "GET /a 200", models.LevelInfo,
+			map[string]any{"vhost": nil, "remote_host": "2001:db8::1", "ident": "ident", "remote_user": "jan nowak"}},
 		{"apache with byte counts", "apache", head + `"GET /a HTTP/1.1" 200 5 "-" "curl/8" 120 340`, "GET /a 200", models.LevelInfo, nil},
 	}
 	for _, tt := range tests {

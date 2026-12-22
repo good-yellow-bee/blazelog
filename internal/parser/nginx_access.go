@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,9 +70,8 @@ func (p *NginxAccessParser) ParseWithContext(ctx context.Context, line string) (
 	setText(entry, "http_referer", m[7])
 	setText(entry, "http_user_agent", m[8])
 	if extra := p.extraRegex.FindStringSubmatch(m[9]); extra != nil {
-		// Another format may keep something else in this place.
-		client, _, _ := strings.Cut(extra[1], ",")
-		if _, err := netip.ParseAddr(client); err == nil {
+		// Another format may keep something else in this place. Clients can put any text in front.
+		if slices.ContainsFunc(strings.Split(extra[1], ","), isAddress) {
 			entry.SetField("http_x_forwarded_for", extra[1])
 		}
 		if seconds, err := strconv.ParseFloat(extra[2], 64); err == nil {
@@ -81,6 +81,14 @@ func (p *NginxAccessParser) ParseWithContext(ctx context.Context, line string) (
 
 	p.ApplyOptions(entry, line)
 	return entry, nil
+}
+
+// isAddress returns true for an IP address, with or without a port.
+func isAddress(text string) bool {
+	text = strings.TrimSpace(text)
+	_, addrErr := netip.ParseAddr(text)
+	_, portErr := netip.ParseAddrPort(text)
+	return addrErr == nil || portErr == nil
 }
 
 // setText stores a value of an access log unless it is absent, which is written as "-".
