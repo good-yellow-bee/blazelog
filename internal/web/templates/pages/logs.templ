@@ -837,6 +837,8 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 					if (this.filterExpr && err.message.includes('filter')) {
 						this.filterError = err.message;
 						this.showMessage('The advanced filter is not valid', 'text-danger');
+					} else if (err.status === 403 && this.hasNoProject()) {
+						this.renderLogs();
 					} else {
 						this.showMessage(err.message, 'text-danger');
 					}
@@ -1044,8 +1046,12 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			startLive() {
 				this.isLive = true;
 				this.liveHeld = false;
-				this.page = 1;
-				this.loadLogs(true);
+				// Keep the rows on a failure only if they are the current first page.
+				if (this.loading || this.page > 1) {
+					this.applyFilters();
+				} else {
+					this.loadLogs(true);
+				}
 				this.liveTimer = setInterval(() => {
 					if (document.hidden) return;
 					this.liveHeld = this.isReading();

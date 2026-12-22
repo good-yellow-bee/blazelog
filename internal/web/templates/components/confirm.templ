@@ -71,6 +71,7 @@ templ ConfirmDialog(showVar, onConfirm, title, message string) {
 					<button
 						type="button"
 						@click={ closeExpr(showVar) }
+						:disabled="saving"
 						class="btn-secondary mt-3 w-full sm:mt-0 sm:w-auto"
 					>
 						Cancel
@@ -151,6 +152,7 @@ templ ConfirmDialogDynamic(showVar, onConfirm, titleVar, messageVar, errorVar, d
 					<button
 						type="button"
 						@click={ closeExpr(showVar) }
+						:disabled="saving"
 						class="btn-secondary mt-3 w-full sm:mt-0 sm:w-auto"
 					>
 						Cancel

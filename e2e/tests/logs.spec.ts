@@ -155,7 +155,7 @@ test.describe('Log Viewer', () => {
   });
 
   test('a failed export shows its error in the window', async ({ page }) => {
-    await page.route('**/logs/export?*', (route) => route.fulfill({ status: 429, body: 'export rate limit exceeded, try again later' }));
+    await page.route('**/logs/export?*', (route) => route.fulfill({ status: 429, contentType: 'text/plain', body: 'export rate limit exceeded, try again later' }));
     await page.goto('/logs');
     await page.getByRole('button', { name: 'Export' }).first().click();
     await page.getByRole('dialog').getByRole('button', { name: 'Export' }).click();
@@ -269,8 +269,10 @@ test.describe('Log Viewer', () => {
   });
 
   test('an ended session is told', async ({ page }) => {
+    await mockLogs(page, []);
     await page.goto('/logs');
     await expect(page.locator('#logs-tbody')).toContainText('No logs found');
+    await page.unroute('**/logs/data?*');
     await page.context().clearCookies();
     await page.selectOption('#logs-level-filter', 'error');
     await expect(page.locator('#logs-tbody')).toContainText('Your session has ended. Sign in again.');
@@ -354,6 +356,23 @@ test.describe('Log Viewer', () => {
       await expect(page.locator(rows)).toHaveCount(50);
     });
 
+    test('switched on from a later page, a failure does not leave its rows under page 1', async ({ page }) => {
+      let failing = false;
+      await page.route('**/logs/data?*', (route) =>
+        failing
+          ? route.fulfill({ status: 504, contentType: 'text/html', body: '<html>gateway</html>' })
+          : route.fulfill({ json: { items: entries, total: 100, page: 1, per_page: 50, total_pages: 2 } })
+      );
+      await page.goto('/logs');
+      await expect(page.locator(rows)).toHaveCount(50);
+      await page.locator('#logs-pagination nav button').last().click();
+      await expect(page.locator('#logs-pagination')).toContainText('Showing 51 to 100');
+      failing = true;
+      await page.getByRole('button', { name: 'Paused' }).click();
+      await expect(page.locator(rows)).toHaveCount(1);
+      await expect(page.locator(rows)).toHaveText('The server could not complete the request. Please try again.');
+    });
+
     test('stops after an error and keeps the list', async ({ page }) => {
       await goLive(page);
       let failed = 0;
@@ -402,5 +421,10 @@ test('an account without a project is told so', async ({ page, loginAsViewer }) 
   await loginAsViewer();
   await expect(page.getByText('Your account has no project yet.')).toBeVisible();
   await page.goto('/logs');
+  await expect(page.locator('#logs-tbody')).toContainText('Your account has no project yet.');
+  await page.route('**/logs/data?*', (route) => route.fulfill({ status: 403, body: 'no access to project' }));
+  const refused = page.waitForResponse('**/logs/data?*');
+  await page.reload();
+  await refused;
   await expect(page.locator('#logs-tbody')).toContainText('Your account has no project yet.');
 });

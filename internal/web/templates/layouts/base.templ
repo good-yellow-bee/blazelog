@@ -44,13 +44,14 @@ templ Base(title string, user *session.Session, csrfToken string, cspNonce strin
 					}
 					if (res.ok) return res;
 					if (res.status === 403) {
-						throw new Error('You are not allowed to do this.');
+						throw Object.assign(new Error('You are not allowed to do this.'), { status: 403 });
 					}
 					const text = await res.text();
+					const type = res.headers.get('Content-Type') || '';
 					let message = '';
-					if ((res.headers.get('Content-Type') || '').includes('json')) {
+					if (type.includes('json')) {
 						message = JSON.parse(text).error?.message;
-					} else if (res.status < 500 || res.status === 504) {
+					} else if (type.includes('text/plain') && (res.status < 500 || res.status === 504)) {
 						message = text.trim();
 					}
 					throw new Error(message || 'The server could not complete the request. Please try again.');
