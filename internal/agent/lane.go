@@ -134,12 +134,13 @@ func sortEntries(cfg *Config, bufCfg buffer.Config, lanes []*lane) ([]*lane, err
 	}
 	own := lanes[0]
 	ownFile := filepath.Join(bufCfg.Dir, "project") // the project the own lane had
-	ownBefore := cfg.ProjectID
-	switch data, err := os.ReadFile(ownFile); {
-	case err == nil:
-		ownBefore = strings.TrimSuffix(string(data), "\n")
-	case !errors.Is(err, fs.ErrNotExist):
+	saved, err := os.ReadFile(ownFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return lanes, fmt.Errorf("read the project of the buffer: %w", err)
+	}
+	ownBefore := cfg.ProjectID
+	if err == nil {
+		ownBefore = strings.TrimSuffix(string(saved), "\n")
 	}
 
 	laneOf := func(project string) (*lane, error) {
@@ -167,8 +168,8 @@ func sortEntries(cfg *Config, bufCfg buffer.Config, lanes []*lane) ([]*lane, err
 		if err != nil {
 			return lanes, fmt.Errorf("sort the waiting entries of %s: %w", l, err)
 		}
-		if l != own {
-			continue
+		if l != own || string(saved) == cfg.ProjectID+"\n" {
+			continue // an agent on a full disk has to start too, so nothing is written without need
 		}
 		// Now, before entries of other lanes come in, and after the moved ones are gone for good.
 		if err := own.buffer.Sync(); err != nil {

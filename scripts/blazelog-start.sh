@@ -75,7 +75,11 @@ if [ "$START_AGENT" = "true" ]; then
     if [ "$AGENT_CONFIG" = "configs/agent-local.yaml" ] && [ ! -s data/agent-key ]; then
         blazectl() { ./build/blazelog "$@" --db data/blazelog.db; }
         blazectl project show --name dev > /dev/null 2>&1 || blazectl project create --name dev > /dev/null
-        key=$(blazectl agent create --name dev --project dev 2> /dev/null || blazectl agent renew-key --name dev)
+        if blazectl agent list | grep -q '^[^ ].*  dev  (created '; then # its key file is gone
+            key=$(blazectl agent renew-key --name dev)
+        else
+            key=$(blazectl agent create --name dev --project dev)
+        fi
         (umask 077 && echo "$key" > data/agent-key)
     fi
 

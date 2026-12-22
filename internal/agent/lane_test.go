@@ -322,3 +322,23 @@ func TestSortEntries_StoppedHalfwayKeepsProjects(t *testing.T) {
 		}
 	}
 }
+
+func TestNew_StartsAgainWithoutWriting(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write to any directory")
+	}
+	a := newTestAgent(t, "127.0.0.1:1")
+	for i := range 2 {
+		agent, err := New(&a.cfg)
+		if err != nil {
+			t.Fatalf("start %d: %v", i+1, err)
+		}
+		closeLanes(agent.lanes)
+		if err := os.Chmod(a.cfg.BufferDir, 0500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(a.cfg.BufferDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+}
