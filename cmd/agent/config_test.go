@@ -277,3 +277,10 @@ func TestShippedConfigsLoadWithoutUnknownKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigErrorNamesUnknownKeys(t *testing.T) {
+	_, err := loadConfig(t, "server:\n  address: localhost:9443\n  tls: {certfile: a.crt}\nsources:\n  - {name: a, type: nginx, path: /tmp/a.log}")
+	if err == nil || !strings.Contains(err.Error(), "server.tls.certfile (line 3)") {
+		t.Fatalf("error = %v, want the misspelled key", err)
+	}
+}

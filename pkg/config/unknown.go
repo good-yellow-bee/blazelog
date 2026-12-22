@@ -20,6 +20,14 @@ func UnknownKeys(data []byte, target any) ([]string, error) {
 	return unknownKeys(doc.Content[0], reflect.TypeOf(target), ""), nil
 }
 
+// UnknownKeysHint returns text for the end of an error message that a misspelled key may have caused.
+func UnknownKeysHint(keys []string) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	return "; the config file has unknown keys: " + strings.Join(keys, ", ")
+}
+
 func unknownKeys(node *yaml.Node, t reflect.Type, path string) []string {
 	if node.Kind == yaml.AliasNode {
 		node = node.Alias

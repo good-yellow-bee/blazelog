@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	minKeyLength        = 32
-	minPasswordLength   = 16
-	minBootstrapLength  = 12 // same rule as for every user password
-	minKeyDistinctChars = 8
+	minKeyLength       = 32
+	minPasswordLength  = 16
+	minBootstrapLength = 12
+	minDistinctChars   = 8
 
 	makeKeyHint      = "make one with: openssl rand -base64 32"
 	makePasswordHint = "make one with: openssl rand -base64 24"
@@ -23,7 +23,7 @@ const (
 var placeholderMarkers = []string{
 	"changeme", "changethis", "replaceme", "replacewith", "placeholder", "example",
 	"yourmaster", "yourdb", "yourjwt", "yourcsrf", "yoursecret", "yourpassword", "yourkey",
-	"generatedkey", "devpassword", "strongpassword", "12345678",
+	"generatedkey", "pleasechange", "supersecret", "secretkey", "devpassword", "strongpassword", "12345678",
 }
 
 // unexpandedPattern finds shell text that was stored instead of its result.
@@ -34,11 +34,7 @@ func checkSecrets(cfg *Config) error {
 	var errs []error
 	key := func(name string) {
 		value := os.Getenv(name)
-		problem := secretProblem(value, minKeyLength)
-		if problem == "" && distinctChars(value) < minKeyDistinctChars {
-			problem = "is not random (it repeats a few characters)"
-		}
-		if problem != "" {
+		if problem := secretProblem(value, minKeyLength); problem != "" {
 			errs = append(errs, fmt.Errorf("%s %s; %s", name, problem, makeKeyHint))
 		}
 	}
@@ -64,8 +60,8 @@ func checkSecrets(cfg *Config) error {
 	const bootstrap = "BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD"
 	if value := os.Getenv(bootstrap); value != "" {
 		if problem := secretProblem(value, minBootstrapLength); problem != "" {
-			errs = append(errs, fmt.Errorf("%s %s; %s (if the admin account was created with this value, "+
-				"change its password with: blazectl user passwd --username admin)", bootstrap, problem, makePasswordHint))
+			errs = append(errs, fmt.Errorf("%s %s; %s, or remove it if the admin account exists "+
+				"(and change that account's password if it is this value: blazelog user passwd --username admin)", bootstrap, problem, makePasswordHint))
 		}
 	}
 
@@ -84,6 +80,8 @@ func secretProblem(value string, minLength int) string {
 		return "is a sample value"
 	case len(trimmed) < minLength:
 		return fmt.Sprintf("is too short (%d characters, at least %d needed)", len(trimmed), minLength)
+	case distinctChars(trimmed) < minDistinctChars:
+		return "is not random (it repeats a few characters)"
 	}
 	return ""
 }

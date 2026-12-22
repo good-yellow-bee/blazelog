@@ -111,7 +111,7 @@ func LoadConfig(path string) (*Config, error) {
 	cfg.setDefaults()
 
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("validate config: %w", err)
+		return nil, fmt.Errorf("validate config: %w%s", err, config.UnknownKeysHint(cfg.unknownKeys))
 	}
 
 	return &cfg, nil
