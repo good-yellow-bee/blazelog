@@ -92,7 +92,6 @@ func (c clickhouse) rows(db string) ([]ledger.Row, error) {
 	}
 }
 
-// texts collects every string inside a decoded JSON value.
 func texts(v any, out []string) []string {
 	switch v := v.(type) {
 	case string:
@@ -165,7 +164,6 @@ func (p *process) stop(sig syscall.Signal) {
 	}
 }
 
-// server is the blazelog server under test.
 type server struct {
 	dir, grpc, http string
 	clickhouse      string // address given to the server, normally a proxy
@@ -221,10 +219,8 @@ func (s *server) start() error {
 	return errors.New("server does not listen after 60 s")
 }
 
-// source is one log source of the agent.
 type source struct{ typ, path string }
 
-// agent is the blazelog agent under test.
 type agent struct {
 	dir, server string
 	sources     []source
@@ -263,7 +259,6 @@ func (a *agent) start() error {
 	return err
 }
 
-// tail returns the last part of a log file for an error message.
 func tail(path string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {

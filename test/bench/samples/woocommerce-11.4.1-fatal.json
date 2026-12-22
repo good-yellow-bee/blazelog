@@ -1,0 +1,7 @@
+{
+  "type": "wordpress",
+  "entries": [
+    {"lines": [1, 1], "time": "2026-12-22T19:53:38.000Z", "level": "fatal"},
+    {"lines": [2, 2], "time": "2026-12-22T19:53:38.000Z", "level": "fatal"}
+  ]
+}

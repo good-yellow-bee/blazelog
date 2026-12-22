@@ -1,0 +1,16 @@
+{
+  "type": "nginx",
+  "entries": [
+    {"lines": [1, 1], "time": "2026-12-22T21:34:40.000Z", "level": "error"},
+    {"lines": [2, 2], "time": "2026-12-22T21:34:40.000Z", "level": "error"},
+    {"lines": [3, 3], "time": "2026-12-22T21:34:42.000Z", "level": "info"},
+    {"lines": [4, 4], "time": "2026-12-22T21:34:42.000Z", "level": "info"},
+    {"lines": [5, 5], "time": "2026-12-22T21:34:42.000Z", "level": "info"},
+    {"lines": [6, 6], "time": "2026-12-22T21:34:42.000Z", "level": "error"},
+    {"lines": [7, 7], "time": "2026-12-22T21:34:43.000Z", "level": "error"},
+    {"lines": [8, 8], "time": "2026-12-22T21:34:43.000Z", "level": "error"},
+    {"lines": [9, 9], "time": "2026-12-22T21:34:45.000Z", "level": "error"},
+    {"lines": [10, 10], "time": "2026-12-22T21:35:05.000Z", "level": "error"},
+    {"lines": [11, 11], "time": "2026-12-22T21:35:06.000Z", "level": "warning"}
+  ]
+}

@@ -4,6 +4,7 @@ package main
 
 import (
 	"net"
+	"slices"
 	"sync"
 	"time"
 )
@@ -136,10 +137,5 @@ func (p *proxy) allowed(n int, fromClient bool) int {
 func (p *proxy) closed(c net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, open := range p.conns {
-		if open == c {
-			return false
-		}
-	}
-	return true
+	return !slices.Contains(p.conns, c)
 }

@@ -1,0 +1,1 @@
+{"message":"json msg","context":{"exception":{"class":"RuntimeException","message":"Zażółć gęślą jaźń","code":0,"file":"/w/a.php:4","previous":{"class":"LogicException","message":"prev cause","code":0,"file":"/w/a.php:4"}}},"level":500,"level_name":"CRITICAL","channel":"request","datetime":{"date":"2026-12-22 19:50:37.084612","timezone_type":3,"timezone":"UTC"},"extra":[]}

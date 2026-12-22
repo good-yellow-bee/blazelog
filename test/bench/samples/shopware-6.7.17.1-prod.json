@@ -1,0 +1,10 @@
+{
+  "type": "magento",
+  "entries": [
+    {"lines": [1, 1], "time": "2026-12-22T19:58:45.017Z", "level": "fatal", "class": "Doctrine\\DBAL\\Exception\\TableNotFoundException", "file": "/var/www/html/vendor/doctrine/dbal/src/Driver/API/MySQL/ExceptionConverter.php", "line": 51},
+    {"lines": [2, 2], "time": "2026-12-22T19:58:45.078Z", "level": "fatal", "class": "Doctrine\\DBAL\\Exception\\TableNotFoundException", "file": "/var/www/html/vendor/doctrine/dbal/src/Driver/API/MySQL/ExceptionConverter.php", "line": 51},
+    {"lines": [3, 3], "time": "2026-12-22T19:58:46.563Z", "level": "fatal", "class": "Doctrine\\DBAL\\Exception\\TableNotFoundException", "file": "/var/www/html/vendor/doctrine/dbal/src/Driver/API/MySQL/ExceptionConverter.php", "line": 51},
+    {"lines": [4, 4], "time": "2026-12-22T19:58:47.124Z", "level": "fatal", "class": "Shopware\\Storefront\\Controller\\Exception\\StorefrontException", "file": "/var/www/html/vendor/shopware/storefront/Resources/views/storefront/layout/breadcrumb.html.twig", "line": 20},
+    {"lines": [5, 5], "time": "2026-12-22T19:58:48.634Z", "level": "fatal", "class": "Symfony\\Component\\Console\\Exception\\NamespaceNotFoundException", "file": "/var/www/html/vendor/symfony/console/Application.php", "line": 695}
+  ]
+}

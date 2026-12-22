@@ -1,0 +1,9 @@
+{
+  "type": "magento",
+  "entries": [
+    {"lines": [1, 1], "time": "2026-12-22T21:30:02.000Z", "level": "fatal", "class": "RuntimeException", "file": "/capture/magento.php", "line": 17},
+    {"lines": [2, 2], "time": "2026-12-22T21:30:02.000Z", "level": "fatal", "class": "RuntimeException", "file": "/capture/magento.php", "line": 17},
+    {"lines": [3, 7], "time": "2026-12-22T21:30:02.000Z", "level": "fatal", "class": "RuntimeException", "file": "/capture/magento.php", "line": 17},
+    {"lines": [8, 12], "time": "2026-12-22T21:30:02.000Z", "level": "fatal", "class": "RuntimeException", "file": "/capture/magento.php", "line": 17}
+  ]
+}

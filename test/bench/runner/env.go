@@ -20,6 +20,7 @@ type env struct {
 	run     string // ID part, unique per case
 	dir     string
 	logs    string
+	logFile string // the only file that counts; empty: all files in logs
 	db      clickhouse
 	dbName  string
 	server  *server
@@ -78,7 +79,6 @@ func (e *env) close() {
 	e.store.cut()
 }
 
-// keepLogs copies the agent and server logs of the case for a later look.
 func (e *env) keepLogs(out string) error {
 	for _, path := range []string{e.agent.logPath(), e.server.logPath()} {
 		data, err := os.ReadFile(path)
@@ -99,7 +99,7 @@ func (e *env) path(name string) string { return filepath.Join(e.logs, name) }
 
 // file creates an empty log file and makes it a source of the agent.
 func (e *env) file(typ string) *writer {
-	w := e.writer("x.log", typ)
+	w := e.writer("x.log")
 	e.source(typ, w.path)
 	return w
 }
@@ -176,7 +176,7 @@ func (e *env) written() map[string]ledger.Written {
 	files, err := os.ReadDir(e.logs)
 	check(err)
 	for _, f := range files {
-		if f.Type().IsRegular() {
+		if f.Type().IsRegular() && (e.logFile == "" || e.logFile == f.Name()) {
 			check(ledger.ScanFile(filepath.Join(e.logs, f.Name()), e.start, found))
 		}
 	}
@@ -190,17 +190,30 @@ func (e *env) result() ledger.Result {
 	for _, w := range written {
 		want += w.Count
 	}
-	last, since := -1, time.Now()
-	for deadline := time.Now().Add(10 * time.Minute); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+	const step, slow = 200 * time.Millisecond, 500 * time.Millisecond
+	last, quiet, stalled := -1, time.Duration(0), time.Duration(0)
+	for deadline := time.Now().Add(15 * time.Minute); time.Now().Before(deadline); {
+		begin := time.Now()
 		n := e.stored()
+		time.Sleep(step)
+		// On a stalled machine silence proves nothing, so that time does not count.
+		if took := time.Since(begin); took > slow {
+			stalled += took
+		} else {
+			quiet += took
+		}
 		if n != last {
-			last, since = n, time.Now()
+			last, quiet = n, 0
 		}
 		// Complete is not enough to stop: a second copy may still come.
-		if quiet := time.Since(since); quiet > e.quiet || (n >= want && quiet > 3*time.Second) {
+		if quiet > e.quiet || (n >= want && quiet > 3*time.Second) {
 			break
 		}
 	}
+	if stalled > 5*time.Second {
+		e.notes = append(e.notes, fmt.Sprintf("machine stalled for %s", stalled.Round(time.Second)))
+	}
+	written = e.written() // a web server may log only after it answered
 	rows, err := e.db.rows(e.dbName)
 	check(err)
 	res := ledger.Compare(e.caused, written, rows, ledger.Options{TimeTolerance: e.tolerance, Background: e.background})

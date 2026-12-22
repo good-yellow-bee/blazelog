@@ -23,9 +23,9 @@ const (
 	accessTime  = "02/Jan/2006:15:04:05 -0700"
 )
 
-func withTrace(head string, id string) string { return head + "\n" + fmt.Sprintf(trace, id) }
+func withTrace(head, id string) string { return head + "\n" + fmt.Sprintf(trace, id) }
 
-func magento(id string, t time.Time) string { return magentoText("simple entry")(id, t) }
+var magento = magentoText("simple entry")
 
 func magentoText(text string) format {
 	return func(id string, t time.Time) string {
@@ -50,10 +50,9 @@ type writer struct {
 	f      *os.File
 }
 
-var defaultFormats = map[string]format{"magento": magento}
-
-func (e *env) writer(name, typ string) *writer {
-	w := &writer{e: e, path: e.path(name), format: defaultFormats[typ]}
+// writer opens a log file that gets Magento entries until its format is changed.
+func (e *env) writer(name string) *writer {
+	w := &writer{e: e, path: e.path(name), format: magento}
 	w.reopen()
 	return w
 }

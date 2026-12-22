@@ -1,0 +1,2 @@
+*ERROR* 	v9.2.2	2026/12/22 - 20:59:52: Zaż&oacute;łć gęślą
+second line at line 2 in file override/controllers/front/IndexController.php

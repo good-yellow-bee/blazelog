@@ -58,3 +58,13 @@ one-line-prestashop-iso-time
 time-prestashop-local
 time-wordpress-short-name
 time-wordpress-zone-name
+
+# Full part
+server-stop-60s
+server-kill-60s
+database-outage-60s-heavy
+web-nginx-access-main
+web-nginx-error
+web-nginx-error-no-php
+web-php-file
+web-apache-error

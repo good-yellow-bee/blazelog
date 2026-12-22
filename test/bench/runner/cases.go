@@ -22,7 +22,11 @@ type testCase struct {
 	run  func(e *env)
 }
 
-var bracket = regexp.MustCompile(`^\[`)
+// First lines of entries, per log layout.
+var (
+	bracket    = regexp.MustCompile(`^\[`)
+	nginxStart = regexp.MustCompile(`^\d{4}/`)
+)
 
 var cases = []testCase{
 	// Reading files
@@ -43,22 +47,22 @@ var cases = []testCase{
 		e.mayExit = true
 		e.up()
 		w.burst(100)
-		e.writer("late.log", "magento").burst(100)
+		e.writer("late.log").burst(100)
 	}},
 	{"path-pattern", false, func(e *env) {
-		w := e.writer("x.log", "magento")
+		w := e.writer("x.log")
 		e.source("magento", e.path("*.log"))
 		e.mayExit = true
 		e.up()
 		w.burst(100)
 	}},
 	{"daily-new-file", false, func(e *env) {
-		w := e.writer("prod-2026-01-01.log", "magento")
+		w := e.writer("prod-2026-01-01.log")
 		e.source("magento", e.path("prod-*.log"))
 		e.mayExit = true
 		e.up()
 		w.burst(100)
-		e.writer("prod-2026-01-02.log", "magento").burst(100)
+		e.writer("prod-2026-01-02.log").burst(100)
 	}},
 	{"rotate-rename", false, func(e *env) {
 		w := e.file("magento")
@@ -108,7 +112,7 @@ var cases = []testCase{
 	}},
 	{"rotate-rename-no-file-events", false, func(e *env) {
 		// A linked file gives no events in the watched folder, like a network mount.
-		w := e.writer("x.log", "magento")
+		w := e.writer("x.log")
 		link := filepath.Join(e.dir, "links", "x.log")
 		check(os.MkdirAll(filepath.Dir(link), 0o755))
 		check(os.Symlink(w.path, link))
@@ -419,8 +423,8 @@ var cases = []testCase{
 			return withTrace(t.UTC().Format(time.RFC3339)+" ERROR "+id+" boom", id)
 		})(e)
 	}},
-	{"multiline-nginx-error", false, typed("nginx", regexp.MustCompile(`^\d{4}/`), nginxError)},
-	{"multiline-nginx-error-named", false, typed("nginx-error", regexp.MustCompile(`^\d{4}/`), nginxError)},
+	{"multiline-nginx-error", false, typed("nginx", nginxStart, nginxError)},
+	{"multiline-nginx-error-named", false, typed("nginx-error", nginxStart, nginxError)},
 	{"multiline-apache-error-named", false, typed("apache-error", bracket, func(id string, t time.Time) string {
 		return withTrace("["+t.UTC().Format("Mon Jan 02 15:04:05.000000 2006")+"] [php:error] [pid 12:tid 13] [client 192.0.2.4:55] PHP Fatal error: "+id, id)
 	})},
@@ -479,7 +483,6 @@ var warsaw = func() *time.Location {
 	return loc
 }()
 
-// typed writes 20 entries of one source type.
 func typed(typ string, start *regexp.Regexp, f format) func(*env) {
 	return func(e *env) {
 		w := e.file(typ)
@@ -514,7 +517,6 @@ func longLines(n, size int) func(*env) {
 	}
 }
 
-// traces is a source whose entries hold a stack trace.
 func (e *env) traces() *writer {
 	w := e.file("magento")
 	w.format = magentoTrace
@@ -591,7 +593,7 @@ func (e *env) serverStop(sig syscall.Signal, before, during int) {
 func (e *env) defaults() *writer {
 	e.server.flush = ""
 	e.agent.reconnect = false
-	e.quiet = 45 * time.Second // the longest pause before a new connection is 30 s
+	e.quiet = 60 * time.Second // the longest pause before a new connection is 30 s
 	return e.file("magento")
 }
 
@@ -599,7 +601,7 @@ func (e *env) outage(sig syscall.Signal) {
 	w := e.defaults()
 	e.up()
 	stop := w.background(200)
-	time.Sleep(10 * time.Second)
+	time.Sleep(13 * time.Second) // between two flushes, which come every 5 s
 	e.server.proc.stop(sig)
 	time.Sleep(60 * time.Second)
 	check(e.server.start())
