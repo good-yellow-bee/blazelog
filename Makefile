@@ -153,7 +153,7 @@ generate: proto-generate templ-generate web-build
 ## generate-check: Fail if a committed generated file is out of date
 generate-check: generate
 	@git diff --exit-code -- $(GENERATED)
-	@test -z "$$(git status --porcelain -- $(GENERATED))" || { git status --short -- $(GENERATED); exit 1; }
+	@test -z "$$(git ls-files --others -- $(GENERATED))" || { git ls-files --others -- $(GENERATED); exit 1; }
 
 ## check-versions: Fail if a Dockerfile uses another Go version than go.mod
 check-versions:

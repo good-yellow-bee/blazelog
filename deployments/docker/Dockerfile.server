@@ -51,13 +51,14 @@ FROM alpine:3.24
 # Install ca-certificates and create user
 RUN apk add --no-cache ca-certificates tzdata sqlcipher \
     && addgroup -g 65532 nonroot \
-    && adduser -u 65532 -G nonroot -s /sbin/nologin -D nonroot
+    && adduser -u 65532 -G nonroot -s /sbin/nologin -D nonroot \
+    && mkdir /etc/blazelog
 
 # Copy binaries
 COPY --from=builder /blazelog-server /blazelog-server
 COPY --from=builder /blazelog /blazelog
 
-# Copy default config
+# Copy default config (--chmod would also apply to a folder that COPY creates)
 COPY --chmod=644 configs/server.yaml /etc/blazelog/server.yaml
 
 # Create data directory with correct permissions

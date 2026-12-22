@@ -29,12 +29,13 @@ FROM alpine:3.24
 # Install ca-certificates, tzdata, and netcat for health checks
 RUN apk add --no-cache ca-certificates tzdata netcat-openbsd \
     && addgroup -g 1000 blazelog \
-    && adduser -u 1000 -G blazelog -s /bin/sh -D blazelog
+    && adduser -u 1000 -G blazelog -s /bin/sh -D blazelog \
+    && mkdir /etc/blazelog
 
 # Copy binary
 COPY --from=builder /blazelog-agent /usr/local/bin/blazelog-agent
 
-# Copy default config
+# Copy default config (--chmod would also apply to a folder that COPY creates)
 COPY --chmod=644 configs/agent.yaml /etc/blazelog/agent.yaml
 
 # Copy entrypoint script

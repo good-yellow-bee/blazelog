@@ -81,7 +81,9 @@ jobs:
           cache-to: type=gha,mode=max,scope=agent
 
       - name: Start agent image
-        run: docker run --rm blazelog-agent:scan version
+        run: |
+          docker run --rm blazelog-agent:scan version
+          docker run --rm --entrypoint cat blazelog-agent:scan /etc/blazelog/agent.yaml
 
       - name: Scan agent image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
