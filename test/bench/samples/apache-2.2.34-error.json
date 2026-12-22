@@ -1,0 +1,26 @@
+{
+  "type": "apache",
+  "entries": [
+    {"lines": [1, 1], "time": "2026-12-22T22:10:45.000Z", "level": "warning"},
+    {"lines": [2, 2], "time": "2026-12-22T22:10:45.000Z", "level": "info"},
+    {"lines": [3, 3], "time": "2026-12-22T22:10:45.000Z", "level": "info"},
+    {"lines": [4, 4], "time": "2026-12-22T22:10:46.000Z", "level": "info"},
+    {"lines": [5, 5], "time": "2026-12-22T22:10:48.000Z", "level": "error"},
+    {"lines": [6, 6], "time": "2026-12-22T22:10:48.000Z", "level": "error"},
+    {"lines": [7, 7], "time": "2026-12-22T22:10:48.000Z", "level": "error"},
+    {"lines": [8, 8], "time": "2026-12-22T22:10:48.000Z", "level": "error"},
+    {"lines": [9, 9], "time": "2026-12-22T22:10:48.000Z", "level": "error"},
+    {"lines": [10, 10], "time": "2026-12-22T22:10:49.000Z", "level": "error"},
+    {"lines": [11, 11], "time": "2026-12-22T22:10:49.000Z", "level": "error"},
+    {"lines": [12, 12], "time": "2026-12-22T22:10:49.000Z", "level": "error"},
+    {"lines": [13, 13], "time": "2026-12-22T22:10:49.000Z", "level": "error"},
+    {"lines": [14, 14], "time": "2026-12-22T22:10:49.000Z", "level": "error"},
+    {"lines": [15, 15], "time": "2026-12-22T22:10:49.000Z", "level": "error"},
+    {"lines": [16, 16], "time": "2026-12-22T22:10:51.000Z", "level": "info"},
+    {"lines": [17, 17], "time": "2026-12-22T22:10:51.000Z", "level": "error"},
+    {"lines": [18, 18], "time": "2026-12-22T22:10:51.000Z", "level": "info"},
+    {"lines": [19, 19], "time": "2026-12-22T22:10:51.000Z", "level": "info"},
+    {"lines": [20, 20], "time": "2026-12-22T22:10:52.000Z", "level": "info"},
+    {"lines": [21, 21], "time": "2026-12-22T22:10:53.000Z", "level": "info"}
+  ]
+}

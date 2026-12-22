@@ -51,6 +51,7 @@ Example:
 ```
 
 - `tid` may be missing, as in Apache 2.4.57 and older on Debian.
+- With `LogLevel debug`, the source file comes before the client: `mod_authz_core.c(815): [client ...]`.
 - The time names no zone: set `timezone` of the source, else it is read as UTC.
 - Apache writes an entry on one line, with codes for line breaks (`\n`) and letters outside
   ASCII (`\xc5\xbc`). `message` and `stack_trace` hold the real text, `raw` the line as written.

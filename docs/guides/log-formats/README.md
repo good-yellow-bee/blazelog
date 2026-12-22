@@ -154,16 +154,13 @@ blazectl parse magento /var/www/magento/var/log/system.log
 
 ```bash
 # JSON output
-blazectl parse nginx access.log --format json
-
-# Pretty JSON
-blazectl parse nginx access.log --format json-pretty
+blazectl parse nginx access.log -o json
 
 # Table format
-blazectl parse nginx access.log --format table
+blazectl parse nginx access.log -o table
 
 # Plain text
-blazectl parse nginx access.log --format plain
+blazectl parse nginx access.log -o plain
 ```
 
 ### Tail Mode
@@ -173,7 +170,7 @@ blazectl parse nginx access.log --format plain
 blazectl tail /var/log/nginx/access.log
 
 # With alerts
-blazectl tail /var/log/nginx/access.log --alerts alerts.yaml
+blazectl tail /var/log/nginx/access.log --alert-rules alerts.yaml
 ```
 
 ---

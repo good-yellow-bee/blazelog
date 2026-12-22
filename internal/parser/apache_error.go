@@ -28,9 +28,9 @@ const apacheErrorTimeFormat = "Mon Jan _2 15:04:05 2006"
 func NewApacheErrorParser(opts *Options) *ApacheErrorParser {
 	return &ApacheErrorParser{
 		BaseParser: NewBaseParser(opts),
-		// [timestamp] [module:level] [pid pid:tid tid] (code)reason: [client ip:port] message
+		// [timestamp] [module:level] [pid pid:tid tid] file.c(line): (code)reason: [client ip:port] message
 		// Example: [Sat Oct 10 14:32:52.123456 2020] [core:error] [pid 12345:tid 123456789] [client 192.168.1.1:56789] AH00124: Request exceeded the limit
-		regex24: regexp.MustCompile(`^\[([^\]]+)\] \[([^:\]]*):([^\]]+)\] \[pid (\d+)(?::tid (\d+))?\](?: (\(\d+\)[^\[]*?:))?(?: \[client ([^\]]+)\])? (.+)$`),
+		regex24: regexp.MustCompile(`^\[([^\]]+)\] \[([^:\]]*):([^\]]+)\] \[pid (\d+)(?::tid (\d+))?\](?: (\S+\(\d+\):))?(?: (\(\d+\)[^\[]*?:))?(?: \[client ([^\]]+)\])? (.+)$`),
 		// [timestamp] [level] [client ip] message
 		// Example: [Sat Oct 10 14:32:52 2020] [error] [client 192.168.1.1] File does not exist: /var/www/html/missing.html
 		regex22:    regexp.MustCompile(`^\[([^\]]+)\] \[(\w+)\](?: \[client ([^\]]+)\])? (.+)$`),
@@ -54,9 +54,11 @@ func (p *ApacheErrorParser) ParseWithContext(ctx context.Context, line string) (
 
 	var timestamp, level, client, message string
 	if m := p.regex24.FindStringSubmatch(line); m != nil {
-		timestamp, level, client, message = m[1], m[3], m[7], m[8]
-		if m[6] != "" {
-			message = m[6] + " " + message
+		timestamp, level, client, message = m[1], m[3], m[8], m[9]
+		for _, prefix := range []string{m[7], m[6]} {
+			if prefix != "" {
+				message = prefix + " " + message
+			}
 		}
 		entry.SetField("module", m[2])
 		pid, _ := strconv.Atoi(m[4])

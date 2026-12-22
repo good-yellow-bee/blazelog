@@ -156,7 +156,7 @@ func (s *stream) close() {
 }
 
 // hasHead reports whether f begins with the first line of the marked content.
-func hasHead(f io.ReaderAt, m position.Position) bool {
+func hasHead(f io.ReaderAt, m *position.Position) bool {
 	if m.File.HeadLen <= 0 || m.File.HeadLen > headMax {
 		return false
 	}
@@ -166,7 +166,7 @@ func hasHead(f io.ReaderAt, m position.Position) bool {
 }
 
 // hasContent reports whether f holds the marked content up to its offset.
-func hasContent(f io.ReaderAt, m position.Position) bool {
+func hasContent(f io.ReaderAt, m *position.Position) bool {
 	if m.Offset == 0 {
 		return hasHead(f, m)
 	}
@@ -176,4 +176,10 @@ func hasContent(f io.ReaderAt, m position.Position) bool {
 	tail := make([]byte, m.TailLen)
 	n, _ := f.ReadAt(tail, m.Offset-int64(m.TailLen))
 	return n == m.TailLen && crc32.Checksum(tail, castagnoli) == m.Tail
+}
+
+// holds reports whether f holds everything read from s.
+func holds(f io.ReaderAt, s *stream) bool {
+	m := s.mark()
+	return hasContent(f, &m)
 }
