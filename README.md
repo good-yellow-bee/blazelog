@@ -63,7 +63,7 @@ BlazeLog is a universal log analyzer built in Go that provides real-time streami
 make build
 ```
 
-Note: `blazelog-server` and `blazectl` require SQLCipher (CGO + `-tags sqlcipher`).
+Note: `blazelog-server` and `blazectl` need cgo for SQLite. The database file is not encrypted; see [docs/SECURITY.md](docs/SECURITY.md#encryption-at-rest).
 
 ### Parse logs
 

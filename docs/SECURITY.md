@@ -13,8 +13,8 @@
 └─────────────┘           └────────┬────────────┘              └─────────────┘
                                    │
                          ┌────────▼────────────┐
-                         │  SQLite (SQLCipher) │
-                         │  DB Key AES-256     │
+                         │  SQLite (settings)  │
+                         │  SSH creds AES-256  │
                          └─────────────────────┘
 ```
 
@@ -100,17 +100,24 @@ blazectl cert agent --name agent-hostname
 
 ### Encryption at Rest
 
-| Data Type | Protection |
-|-----------|------------|
+| Data | Protection |
+|------|------------|
 | User passwords | bcrypt hash |
-| SSH keys | AES-256-GCM (master key) |
-| Connection credentials | AES-256-GCM (master key) |
-| SQLite database | SQLCipher AES-256 (database key) |
+| Refresh tokens | SHA-256 hash |
+| SSH credentials saved with `blazectl ssh create` (password, or key file path and passphrase) | AES-256-GCM (master key) |
+| SSH private key files | Not stored in the database; protect the files with permissions and a passphrase |
+| Rest of the SQLite database (user names, emails, projects, alert rules, connection hosts) | Not encrypted by BlazeLog |
 
-### Master Key
+The SQLite database file itself is not encrypted. Protect it, and every backup of it, on the server:
+
+- Keep the data folder on an encrypted disk or volume.
+- Let only the BlazeLog user read it: `chmod 700` on the data folder, `chmod 600` on the database file and its `-wal` and `-shm` files.
+- Encrypt backups before they leave the server.
+
+### Keys
 
 ```bash
-# Generate secure master key
+# Generate a value for each key
 openssl rand -base64 32
 
 # Set as environment variables (not in config files!)
@@ -118,9 +125,8 @@ export BLAZELOG_MASTER_KEY="<generated-key>"
 export BLAZELOG_DB_KEY="<generated-key>"
 ```
 
-`BLAZELOG_MASTER_KEY` encrypts credentials. `BLAZELOG_DB_KEY` encrypts the SQLite database.
-
-**Warning:** Losing either key means losing access to encrypted data.
+- `BLAZELOG_MASTER_KEY` encrypts the SSH credentials listed above. **Warning:** without it they can't be read again.
+- `BLAZELOG_DB_KEY` is required: the server and the `blazectl` commands that use the database refuse to run without it. It is reserved for database encryption and doesn't encrypt the file today.
 
 ### Secrets Management
 
@@ -131,7 +137,7 @@ export BLAZELOG_DB_KEY="<generated-key>"
 | `BLAZELOG_JWT_SECRET` | Environment only | Never logged |
 | `BLAZELOG_CSRF_SECRET` | Environment only | Never logged |
 | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Environment only (first startup) | Never logged |
-| SSH keys | Encrypted files | Decrypted in memory |
+| SSH private keys | Files on the server | Readable only by the BlazeLog user |
 
 ---
 

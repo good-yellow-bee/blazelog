@@ -6,8 +6,8 @@
 
 | Variable | Description | Generation |
 |----------|-------------|------------|
-| `BLAZELOG_MASTER_KEY` | Encryption key for sensitive data | `openssl rand -base64 32` |
-| `BLAZELOG_DB_KEY` | SQLCipher database key | `openssl rand -base64 32` |
+| `BLAZELOG_MASTER_KEY` | Encrypts stored SSH credentials | `openssl rand -base64 32` |
+| `BLAZELOG_DB_KEY` | Required at start; reserved for database encryption, doesn't encrypt the file today | `openssl rand -base64 32` |
 | `BLAZELOG_JWT_SECRET` | JWT signing secret | `openssl rand -base64 32` |
 | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Initial admin password (first startup only) | strong password (min 12 chars) |
 
@@ -271,6 +271,7 @@ database:
 
 - Used for: metadata, users, connections, tokens
 - Good for: development, small deployments
+- The file is not encrypted; see [Encryption at Rest](SECURITY.md#encryption-at-rest)
 
 ### ClickHouse (Production)
 
