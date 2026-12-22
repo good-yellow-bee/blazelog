@@ -211,9 +211,17 @@ func TestClickHouseStorage_Query_SameKeyInOtherProject_Integration(t *testing.T)
 		if err != nil {
 			t.Fatalf("query: %v", err)
 		}
-		if len(result.Entries) != 1 || result.Entries[0].Message != message {
-			t.Errorf("%s: got %d entries, want only its own", project, len(result.Entries))
+		if len(result.Entries) != 1 || result.Entries[0].Message != message || result.Total != 1 {
+			t.Errorf("%s: got %d entries (total %d), want 1 entry with total 1", project, len(result.Entries), result.Total)
 		}
+	}
+
+	pastEnd, err := store.Logs().Query(context.Background(), &LogFilter{ProjectID: "shop-a", Limit: 10, Offset: 100})
+	if err != nil {
+		t.Fatalf("past-end query: %v", err)
+	}
+	if len(pastEnd.Entries) != 0 || pastEnd.Total != 1 || pastEnd.HasMore {
+		t.Errorf("past-end: entries=%d total=%d hasMore=%v, want 0, 1, false", len(pastEnd.Entries), pastEnd.Total, pastEnd.HasMore)
 	}
 }
 

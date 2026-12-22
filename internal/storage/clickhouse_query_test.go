@@ -57,12 +57,34 @@ func TestReadError(t *testing.T) {
 
 func TestCursor_RoundTrip(t *testing.T) {
 	ts := time.Date(2026, 1, 2, 3, 4, 5, 678_000_000, time.UTC)
-	got, ok := parseCursor(formatCursor(ts, "an-id"))
-	if !ok || !got.Timestamp.Equal(ts) || got.ID != "an-id" {
+	id := "11111111-2222-3333-4444-555555555555"
+	got, ok := parseCursor(formatCursor(ts, id))
+	if !ok || !got.Timestamp.Equal(ts) || got.ID != id {
 		t.Errorf("parseCursor() = %+v, %v", got, ok)
 	}
-	if _, ok := parseCursor(""); ok {
-		t.Error("an empty cursor should not parse")
+	for _, invalid := range []string{"", formatCursor(ts, "not-a-uuid"), formatCursor(ts, "")} {
+		if _, ok := parseCursor(invalid); ok {
+			t.Errorf("parseCursor(%q) should fail", invalid)
+		}
+	}
+}
+
+func TestNormalizePage(t *testing.T) {
+	tests := []struct {
+		limit, offset         int
+		wantLimit, wantOffset int
+	}{
+		{0, 0, 100, 0},
+		{-5, -1, 100, 0},
+		{25, -10, 25, 0},
+		{50, 200, 50, 200},
+	}
+	for _, tt := range tests {
+		gotLimit, gotOffset := normalizePage(tt.limit, tt.offset)
+		if gotLimit != tt.wantLimit || gotOffset != tt.wantOffset {
+			t.Errorf("normalizePage(%d, %d) = (%d, %d), want (%d, %d)",
+				tt.limit, tt.offset, gotLimit, gotOffset, tt.wantLimit, tt.wantOffset)
+		}
 	}
 }
 
