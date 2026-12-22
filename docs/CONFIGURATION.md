@@ -231,7 +231,7 @@ A zone written in the log always wins over the setting.
 | nginx and Apache error log | no: set the zone of the server |
 | Magento 2.4, PrestaShop 9, Shopware 6, WooCommerce | yes |
 | WordPress debug.log, PHP error log | yes |
-| Magento 2.3 | no, but Magento always writes UTC: `timezone` is not applied |
+| Magento 2.3 | no, but it always writes UTC: `timezone` counts only with type `auto` |
 | PrestaShop 1.7 and 8, exception file in all versions | no: set the zone of the shop |
 | PHP-FPM log | no: set the zone of the server |
 
