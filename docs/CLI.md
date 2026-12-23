@@ -286,7 +286,7 @@ command again after a minute, or once an agent that was offline is connected aga
 blazectl parse <format> <file> [flags]
 ```
 
-**Formats:** `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `wordpress`, `auto`
+**Formats:** `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, `auto`
 
 **Flags:**
 - `--output`, `-o` — Output format: `table`, `json`, `plain`

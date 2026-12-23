@@ -59,6 +59,7 @@ func TestCompare(t *testing.T) {
 func TestSameText(t *testing.T) {
 	long := strings.Repeat("a", 70_000)
 	const mark = " [cut by blazelog: 10000 bytes left out]"
+	const worker = "[22-Dec-2026 20:50:04] WARNING: [pool www] child 7 said into stderr: "
 	const wrongMark = " [cut by blazelog: 7 bytes left out]"
 	entry := "[1] main.ERROR: " + ID("t", 1) + " order 1234 failed [] []"
 	message := ID("t", 1) + " order 1234 failed"
@@ -76,6 +77,9 @@ func TestSameText(t *testing.T) {
 		{"Apache codes", `[client 192.0.2.1:5] ` + ID("t", 1) + ` za\xc5\xbc "a\\b"\n#0 x\n#1 y`, Row{Raw: `[client 192.0.2.1:5] ` + ID("t", 1) + ` za\xc5\xbc "a\\b"\n#0 x\n#1 y`, Message: ID("t", 1) + ` zaż "a\b"`, Trace: "#0 x\n#1 y"}, true},
 		{"Apache codes, trace cut", `[client 192.0.2.1:5] ` + ID("t", 1) + ` za\xc5\xbc\n#0 x\n#1 y`, Row{Raw: `[client 192.0.2.1:5] ` + ID("t", 1) + ` za\xc5\xbc\n#0 x\n#1 y`, Message: ID("t", 1) + " zaż", Trace: "#0 x"}, false},
 		{"client taken out", "[pid 1] (13)Denied: [client 192.0.2.1:5] AH1: " + ID("t", 1), Row{Raw: "[pid 1] (13)Denied: [client 192.0.2.1:5] AH1: " + ID("t", 1), Message: "(13)Denied: AH1: " + ID("t", 1)}, true},
+		{"wrapped by PHP-FPM", worker + `"PHP message: ` + ID("t", 1) + "\"\n" + worker + `"#0 a"`, Row{Raw: worker + `"PHP message: ` + ID("t", 1) + "\"\n" + worker + `"#0 a"`, Message: ID("t", 1), Trace: "#0 a"}, true},
+		{"wrapped by PHP-FPM, foreign trace", worker + `"PHP message: ` + ID("t", 1) + "\"\n" + worker + `"#0 a"`, Row{Raw: worker + `"PHP message: ` + ID("t", 1) + "\"\n" + worker + `"#0 a"`, Message: ID("t", 1), Trace: "#0 b"}, false},
+		{"HTML codes", "[1] x: " + ID("t", 1) + " Za&oacute;\nb&oacute;", Row{Raw: "[1] x: " + ID("t", 1) + " Za&oacute;\nb&oacute;", Message: ID("t", 1) + " Zaó", Trace: "bó"}, true},
 		{"trace missing", "head\n#0 a", Row{Raw: "head", Message: "head"}, false},
 		{"foreign line in raw", "head\n#0 a", Row{Raw: "head\n#0 a\n#0 other", Message: "head"}, false},
 		{"foreign line in the trace", "head\n#0 a", Row{Raw: "head\n#0 a", Message: "head", Trace: "#0 a\n#0 other"}, false},

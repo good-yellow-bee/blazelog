@@ -15,6 +15,9 @@ func newAutoParser(opts *Options) Parser {
 	p := &autoParser{}
 	for _, registered := range DefaultRegistry.All() {
 		if member, ok := New(registered.Name(), opts); ok {
+			if magento, isMagento := member.(*MagentoParser); isMagento {
+				magento.utc = false // it also reads the lines of other shops
+			}
 			p.parsers = append(p.parsers, member)
 		}
 	}

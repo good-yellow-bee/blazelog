@@ -139,10 +139,13 @@ internal/parser/
 ├── nginx_error.go     # Nginx error log
 ├── apache_access.go   # Apache access log
 ├── apache_error.go    # Apache error log
+├── monolog.go         # Shared by Magento, PrestaShop and Shopware
 ├── magento.go         # Magento Monolog
 ├── prestashop.go      # PrestaShop logs
+├── shopware.go        # Shopware 6 logs
 ├── wordpress.go       # WordPress debug.log
-└── raw.go             # Fallback (raw line)
+├── woocommerce.go     # WooCommerce logs
+└── php.go             # PHP error log and PHP-FPM output
 ```
 
 ### Parser Interface

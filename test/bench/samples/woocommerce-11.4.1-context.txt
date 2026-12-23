@@ -1,0 +1,15 @@
+2026-12-22T22:17:19+00:00 ERROR Płatność odrzucona
+second line CONTEXT: {"order_id":12}
+2026-12-22T22:17:19+00:00 ERROR Simple
+2026-12-22T22:17:19+00:00 NOTICE Quote CONTEXT: {"answer":"he said \"no\""}
+2026-12-22T22:17:19+00:00 NOTICE Backslash CONTEXT: {"class":"App\\Boom","path":"C:\\new"}
+2026-12-22T22:17:19+00:00 WARNING Lines CONTEXT: {"answer":"one\ntwo"}
+2026-12-22T22:17:19+00:00 ERROR Nested CONTEXT: {"body":"{\"a\":\"b \\\"c\\\"\"}"}
+2026-12-22T22:17:19+00:00 ERROR Letters CONTEXT: {"name":"Zażółć"}
+2026-12-22T22:17:19+00:00 ERROR Not UTF-8 CONTEXT: {"name":"a?b"}
+2026-12-22T22:17:19+00:00 ERROR Trace of Boom: x in /srv/x.php:3
+Stack trace:
+#0 {main}
+2026-12-22T22:17:19+00:00 ERROR Backtrace CONTEXT: {"backtrace":[{"file":"/var/www/html/wp-content/mu-plugins/bench.php","line":30,"function":"error","class":"WC_Logger","type":"->"},{"file":"/var/www/html/wp-includes/class-wp-hook.php","line":369,"function":"{closure}"},{"file":"/var/www/html/wp-includes/class-wp-hook.php","line":393,"function":"apply_filters","class":"WP_Hook","type":"->"},{"file":"/var/www/html/wp-includes/plugin.php","line":528,"function":"do_action","class":"WP_Hook","type":"->"},{"file":"/var/www/html/wp-settings.php","line":829,"function":"do_action"},{"file":"/var/www/html/wp-config.php","line":139,"args":["/var/www/html/wp-settings.php"],"function":"require_once"},{"file":"/var/www/html/wp-load.php","line":50,"args":["/var/www/html/wp-config.php"],"function":"require_once"},{"file":"/var/www/html/wp-blog-header.php","line":13,"args":["/var/www/html/wp-load.php"],"function":"require_once"},{"file":"/var/www/html/index.php","line":17,"args":["/var/www/html/wp-blog-header.php"],"function":"require"}]}
+2026-12-22T22:17:19+00:00 ERROR Word CONTEXT: in text
+2026-12-22T22:17:19+00:00 ERROR Word CONTEXT: in text CONTEXT: {"a":1}

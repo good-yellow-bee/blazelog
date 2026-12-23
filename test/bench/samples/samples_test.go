@@ -99,7 +99,7 @@ func checkSample(t *testing.T, name string) []checkResult {
 		t.Fatalf("%s.json lists no entries", name)
 	}
 
-	got := collect(t, want.Type, want.Zone, name+".txt")
+	got := collect(t, want.Type, want.Zone, name+".txt", false) // compared word for word
 	lines := strings.Split(strings.ReplaceAll(string(text), "\r\n", "\n"), "\n")
 
 	// One result per check, holding the first difference.
@@ -145,7 +145,7 @@ func checkSample(t *testing.T, name string) []checkResult {
 }
 
 // collect reads the whole file as the agent does with a source of this type.
-func collect(t *testing.T, typ, zone, file string) []*models.LogEntry {
+func collect(t *testing.T, typ, zone, file string, masking bool) []*models.LogEntry {
 	t.Helper()
 	path, err := filepath.Abs(file)
 	if err != nil {
@@ -155,7 +155,6 @@ func collect(t *testing.T, typ, zone, file string) []*models.LogEntry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	masking := false // the samples are compared word for word
 	c, err := agent.NewCollector(&agent.SourceConfig{Name: "sample", Type: typ, Path: path, Location: location, Masking: &masking}, nil, nil)
 	if err != nil {
 		t.Fatalf("%s: %v", file, err)
