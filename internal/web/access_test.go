@@ -234,7 +234,7 @@ func newWebAccessFixture(t *testing.T) *webAccessFixture {
 }
 
 func (f *webAccessFixture) get(path, actor string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
 	if actor != "" {
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: f.sessions[actor]})
 	}
@@ -467,7 +467,7 @@ func TestAccess_WebLogsStream(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
-			req := httptest.NewRequest(http.MethodGet, "/logs/stream"+tt.query, nil).WithContext(ctx)
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/logs/stream"+tt.query, nil)
 			if tt.actor != "" {
 				req.AddCookie(&http.Cookie{Name: "session_id", Value: f.sessions[tt.actor]})
 			}
