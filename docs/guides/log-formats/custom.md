@@ -1,6 +1,31 @@
 # Custom Log Formats
 
-BlazeLog can handle custom log formats using auto-detection.
+Describe your own format under `parsers`, or let BlazeLog detect a known one.
+
+---
+
+## Your Own Format
+
+```yaml
+# agent.yaml
+parsers:
+  - name: "myapp"
+    pattern: '^(?P<timestamp>\S+ \S+) (?P<level>\w+) (?P<message>.*)$'
+    start_pattern: '^\d{4}-\d{2}-\d{2} '         # first line of an entry; the others are its trace
+    timestamp_format: "2006-01-02 15:04:05"      # Go layout (default: RFC 3339)
+    level_field: "level"
+    message_field: "message"
+
+sources:
+  - name: "myapp"
+    path: "/var/log/myapp/*.log"
+    type: "myapp"
+    timezone: "Europe/Warsaw"                    # for times that name no zone (default: UTC)
+```
+
+For logs with one JSON object per line set `json_mode: true` instead of `pattern`. Further
+settings: `timestamp_field` (default `timestamp`), `level_mapping`, `default_level` (default
+`info`), `labels`.
 
 ---
 
@@ -17,28 +42,13 @@ sources:
     follow: true
 ```
 
-### How It Works
-
-1. BlazeLog reads log lines
-2. Each built-in parser tests the line format
-3. If a parser matches, it's used for that file
-4. If no parser matches, raw lines are forwarded
-
-### Detection Order
-
-1. Magento (Monolog format)
-2. PrestaShop (Monolog format)
-3. WordPress (PHP error format)
-4. Nginx Access (combined/common)
-5. Nginx Error
-6. Apache Access (CLF/combined)
-7. Apache Error
+See [Auto-Detection](README.md#auto-detection) for the order of the parsers.
 
 ---
 
 ## Syslog Format
 
-Standard syslog is partially supported via auto-detection:
+Syslog has no parser of its own; its lines are kept as they are:
 
 ```
 Jan 15 10:30:00 hostname program[pid]: message
@@ -57,7 +67,7 @@ sources:
 
 ## JSON Logs
 
-Structured JSON logs work with auto-detection:
+JSON lines without a parser are kept as they are:
 
 ```json
 {"timestamp":"2024-01-15T10:30:00Z","level":"error","message":"Something failed"}

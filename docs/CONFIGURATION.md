@@ -193,9 +193,10 @@ sources:
     follow: true
 
   - name: "nginx-error"
-    type: "nginx"
+    type: "nginx-error"
     path: "/var/log/nginx/error.log"
     follow: true
+    timezone: "Europe/Warsaw"  # zone of times that do not name one (default: UTC)
 
   # A path pattern: new files, such as one per day, are picked up while running
   - name: "prestashop"
@@ -209,6 +210,42 @@ labels:
   project: "my-project"
   team: "ops"
 ```
+
+### Source Types
+
+| `type` | Reads | Stored `type` |
+|--------|-------|---------------|
+| `nginx` | access or error log, told apart line by line | `nginx` |
+| `nginx-access`, `nginx-error` | only that log | `nginx` |
+| `apache` | access or error log, told apart line by line | `apache` |
+| `apache-access`, `apache-error` | only that log | `apache` |
+| `magento` | `var/log/*.log` | `magento` |
+| `prestashop` | `var/logs/*.log` | `prestashop` |
+| `wordpress` | `wp-content/debug.log` | `wordpress` |
+| `auto` | any of these, told apart entry by entry | that of the format |
+| a name from `parsers` | your own format | `unknown` |
+
+The agent does not start with another name. Text that does not fit the type is kept with level
+`unknown`. Name the type where you know it: some formats look the same, so `auto` takes a
+PrestaShop log for a Magento one and an Apache access log for an nginx one. Fields per format:
+[Log Formats Guide](guides/log-formats/README.md).
+
+### Time Zones
+
+Some logs hold local time without its zone. `timezone` says which one it is; the default is
+`UTC`, whatever the zone of the machine. Use a name such as `Europe/Warsaw`, which follows
+summer time, or `Local` for the zone the agent itself runs in (in a container usually UTC).
+A zone written in the log always wins over the setting.
+
+| Log | Zone in the log |
+|-----|-----------------|
+| nginx and Apache access log | yes |
+| nginx and Apache error log | no: set the zone of the server |
+| Magento 2.4 | yes |
+| Magento 2.3 | no, Magento writes UTC: keep the default |
+
+In the hour that repeats when summer time ends, a time without a zone is ambiguous and may be
+one hour off. A wrong `timezone` name stops the agent at start.
 
 ### How Files Are Read
 
@@ -246,10 +283,9 @@ other. Prefer rotation by rename where the program supports it.
 When the pattern also matches the copies (`app.log*`), a file that looks like an unfinished
 copy is read only after it has not grown for 10 seconds.
 
-**Entries of several lines.** For `magento`, `prestashop`, `wordpress` and custom parsers,
-lines that do not start a new entry, such as a stack trace, belong to the entry before them:
-`message` is the first line, `fields.stack_trace` the rest. With other types each line is an
-entry. The last entry of a file is sent after one second without new lines, a last line
+**Entries of several lines.** Lines that do not start a new entry, such as a stack trace,
+belong to the entry before them: `message` is the first line, `fields.stack_trace` the rest.
+An access log line is always an entry of its own. The last entry of a file is sent after one second without new lines, a last line
 without a line end after five; what is added to them later becomes an entry of its own.
 
 **Limits.** `message`, `raw` and `fields.stack_trace` hold at most 65,536 bytes each. Longer
@@ -271,8 +307,6 @@ it yet.
 | `magento` | Magento 2 logs | system.log, exception.log |
 | `prestashop` | PrestaShop logs | var/logs/*.log |
 | `wordpress` | WordPress debug logs | debug.log |
-| `syslog` | Standard syslog format | /var/log/syslog |
-| `json` | JSON-formatted logs | Structured logs |
 | `auto` | Auto-detect format | Any log type |
 
 ---

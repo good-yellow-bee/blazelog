@@ -60,12 +60,15 @@ type ReliabilityConfig struct {
 // SourceConfig defines a log source to collect.
 type SourceConfig struct {
 	Name   string `yaml:"name"`   // source identifier
-	Type   string `yaml:"type"`   // parser type: nginx, apache, magento, prestashop, wordpress
+	Type   string `yaml:"type"`   // a built-in type (see docs/CONFIGURATION.md) or a name from parsers
 	Path   string `yaml:"path"`   // file path or glob pattern
 	Follow bool   `yaml:"follow"` // tail mode (default: true)
 
 	// StartAt is where the first start of the source begins: "end" (default) or "beginning".
 	StartAt string `yaml:"start_at"`
+
+	// Timezone is the zone of timestamps that do not name one, such as "Europe/Warsaw" (default: UTC).
+	Timezone string `yaml:"timezone"`
 }
 
 // LoadConfig loads configuration from a YAML file.
@@ -158,6 +161,9 @@ func (c *Config) Validate() error {
 		case "", "end", agent.StartAtBeginning:
 		default:
 			return fmt.Errorf("sources[%d].start_at must be \"beginning\" or \"end\", not %q", i, src.StartAt)
+		}
+		if _, err := time.LoadLocation(src.Timezone); err != nil {
+			return fmt.Errorf("sources[%d].timezone: %w", i, err)
 		}
 	}
 	return nil

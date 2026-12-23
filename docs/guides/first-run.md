@@ -94,7 +94,7 @@ agent:
 
 sources:
   - name: "app-logs"
-    type: "raw"
+    type: "auto"
     path: "/var/log/app/*.log"
     follow: true
 
@@ -174,7 +174,7 @@ sources:
     follow: true
 
   - name: "app-logs"
-    type: "raw"
+    type: "auto"
     path: "/var/log/app/*.log"
     follow: true
 
@@ -201,7 +201,7 @@ agent:
 
 sources:
   - name: "app-logs"
-    type: "raw"
+    type: "auto"
     path: "/app/logs/*.log"
     follow: true
 

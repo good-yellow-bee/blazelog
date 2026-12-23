@@ -241,6 +241,7 @@ type agent struct {
 	reconnect   bool // reconnect fast, so a short outage does not need a long wait
 	parsers     string
 	startAt     string // empty: the product default
+	timezone    string // of all sources; empty: the product default
 	proc        *process
 }
 
@@ -258,7 +259,7 @@ func (a *agent) start() error {
 	}
 	cfg += a.parsers + "sources:\n"
 	for i, s := range a.sources {
-		cfg += fmt.Sprintf("  - {name: s%d, type: %q, path: %q, follow: true, start_at: %q}\n", i, s.typ, s.path, a.startAt)
+		cfg += fmt.Sprintf("  - {name: s%d, type: %q, path: %q, follow: true, start_at: %q, timezone: %q}\n", i, s.typ, s.path, a.startAt, a.timezone)
 	}
 	path := filepath.Join(a.dir, "agent.yaml")
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {

@@ -262,6 +262,7 @@ var cases = []testCase{
 	}},
 	{"database-outage", false, func(e *env) {
 		w := e.file("magento")
+		e.quiet = storeRetry
 		e.up()
 		w.burst(100)
 		e.store.cut()
@@ -271,6 +272,7 @@ var cases = []testCase{
 	}},
 	{"database-outage-long", false, func(e *env) {
 		w := e.file("magento")
+		e.quiet = storeRetry
 		e.server.maxBuffer = 2000 // a long outage in short time
 		e.up()
 		e.store.cut()
@@ -280,6 +282,7 @@ var cases = []testCase{
 	}},
 	{"database-outage-server-stop", false, func(e *env) {
 		w := e.file("magento")
+		e.quiet = storeRetry
 		e.up()
 		e.store.cut()
 		w.burst(500)
@@ -383,13 +386,13 @@ var cases = []testCase{
 	{"unreadable-lines", false, func(e *env) {
 		w := e.file("magento")
 		w.age, e.tolerance = 0, time.Minute // such a line has no time of its own
+		e.start = bracket
 		e.up()
-		for range 50 {
-			w.format = func(id string, _ time.Time) string { return "PHP Warning: " + id + " something" }
-			w.burst(1)
-			w.format = magento
-			w.burst(1)
-		}
+		unreadable := func(id string) string { return "PHP Warning: " + id + " something" }
+		w.format = func(id string, _ time.Time) string { return unreadable(id) }
+		w.burst(1) // nothing before it: an entry of its own
+		w.format = func(id string, t time.Time) string { return magento(id, t) + "\n" + unreadable(id) }
+		w.burst(50) // like a trace, it belongs to the entry before it
 	}},
 	{"trace-5000-lines", false, func(e *env) {
 		w := e.traces()
@@ -443,9 +446,12 @@ var cases = []testCase{
 	{"time-nginx-offset", false, typed("nginx", nil, func(id string, t time.Time) string {
 		return strings.Replace(access(id, t), t.UTC().Format(accessTime), t.In(warsaw).Format(accessTime), 1)
 	})},
-	{"time-prestashop-local", false, typed("prestashop", nil, func(id string, t time.Time) string {
-		return "[" + t.In(warsaw).Format(symfonyTime) + "] app.ERROR: " + id + " x [] []"
-	})},
+	{"time-prestashop-local", false, func(e *env) {
+		e.agent.timezone = "Europe/Warsaw"
+		typed("prestashop", nil, func(id string, t time.Time) string {
+			return "[" + t.In(warsaw).Format(symfonyTime) + "] app.ERROR: " + id + " x [] []"
+		})(e)
+	}},
 	{"time-wordpress-utc", false, typed("wordpress", nil, phpWarning(time.UTC, "UTC"))},
 	{"time-wordpress-short-name", false, typed("wordpress", nil, phpWarning(time.FixedZone("CET", 3600), "CET"))},
 	{"time-wordpress-zone-name", false, typed("wordpress", nil, phpWarning(warsaw, "Europe/Warsaw"))},
@@ -598,6 +604,9 @@ func (e *env) serverStop(sig syscall.Signal, before, during int) {
 	e.server.flush = "1s"
 	check(e.server.start())
 }
+
+// storeRetry is longer than the agent waits before it tries again when the server cannot store.
+const storeRetry = 15 * time.Second
 
 // defaults takes the product's own settings instead of the quick ones.
 func (e *env) defaults() *writer {

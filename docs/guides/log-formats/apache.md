@@ -32,7 +32,7 @@ Example:
 
 **Apache 2.4+ format**:
 ```
-[timestamp] [module:level] [pid tid] [client ip:port] message
+[timestamp] [module:level] [pid pid:tid tid] [client ip:port] message
 ```
 
 Example:
@@ -49,6 +49,13 @@ Example:
 ```
 [Mon Jan 15 10:30:00 2024] [error] [client 192.168.1.1] File does not exist: /var/www/html/missing.html
 ```
+
+- `tid` may be missing, as in Apache 2.4.57 and older on Debian.
+- With `LogLevel debug`, the source file comes before the client: `mod_authz_core.c(815): [client ...]`.
+- The time names no zone: set `timezone` of the source, else it is read as UTC.
+- Apache writes an entry on one line, with codes for line breaks (`\n`) and letters outside
+  ASCII (`\xc5\xbc`). `message` and `stack_trace` hold the real text, `raw` the line as written.
+  `message` is the first line, `stack_trace` the rest.
 
 ---
 
@@ -75,7 +82,8 @@ sources:
 
   - name: "apache-error"
     path: "/var/log/apache2/error.log"
-    type: "apache"
+    type: "apache-error"
+    timezone: "Europe/Warsaw"
     follow: true
 
   # CentOS/RHEL
@@ -86,10 +94,11 @@ sources:
 
   - name: "httpd-error"
     path: "/var/log/httpd/error_log"
-    type: "apache"
+    type: "apache-error"
+    timezone: "Europe/Warsaw"
     follow: true
 
-  # Virtual host logs
+  # Virtual host logs: "apache" reads access and error logs
   - name: "vhosts"
     path: "/var/log/apache2/vhosts/*.log"
     type: "apache"
@@ -104,16 +113,18 @@ sources:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `remote_addr` | string | Client IP address |
+| `remote_host` | string | Client IP address |
+| `vhost` | string | `host:port` in front of the line (Debian's `other_vhosts_access.log`) |
 | `ident` | string | RFC 1413 identity (usually "-") |
 | `remote_user` | string | Authenticated user |
 | `method` | string | HTTP method |
 | `request_uri` | string | Request path |
 | `protocol` | string | HTTP protocol |
 | `status` | int | HTTP status code |
-| `body_bytes_sent` | int | Response body size |
+| `bytes_sent` | int | Response size |
 | `http_referer` | string | Referer header (combined) |
 | `http_user_agent` | string | User agent (combined) |
+| `request` | string | A broken request, instead of `method`, `request_uri` and `protocol` |
 
 ### Error Log Fields
 
@@ -122,9 +133,11 @@ sources:
 | `apache_level` | string | Apache error level |
 | `module` | string | Module name (Apache 2.4+) |
 | `pid` | int | Process ID |
-| `tid` | string | Thread ID (Apache 2.4+) |
-| `client` | string | Client IP address |
+| `tid` | int | Thread ID (Apache 2.4+, may be missing) |
+| `client` | string | Client as written, with the port in Apache 2.4 |
+| `client_ip` | string | Client IP address |
 | `client_port` | int | Client port (Apache 2.4+) |
+| `stack_trace` | string | Lines after the first one |
 
 ### Log Level Mapping
 
