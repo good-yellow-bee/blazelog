@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -31,11 +32,20 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() != 2 {
+	if *status {
+		if err := printStatus(os.Stdout, filepath.Join("build", "shops")); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if flag.NArg() != 2 || *only == longCase && (*duration <= 0 || *duration > longestRun || *gap <= 0) {
 		flag.Usage()
 		os.Exit(2)
 	}
 	ok, err := trial(flag.Arg(0), flag.Arg(1))
+	if errors.Is(err, errInterrupted) {
+		os.Exit(3)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -44,22 +54,24 @@ func main() {
 	}
 }
 
+var errInterrupted = errors.New("interrupted")
+
 func trial(platformName, version string) (ok bool, err error) {
 	pattern, err := regexp.Compile("^(?:" + *only + ")$")
 	if err != nil {
 		return false, err
 	}
-	if *only != "" && !slices.ContainsFunc(cases, func(tc testCase) bool { return pattern.MatchString(tc.name) }) {
+	if *only != longCase && strings.Contains(*only, longCase) {
+		return false, fmt.Errorf("%s runs alone", longCase)
+	}
+	if *only != "" && *only != longCase && !slices.ContainsFunc(cases, func(tc testCase) bool { return pattern.MatchString(tc.name) }) {
 		return false, fmt.Errorf("no case matches %q", *only)
 	}
 	repo, err := os.Getwd()
 	if err != nil {
 		return false, err
 	}
-	p, err := loadPlatform(filepath.Join(repo, "test", "shops", platformName))
-	if err != nil {
-		return false, err
-	}
+	folder := filepath.Join("test", "shops", platformName)
 	platformName = strings.ReplaceAll(platformName, "/", "-") // of a folder in a folder
 	name := *prefix + "-" + platformName + strings.ReplaceAll(version, ".", "")
 	root := filepath.Join(repo, "build", "shops")
@@ -68,8 +80,21 @@ func trial(platformName, version string) (ok bool, err error) {
 		return false, err
 	}
 	log.Printf("report and logs: %s", work)
+	source, commit := repo, ""
+	if *only == longCase {
+		// The worktree may change during a day: the run has a copy of one commit.
+		source = filepath.Join(work, "source")
+		if commit, err = freeze(repo, source); err != nil {
+			return false, err
+		}
+		log.Printf("agent, server and shop are of commit %s", commit)
+	}
+	p, err := loadPlatform(filepath.Join(source, folder))
+	if err != nil {
+		return false, err
+	}
 
-	d := &driver{platform: p, work: work, tag: strconv.FormatInt(36+rand.Int64N(36*35), 36), skip: map[string]int64{}}
+	d := &driver{platform: p, work: work, commit: commit, tag: strconv.FormatInt(36+rand.Int64N(36*35), 36), skip: map[string]int64{}}
 	defer func() {
 		d.saveLogs()
 		if !*keep {
@@ -81,7 +106,7 @@ func trial(platformName, version string) (ok bool, err error) {
 		return false, err
 	}
 	log.Print("starting BlazeLog")
-	if d.blazelog, err = installBlazelog(repo, filepath.Join(work, "install"), name+"-log", *port, *subnet, &d.shop.project, p); err != nil {
+	if d.blazelog, err = installBlazelog(source, filepath.Join(work, "install"), name+"-log", *port, *subnet, &d.shop.project, p); err != nil {
 		return false, err
 	}
 	if d.missing, err = missingSources(d.shop, p); err != nil {
@@ -94,6 +119,9 @@ func trial(platformName, version string) (ok bool, err error) {
 		return false, err
 	}
 	time.Sleep(5 * time.Second)
+	if *only == longCase {
+		return d.long(platformName + " " + version)
+	}
 
 	for _, afterAudit := range []bool{false, true} {
 		for _, tc := range cases {

@@ -279,8 +279,10 @@ second without new lines, a last line without a line end after five; what is add
 later becomes an entry of its own.
 
 **Limits.** `message`, `raw` and `fields.stack_trace` hold at most 65,536 bytes each. Longer
-text is cut at a character and ends with `[cut by blazelog: N bytes left out]`. Bytes that
-are not valid UTF-8 are replaced with `�`.
+text is cut at a character and ends with `[cut by blazelog: N bytes left out]`. In a single line
+that long, a value over 1 KiB at the cut that is found only with its end, such as by a pattern
+of your own with an end marker, can partly stay.
+Bytes that are not valid UTF-8 are replaced with `�`.
 
 **Lines that are not understood** are kept with level `unknown` and their raw text. The
 agent logs their number per source.

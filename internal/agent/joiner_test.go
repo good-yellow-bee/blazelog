@@ -12,6 +12,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 )
 
 const testTrace = "Stack trace:\n#0 /app/a.php(12): foo()\n\n#1 {main}"
@@ -201,5 +202,47 @@ func TestSourceLocationAppliesToTimesWithoutZone(t *testing.T) {
 	want := time.Date(2026, 12, 22, 19, 50, 4, 0, time.UTC)
 	if e := <-c.Entries(); e == nil || !e.Timestamp.Equal(want) {
 		t.Errorf("got %v, want time %v", e, want)
+	}
+}
+
+func TestAccessLogSignInNameIsMasked(t *testing.T) {
+	const tail = ` [23/Dec/2026:10:00:00 +0100] "GET /jsmith HTTP/1.1" 200 5 "-" "curl"`
+	for name, line := range map[string]string{
+		"nginx":   "203.0.113.7 - jsmith" + tail,
+		"apache":  "203.0.113.7 ident1 jsmith" + tail,
+		"php-fpm": `203.0.113.7 - jsmith 23/Dec/2026:10:00:00 +0100 "GET /jsmith" 200`,
+	} {
+		entry := models.NewLogEntry()
+		entry.Raw, entry.Message = line, line
+		entry.SetField("remote_user", "jsmith")
+		maskEntry(privacy.Default(), entry, 0)
+		if entry.Fields["remote_user"] != privacy.Name || entry.Message != entry.Raw ||
+			!strings.Contains(entry.Raw, " [name] ") || !strings.Contains(entry.Raw, "GET /jsmith") {
+			t.Errorf("%s: %v, %q, %q", name, entry.Fields, entry.Raw, entry.Message)
+		}
+	}
+}
+
+func TestSignInNameIsMaskedInAccessLinesTheParserRejects(t *testing.T) {
+	const when = "23/Dec/2026:10:00:00 +0100"
+	for typ, line := range map[string]string{
+		"nginx":  "203.0.113.7 - jsmith [" + when + `] shop.example.com "GET / HTTP/1.1" 200 5`,
+		"apache": "shop.example.com 203.0.113.7 - jsmith [" + when + `] "GET / HTTP/1.1" 200 5 1234`,
+		"php":    "203.0.113.7 - jan jsmith " + when + ` "GET /index.php" 200`,
+		"auto":   "203.0.113.7 - jsmith [" + when + `] "GET / HTTP/1.1`,
+	} {
+		entries := collectWithConfig(t, SourceConfig{Name: "web", Type: typ}, line+"\n")
+		if len(entries) != 1 || strings.Contains(entries[0].Raw+entries[0].Message, "jsmith") {
+			t.Errorf("%s: %+v", typ, entries)
+		}
+	}
+	for typ, line := range map[string]string{
+		"nginx": "203.0.113.7 - jsmith [" + when + `] "GET / HTTP/1.1" 200 5 "-" "curl"`,
+		"php":   "203.0.113.7 - jsmith " + when + ` "GET /index.php" 200`,
+	} {
+		entries := collectWithConfig(t, SourceConfig{Name: "web", Type: typ}, line+"\n")
+		if len(entries) != 1 || entries[0].Fields["remote_user"] != privacy.Name || strings.Contains(entries[0].Raw+entries[0].Message, "jsmith") {
+			t.Errorf("%s: %+v", typ, entries)
+		}
 	}
 }

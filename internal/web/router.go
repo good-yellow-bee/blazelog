@@ -19,8 +19,10 @@ func (s *Server) Routes() chi.Router {
 	// Redirect trailing slashes (preserving query string)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
-				newURL := strings.TrimSuffix(r.URL.Path, "/")
+			path := r.URL.EscapedPath() // "%2F" at the end is no slash to drop
+			if path != "/" && strings.HasSuffix(path, "/") {
+				// One leading slash and escaped: "//host" or "/\host" would leave this server.
+				newURL := "/" + strings.Trim(path, "/")
 				if r.URL.RawQuery != "" {
 					newURL += "?" + r.URL.RawQuery
 				}

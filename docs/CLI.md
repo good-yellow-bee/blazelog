@@ -94,7 +94,7 @@ blazelog project delete --name shop-a --server https://logs.example.com --admin-
 | `--ca-file` | CA certificate, when the server's certificate is not from a public CA |
 | `--force` | No confirmation |
 | `--project-id` (`logs erase`), `--id` (`project delete`) | Project ID instead of the name |
-| `--skip-logs` (`project delete`) | Deletes only the project's record, directly in the database file. Its logs can then no longer be erased before their retention ends |
+| `--skip-logs` (`project delete`) | Deletes only the project's record, directly in the database file. Until their retention ends, its logs can then be erased only by text, with `logs erase --project-id` |
 
 Entries that an agent or the server still holds and stores later are not covered: run `logs erase` again after a minute, or once an agent that was offline is connected again.
 

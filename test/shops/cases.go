@@ -373,16 +373,17 @@ func (c *run) agent(args ...string) {
 	must(c.blazelog.compose(append(append([]string{"--profile", "agent"}, args...), "agent")...))
 }
 
+func (c *run) network(verb string) {
+	must(command("", nil, "docker", "network", verb, c.blazelog.name, c.blazelog.container("agent")))
+}
+
 // cut takes the agent off its network for 5 minutes, with 500 errors meanwhile.
 func (c *run) cut(halfway func()) {
-	network := func(verb string) {
-		must(command("", nil, "docker", "network", verb, c.blazelog.name, c.blazelog.container("agent")))
-	}
 	c.patience = 3 * time.Minute
 	begin := time.Now()
-	network("disconnect")
+	c.network("disconnect")
 	func() {
-		defer network("connect")
+		defer c.network("connect")
 		wait := c.meanwhile(500, 6, 4*time.Minute, "exception", "")
 		time.Sleep(2 * time.Minute)
 		halfway()

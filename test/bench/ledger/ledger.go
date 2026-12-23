@@ -245,7 +245,7 @@ func sameLines(written, raw string) bool {
 var messageStart = regexp.MustCompile(`(^|[\]:"][ \t]*|\*\d+ |\b(DEBUG|INFO|NOTICE|WARNING|ERROR|CRITICAL|ALERT|EMERGENCY) )$`)
 
 // messageEnd matches what may follow a whole message in its log line.
-var messageEnd = regexp.MustCompile(`^(\s*$|\s*\n|\s+[\[{]|"\s*(?:$|[,}\n])|"? while |, (client|server|referer|upstream|request): |\s+in /| CONTEXT: )`)
+var messageEnd = regexp.MustCompile(`^(\s*$|\s*\n|\s+(\{["}]|\[[\]\["{])|"\s*(?:$|[,}\n])|"? while |, (client|server|referer|upstream|request): |\s+in /| CONTEXT: )`)
 
 // wholeMessage reports whether the message belongs to the written entry and is not cut.
 func wholeMessage(written, message string) bool {

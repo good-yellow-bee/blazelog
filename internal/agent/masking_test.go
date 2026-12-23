@@ -404,7 +404,7 @@ func TestMaskingWebServerFields(t *testing.T) {
 			query + ` HTTP/1.1", upstream: "http://203.0.113.8:80/pay` + query + `", host: "shop.example.com"`,
 			map[string]string{"client": "[ip]", "server": "shop.example.com"}},
 		{"apache", `2001:db8::7 - jan.kowalski@example.com [22/Dec/2026:22:10:49 +0000] "POST /pay` + query + ` HTTP/1.1" 500 12 "https://shop.example.com/a` + query + `" "x"`,
-			map[string]string{"remote_host": "[ip]", "remote_user": "[email]"}},
+			map[string]string{"remote_host": "[ip]", "remote_user": "[name]"}},
 		{"apache-error", `[Tue Dec 22 22:10:45.642828 2026] [cgid:error] [pid 23:tid 28] [client 203.0.113.7:45614] AH01215: mail to jan.kowalski@example.com failed, referer: https://shop.example.com/a` + query,
 			map[string]string{"client_ip": "[ip]", "client": "[ip]:45614"}},
 		{"apache-error", `[Tue Dec 22 22:10:45.642828 2026] [cgid:error] [pid 23:tid 28] [client 2001:db8::7:45614] AH01215: failed`,
