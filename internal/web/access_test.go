@@ -14,13 +14,15 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
 )
 
 type webInMemoryLogRepo struct {
-	records []*storage.LogRecord
+	storage.LogRepository // methods the access tests don't use
+	records               []*storage.LogRecord
 }
 
 func webMatchesProject(recordProjectID, filterProjectID string, filterProjectIDs []string, includeUnassigned bool) bool {
@@ -136,6 +138,7 @@ func (s *webInMemoryLogStorage) Ping(ctx context.Context) error { return nil }
 func (s *webInMemoryLogStorage) Logs() storage.LogRepository    { return s.repo }
 
 type webAccessFixture struct {
+	server   *Server
 	router   http.Handler
 	sessions map[string]string
 	cleanup  func()
@@ -143,6 +146,10 @@ type webAccessFixture struct {
 
 func newWebAccessFixture(t *testing.T) *webAccessFixture {
 	t.Helper()
+
+	// The rules of the switched off functions are tested too.
+	features.Alerts, features.SSHConnections = true, true
+	t.Cleanup(func() { features.Alerts, features.SSHConnections = false, false })
 
 	dbPath := filepath.Join(t.TempDir(), "blazelog-web-access.db")
 
@@ -243,6 +250,7 @@ func newWebAccessFixture(t *testing.T) *webAccessFixture {
 	webSrv := NewServerWithSessions(store, logStore, "test-csrf-secret-32-bytes-long!!", nil, sessStore, false)
 
 	return &webAccessFixture{
+		server:   webSrv,
 		router:   webSrv.Routes(),
 		sessions: sessions,
 		cleanup:  func() {},

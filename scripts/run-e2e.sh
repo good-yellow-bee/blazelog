@@ -5,6 +5,10 @@
 # Usage: scripts/run-e2e.sh [server-binary] [-- playwright args...]
 # Example: scripts/run-e2e.sh build/blazelog-server
 #          scripts/run-e2e.sh -- --grep "Login"
+#
+# With E2E_CLICKHOUSE (native address, host:port) and E2E_CLICKHOUSE_HTTP (URL)
+# the server stores logs there and the tests with real entries run too. They
+# use the database blazelog_e2e.
 
 set -euo pipefail
 
@@ -78,6 +82,13 @@ export E2E_OPERATOR_PASSWORD="${E2E_OPERATOR_PASSWORD:-Bb2@$(openssl rand -hex 1
 export E2E_VIEWER_PASSWORD="${E2E_VIEWER_PASSWORD:-Cc3#$(openssl rand -hex 12)}"
 export BASE_URL
 
+CLICKHOUSE_CONFIG=""
+if [ -n "${E2E_CLICKHOUSE:-}" ]; then
+    curl -fsS "${E2E_CLICKHOUSE_HTTP:?set it together with E2E_CLICKHOUSE}/" \
+        --data-binary "CREATE DATABASE IF NOT EXISTS blazelog_e2e"
+    CLICKHOUSE_CONFIG="clickhouse: {enabled: true, addresses: [\"${E2E_CLICKHOUSE}\"], database: blazelog_e2e}"
+fi
+
 cat > "$WORK_DIR/server.yaml" <<EOF
 server:
   grpc_address: "127.0.0.1:${GRPC_PORT}"
@@ -92,10 +103,13 @@ metrics:
 database:
   path: "${WORK_DIR}/blazelog.db"
 
+${CLICKHOUSE_CONFIG}
+
 auth:
   jwt_secret_env: "BLAZELOG_JWT_SECRET"
   csrf_secret_env: "BLAZELOG_CSRF_SECRET"
   access_token_ttl: "24h"
+  rate_limit_per_user: 1000
 EOF
 
 BLAZELOG_MASTER_KEY="$master_key" \

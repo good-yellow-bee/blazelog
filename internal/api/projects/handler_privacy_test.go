@@ -226,3 +226,49 @@ func TestFailedDeletionSaysWhetherEntriesAreGone(t *testing.T) {
 		}
 	}
 }
+
+type awayLogRepo struct{ storage.LogRepository }
+
+func (awayLogRepo) CountByProject(context.Context, string) (int64, error) {
+	return 0, errors.New("connection refused")
+}
+
+type awayLogStorage struct {
+	storage.LogStorage
+	pingErr error
+}
+
+func (s awayLogStorage) Ping(context.Context) error  { return s.pingErr }
+func (s awayLogStorage) Logs() storage.LogRepository { return awayLogRepo{} }
+
+func TestLogCountWithoutANumberIsAnError(t *testing.T) {
+	store := &mockStorage{projectRepo: &mockProjectRepository{
+		projects: []*models.Project{{ID: "proj-1", Name: "shop-a"}},
+	}}
+	for name, tt := range map[string]struct {
+		logs   storage.LogStorage
+		status int
+		code   string
+	}{
+		"no log storage": {nil, http.StatusServiceUnavailable, ErrCodeLogStorageNotConfigured},
+		"storage down":   {awayLogStorage{pingErr: errors.New("connection refused")}, http.StatusServiceUnavailable, ErrCodeLogStorageUnavailable},
+		"failed query":   {awayLogStorage{}, http.StatusInternalServerError, errCodeInternalError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("id", "proj-1")
+			req := httptest.NewRequestWithContext(context.WithValue(t.Context(), chi.RouteCtxKey, rctx),
+				http.MethodGet, "/api/v1/projects/proj-1/logs/count", nil)
+			rr := httptest.NewRecorder()
+			NewHandlerWithLogStorage(store, tt.logs).LogCount(rr, req)
+
+			var body errorResponse
+			if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if rr.Code != tt.status || body.Error.Code != tt.code {
+				t.Errorf("status = %d, code = %q, want %d %q", rr.Code, body.Error.Code, tt.status, tt.code)
+			}
+		})
+	}
+}

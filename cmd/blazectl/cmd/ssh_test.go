@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -220,5 +221,22 @@ func TestSSHCommandFlags(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSSHCommandsAreNotAvailable(t *testing.T) {
+	if !sshCmd.Hidden {
+		t.Error("ssh command is listed in the help")
+	}
+	defer rootCmd.SetArgs(nil)
+	for _, args := range [][]string{
+		{"ssh"},
+		{"ssh", "list"},
+		{"ssh", "test", "--name", "web"},
+	} {
+		rootCmd.SetArgs(args)
+		if err := rootCmd.Execute(); err == nil || !strings.Contains(err.Error(), "not available") {
+			t.Errorf("%v: err = %v, want not available", args, err)
+		}
 	}
 }

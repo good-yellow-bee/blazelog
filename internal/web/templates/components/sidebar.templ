@@ -1,7 +1,10 @@
 // internal/web/templates/components/sidebar.templ
 package components
 
-import "github.com/good-yellow-bee/blazelog/internal/web/session"
+import (
+	"github.com/good-yellow-bee/blazelog/internal/features"
+	"github.com/good-yellow-bee/blazelog/internal/web/session"
+)
 
 templ Sidebar(user *session.Session, csrfToken string) {
 	<!-- Mobile menu button -->
@@ -35,7 +38,7 @@ templ Sidebar(user *session.Session, csrfToken string) {
 	<div
 		x-show="$store.sidebar.open"
 		x-cloak
-		@click="$store.sidebar.open = false"
+		@click="$store.sidebar.toggle()"
 		class="fixed inset-0 z-40 bg-black/50 md:hidden"
 		x-transition:enter="transition-opacity ease-linear duration-200"
 		x-transition:enter-start="opacity-0"
@@ -112,69 +115,51 @@ templ Sidebar(user *session.Session, csrfToken string) {
 			</a>
 
 			<!-- Settings Section -->
-			<div class="mt-6 pt-4 border-t border-slate-200/70 dark:border-slate-700/70">
-				<button
-					@click="settingsOpen = !settingsOpen"
-					class="w-full flex items-center justify-between px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70 rounded-lg transition-colors"
-				>
-					<span class="flex items-center">
-						<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+			if features.Alerts || user.Role == "admin" {
+				<div class="mt-6 pt-4 border-t border-slate-200/70 dark:border-slate-700/70">
+					<button
+						@click="settingsOpen = !settingsOpen"
+						class="w-full flex items-center justify-between px-3 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70 rounded-lg transition-colors"
+					>
+						<span class="flex items-center">
+							<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+							</svg>
+							<span class="ml-3">Settings</span>
+						</span>
+						<svg
+							:class="settingsOpen ? 'rotate-90' : ''"
+							class="w-4 h-4 transition-transform duration-200"
+							fill="none"
+							viewBox="0 0 24 24"
+							stroke="currentColor"
+						>
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
 						</svg>
-						<span class="ml-3">Settings</span>
-					</span>
-					<svg
-						:class="settingsOpen ? 'rotate-90' : ''"
-						class="w-4 h-4 transition-transform duration-200"
-						fill="none"
-						viewBox="0 0 24 24"
-						stroke="currentColor"
-					>
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-					</svg>
-				</button>
+					</button>
 
-				<div x-show="settingsOpen" x-collapse x-cloak class="ml-4 mt-2 space-y-1">
-					<a
-						href="/settings/alerts"
-						:class="isActive('/settings/alerts') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'"
-						class="block px-3 py-2 text-sm rounded-lg transition-colors"
-					>
-						Alerts
-					</a>
-					if user.Role == "admin" {
-						<a
-							href="/settings/projects"
-							:class="isActive('/settings/projects') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'"
-							class="block px-3 py-2 text-sm rounded-lg transition-colors"
-						>
-							Projects
-						</a>
-						<a
-							href="/settings/connections"
-							:class="isActive('/settings/connections') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'"
-							class="block px-3 py-2 text-sm rounded-lg transition-colors"
-						>
-							Connections
-						</a>
-						<a
-							href="/settings/users"
-							:class="isActive('/settings/users') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'"
-							class="block px-3 py-2 text-sm rounded-lg transition-colors"
-						>
-							Users
-						</a>
-					}
+					<div x-show="settingsOpen" x-collapse x-cloak class="ml-4 mt-2 space-y-1">
+						if features.Alerts {
+							@settingsLink("/settings/alerts", "Alerts")
+						}
+						if user.Role == "admin" {
+							@settingsLink("/settings/projects", "Projects")
+							if features.SSHConnections {
+								@settingsLink("/settings/connections", "Connections")
+							}
+							@settingsLink("/settings/users", "Users")
+						}
+					</div>
 				</div>
-			</div>
+			}
 		</nav>
 
 		<!-- User section -->
 		<div class="flex-shrink-0 p-4 border-t border-slate-200/70 dark:border-slate-700/70 bg-white/80 dark:bg-slate-800/80">
 			<div class="flex items-center justify-between">
 				<div class="flex items-center min-w-0">
-					<div class="w-8 h-8 bg-teal-600 rounded-full flex items-center justify-center flex-shrink-0">
+					<div class="w-8 h-8 bg-teal-700 rounded-full flex items-center justify-center flex-shrink-0">
 						<span class="text-white text-sm font-medium">
 							{ string(user.Username[0]) }
 						</span>
@@ -199,6 +184,16 @@ templ Sidebar(user *session.Session, csrfToken string) {
 			</div>
 		</div>
 	</aside>
+}
+
+templ settingsLink(path, label string) {
+	<a
+		href={ templ.SafeURL(path) }
+		:class={ "isActive('" + path + "') ? 'bg-teal-600/10 dark:bg-teal-500/20 text-teal-700 dark:text-teal-400 font-medium' : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-700/70'" }
+		class="block px-3 py-2 text-sm rounded-lg transition-colors"
+	>
+		{ label }
+	</a>
 }
 
 templ SidebarScript(cspNonce string) {

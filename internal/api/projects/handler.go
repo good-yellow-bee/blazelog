@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -35,6 +36,15 @@ const (
 	errCodeConflict         = "CONFLICT"
 	errCodeForbidden        = "FORBIDDEN"
 	errCodeInternalError    = "INTERNAL_ERROR"
+)
+
+// countTimeout keeps a storage that stopped answering from holding the delete window.
+const countTimeout = 30 * time.Second
+
+// Error codes of LogCount when log storage is missing or down.
+const (
+	ErrCodeLogStorageNotConfigured = "LOG_STORAGE_NOT_CONFIGURED"
+	ErrCodeLogStorageUnavailable   = "LOG_STORAGE_UNAVAILABLE"
 )
 
 func jsonError(w http.ResponseWriter, status int, code, message string) {
@@ -370,14 +380,21 @@ func (h *Handler) LogCount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var count int64
-	if h.logStorage != nil {
-		count, err = h.logStorage.Logs().CountByProject(ctx, id)
-		if err != nil {
-			log.Printf("project log count error: %v", err)
-			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+	if h.logStorage == nil {
+		jsonError(w, http.StatusServiceUnavailable, ErrCodeLogStorageNotConfigured, "log storage is not configured")
+		return
+	}
+	countCtx, cancel := context.WithTimeout(ctx, countTimeout)
+	defer cancel()
+	count, err := h.logStorage.Logs().CountByProject(countCtx, id)
+	if err != nil {
+		log.Printf("project log count error: %v", err)
+		if !storage.Reachable(ctx, h.logStorage) {
+			jsonError(w, http.StatusServiceUnavailable, ErrCodeLogStorageUnavailable, "log storage cannot be reached, try again later")
 			return
 		}
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
 	}
 
 	jsonOK(w, &LogCountResponse{ProjectID: id, Count: count})

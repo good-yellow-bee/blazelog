@@ -4,6 +4,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"log"
 	"time"
 )
 
@@ -34,6 +35,18 @@ type LogStorage interface {
 
 	// Logs returns the log repository.
 	Logs() LogRepository
+}
+
+// Reachable reports whether the log storage answers, to tell a storage that is
+// down from a failed query.
+func Reachable(ctx context.Context, s LogStorage) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	err := s.Ping(ctx)
+	if err != nil {
+		log.Printf("log storage ping: %v", err)
+	}
+	return err == nil
 }
 
 // LogRepository defines log CRUD operations.

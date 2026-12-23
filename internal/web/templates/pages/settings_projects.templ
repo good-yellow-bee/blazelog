@@ -9,7 +9,7 @@ import (
 
 templ SettingsProjects(user *session.Session, csrfToken string, cspNonce string) {
 	@layouts.Base("Projects", user, csrfToken, cspNonce) {
-		<div x-data="projectsController" x-init="init()" class="space-y-6">
+		<div x-data="projectsController" class="space-y-6">
 			<!-- Header -->
 			<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
 				<div>
@@ -30,8 +30,9 @@ templ SettingsProjects(user *session.Session, csrfToken string, cspNonce string)
 			<!-- Search -->
 			<div class="panel-soft p-4">
 				<div class="max-w-md">
-					<label class="label">Search</label>
+					<label for="projects-search" class="label">Search</label>
 					<input
+						id="projects-search"
 						type="text"
 						x-model="search"
 						@input.debounce.300ms="filterProjects()"
@@ -41,6 +42,8 @@ templ SettingsProjects(user *session.Session, csrfToken string, cspNonce string)
 				</div>
 			</div>
 
+			@components.ErrorText("loadError")
+
 			<!-- Projects Table -->
 			<div class="table-shell overflow-hidden">
 				<!-- Loading state -->
@@ -49,31 +52,31 @@ templ SettingsProjects(user *session.Session, csrfToken string, cspNonce string)
 						<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 						<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
 					</svg>
-					<p class="mt-2 text-slate-500">Loading projects...</p>
+					<p class="mt-2 text-muted">Loading projects...</p>
 				</div>
 
 				<!-- Empty state -->
-				<div x-show="!loading && filteredProjects.length === 0" class="p-8 text-center">
+				<div x-show="!loading && !loadError && filteredProjects.length === 0" class="p-8 text-center">
 					<svg class="mx-auto h-12 w-12 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
 					</svg>
-					<h3 class="mt-2 text-sm font-semibold text-slate-900">No projects found</h3>
-					<p class="mt-1 text-sm text-slate-500">Get started by creating a new project.</p>
+					<h3 class="mt-2 text-sm font-semibold text-ink">No projects found</h3>
+					<p class="mt-1 text-sm text-muted">Get started by creating a new project.</p>
 				</div>
 
 				<!-- Table -->
 				<div x-show="!loading && filteredProjects.length > 0" class="overflow-x-auto">
-					<table class="min-w-full divide-y divide-slate-200/70">
+					<table class="min-w-full divide-y divide-hairline">
 						<thead class="table-head">
 							<tr>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Name</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Description</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Members</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Created</th>
-								<th class="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">Actions</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Name</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Description</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Members</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Created</th>
+								<th class="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted">Actions</th>
 							</tr>
 						</thead>
-						<tbody id="projects-tbody" class="divide-y divide-slate-200/70">
+						<tbody id="projects-tbody" class="divide-y divide-hairline">
 							<!-- Rows rendered by Alpine.js -->
 						</tbody>
 					</table>
@@ -92,6 +95,8 @@ templ SettingsProjects(user *session.Session, csrfToken string, cspNonce string)
 				"deleteProject()",
 				"'Delete Project'",
 				"deleteProjectConfirmText()",
+				"formError",
+				"saving || (logCount === null && !noLogStorage)",
 			)
 		</div>
 
@@ -105,21 +110,23 @@ templ ProjectFormModal() {
 			<div class="space-y-4">
 				<!-- Name -->
 				<div>
-					<label class="label">Name <span class="text-red-500">*</span></label>
+					<label for="project-name" class="label">Name <span class="text-danger">*</span></label>
 					<input
+						id="project-name"
 						type="text"
-						x-model="form.name"
+						x-model="formName"
 						class="input-field"
 						placeholder="Project name"
 					/>
-					<p x-show="errors.name" x-text="errors.name" class="mt-1 text-sm text-red-600"></p>
+					<p x-show="nameError" x-text="nameError" role="alert" class="mt-1 text-sm text-danger"></p>
 				</div>
 
 				<!-- Description -->
 				<div>
-					<label class="label">Description</label>
+					<label for="project-description" class="label">Description</label>
 					<textarea
-						x-model="form.description"
+						id="project-description"
+						x-model="formDescription"
 						class="input-field"
 						rows="3"
 						placeholder="Optional project description"
@@ -127,11 +134,11 @@ templ ProjectFormModal() {
 				</div>
 
 				<!-- Error message -->
-				<div x-show="formError" class="p-3 bg-rose-50 text-rose-700 rounded-md text-sm" x-text="formError"></div>
+				@components.ErrorText("formError")
 			</div>
 		}
 		@components.ModalFooter() {
-			<button type="button" @click="showFormModal = false" class="btn-secondary">Cancel</button>
+			<button type="button" @click="showFormModal = false" :disabled="saving" class="btn-secondary">Cancel</button>
 			<button
 				type="button"
 				@click="saveProject()"
@@ -150,16 +157,16 @@ templ ProjectMembersModal() {
 		@components.ModalBody() {
 			<div class="space-y-4">
 				<!-- Members list -->
-				<div x-show="!loadingMembers && members.length > 0" class="divide-y divide-slate-200/70">
+				<div x-show="!loadingMembers && members.length > 0" class="divide-y divide-hairline">
 					<template x-for="member in members" :key="member.user_id">
 						<div class="py-3 flex items-center justify-between">
 							<div class="flex items-center">
-								<div class="w-8 h-8 bg-teal-600 rounded-full flex items-center justify-center flex-shrink-0">
+								<div class="w-8 h-8 bg-teal-700 rounded-full flex items-center justify-center flex-shrink-0">
 									<span class="text-white text-sm font-medium" x-text="member.username.charAt(0).toUpperCase()"></span>
 								</div>
 								<div class="ml-3">
-									<p class="text-sm font-medium text-slate-900" x-text="member.username"></p>
-									<p class="text-sm text-slate-500" x-text="member.email"></p>
+									<p class="text-sm font-medium text-ink" x-text="member.username"></p>
+									<p class="text-sm text-muted" x-text="member.email"></p>
 								</div>
 							</div>
 							<div class="flex items-center gap-2">
@@ -170,7 +177,7 @@ templ ProjectMembersModal() {
 								></span>
 								<button
 									@click="removeMember(member.user_id)"
-									class="text-rose-600 hover:text-rose-900 text-sm"
+									class="text-danger hover:text-ink text-sm"
 								>
 									Remove
 								</button>
@@ -180,7 +187,7 @@ templ ProjectMembersModal() {
 				</div>
 
 				<!-- Empty members -->
-				<div x-show="!loadingMembers && members.length === 0" class="text-center py-4 text-slate-500 text-sm">
+				<div x-show="!loadingMembers && !formError && members.length === 0" class="text-center py-4 text-muted text-sm">
 					No members yet
 				</div>
 
@@ -193,33 +200,34 @@ templ ProjectMembersModal() {
 				</div>
 
 				<!-- Add member form -->
-				<div class="pt-4 border-t border-slate-200/70">
-					<h4 class="text-sm font-semibold text-slate-900 mb-3">Add Member</h4>
+				<div class="pt-4 border-t border-hairline">
+					<h4 class="text-sm font-semibold text-ink mb-3">Add Member</h4>
 					<div class="flex gap-2">
-						<select x-model="addMemberForm.user_id" class="select-field flex-1">
+						<select x-model="memberUserId" aria-label="User" class="select-field flex-1">
 							<option value="">Select user...</option>
 							<template x-for="u in availableUsers" :key="u.id">
 								<option :value="u.id" x-text="u.username + ' (' + u.email + ')'"></option>
 							</template>
 						</select>
-						<select x-model="addMemberForm.role" class="select-field w-32">
+						<select x-model="memberRole" aria-label="Role in the project" class="select-field w-32">
 							<option value="viewer">Viewer</option>
 							<option value="operator">Operator</option>
 							<option value="admin">Admin</option>
 						</select>
 						<button
 							@click="addMember()"
-							:disabled="!addMemberForm.user_id"
+							:disabled="!memberUserId || saving"
 							class="btn-primary w-auto px-4"
 						>
 							Add
 						</button>
 					</div>
 				</div>
+				@components.ErrorText("formError")
 			</div>
 		}
 		@components.ModalFooter() {
-			<button type="button" @click="showMembersModal = false" class="btn-secondary">Close</button>
+			<button type="button" @click="showMembersModal = false" :disabled="saving" class="btn-secondary">Close</button>
 		}
 	}
 }
@@ -228,13 +236,15 @@ templ ProjectsScript(cspNonce string) {
 	<script nonce={ cspNonce }>
 		document.addEventListener('alpine:init', () => {
 			Alpine.data('projectsController', () => ({
+				...formActions,
+
 				// Data
 				projects: [],
 				filteredProjects: [],
 				members: [],
 				allUsers: [],
 				loading: false,
-				saving: false,
+				loadError: '',
 				loadingMembers: false,
 
 				// Filters
@@ -246,20 +256,15 @@ templ ProjectsScript(cspNonce string) {
 				showDeleteModal: false,
 				selectedProject: null,
 				formTitle: 'Create Project',
-				formError: '',
-				errors: {},
+				logCount: null, // entries of the project to delete, null until known
+				noLogStorage: false,
 
-				// Form data
-				form: {
-					name: '',
-					description: ''
-				},
-
-				// Add member form
-				addMemberForm: {
-					user_id: '',
-					role: 'viewer'
-				},
+				// Fields. The strict build of Alpine binds x-model only to top-level names.
+				formName: '',
+				formDescription: '',
+				nameError: '',
+				memberUserId: '',
+				memberRole: 'viewer',
 
 				get availableUsers() {
 					const memberIds = this.members.map(m => m.user_id);
@@ -275,7 +280,15 @@ templ ProjectsScript(cspNonce string) {
 				},
 
 				deleteProjectConfirmText() {
-					return 'Are you sure you want to delete "' + this.selectedProjectName() + '"? This action cannot be undone.';
+					const question = 'Are you sure you want to delete "' + this.selectedProjectName() + '"? ';
+					if (this.noLogStorage) {
+						return question + 'Log storage is not set up on this server, so its log entries are neither counted nor deleted. This action cannot be undone.';
+					}
+					if (this.logCount === null) {
+						return question + (this.formError ? '' : 'Counting its log entries...');
+					}
+					const entries = this.logCount === 1 ? '1 log entry is' : this.logCount.toLocaleString('en-US') + ' log entries are';
+					return question + entries + ' deleted with it. This action cannot be undone.';
 				},
 
 				init() {
@@ -285,27 +298,22 @@ templ ProjectsScript(cspNonce string) {
 
 				async loadUsers() {
 					try {
-						const res = await csrfFetch('/api/v1/users');
-						if (res.ok) {
-							const data = await res.json();
-							this.allUsers = data.data || [];
-						}
+						const res = await request('/api/v1/users');
+						this.allUsers = (await res.json()).data || [];
 					} catch (e) {
-						console.error('Failed to load users:', e);
+						this.loadError = e.message;
 					}
 				},
 
 				async loadProjects() {
 					this.loading = true;
+					this.loadError = '';
 					try {
-						const res = await csrfFetch('/api/v1/projects');
-						if (res.ok) {
-							const data = await res.json();
-							this.projects = data.data || [];
-							this.filterProjects();
-						}
+						const res = await request('/api/v1/projects');
+						this.projects = (await res.json()).data || [];
+						this.filterProjects();
 					} catch (e) {
-						console.error('Failed to load projects:', e);
+						this.loadError = e.message;
 					} finally {
 						this.loading = false;
 					}
@@ -334,17 +342,17 @@ templ ProjectsScript(cspNonce string) {
 
 					this.filteredProjects.forEach(project => {
 						const tr = document.createElement('tr');
-					tr.className = 'hover:bg-slate-50/70';
+						tr.className = 'hover:bg-subtle';
 
 						// Name cell
 						const tdName = document.createElement('td');
-					tdName.className = 'px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900';
+						tdName.className = 'px-6 py-4 whitespace-nowrap text-sm font-medium text-ink';
 						tdName.textContent = project.name;
 						tr.appendChild(tdName);
 
 						// Description cell
 						const tdDesc = document.createElement('td');
-					tdDesc.className = 'px-6 py-4 text-sm text-slate-500 max-w-xs truncate';
+						tdDesc.className = 'px-6 py-4 text-sm text-muted max-w-xs truncate';
 						tdDesc.textContent = project.description || '-';
 						tr.appendChild(tdDesc);
 
@@ -352,7 +360,7 @@ templ ProjectsScript(cspNonce string) {
 						const tdMembers = document.createElement('td');
 						tdMembers.className = 'px-6 py-4 whitespace-nowrap';
 						const membersBtn = document.createElement('button');
-					membersBtn.className = 'text-teal-700 hover:text-teal-900 text-sm';
+						membersBtn.className = 'text-link hover:text-ink text-sm';
 						membersBtn.textContent = 'Manage';
 						membersBtn.onclick = () => this.openMembers(project);
 						tdMembers.appendChild(membersBtn);
@@ -360,7 +368,7 @@ templ ProjectsScript(cspNonce string) {
 
 						// Created cell
 						const tdCreated = document.createElement('td');
-					tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-slate-500';
+						tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
 						tdCreated.textContent = new Date(project.created_at).toLocaleDateString();
 						tr.appendChild(tdCreated);
 
@@ -369,13 +377,13 @@ templ ProjectsScript(cspNonce string) {
 						tdActions.className = 'px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2';
 
 						const editBtn = document.createElement('button');
-					editBtn.className = 'text-teal-700 hover:text-teal-900';
+						editBtn.className = 'text-link hover:text-ink';
 						editBtn.textContent = 'Edit';
-						editBtn.onclick = () => this.openEdit(project);
+						editBtn.onclick = () => this.openForm(project);
 						tdActions.appendChild(editBtn);
 
 						const delBtn = document.createElement('button');
-						delBtn.className = 'text-red-600 hover:text-red-900';
+						delBtn.className = 'text-danger hover:text-ink';
 						delBtn.textContent = 'Delete';
 						delBtn.onclick = () => this.openDelete(project);
 						tdActions.appendChild(delBtn);
@@ -385,155 +393,99 @@ templ ProjectsScript(cspNonce string) {
 					});
 				},
 
-				resetForm() {
-					this.form = { name: '', description: '' };
-					this.errors = {};
+				openForm(project) {
+					this.selectedProject = project;
+					this.formTitle = project ? 'Edit Project' : 'Create Project';
+					this.formName = project?.name || '';
+					this.formDescription = project?.description || '';
+					this.nameError = '';
 					this.formError = '';
+					this.showFormModal = true;
 				},
 
 				openCreate() {
-					this.resetForm();
-					this.selectedProject = null;
-					this.formTitle = 'Create Project';
-					this.showFormModal = true;
+					this.openForm(null);
 				},
 
-				openEdit(project) {
+				async openDelete(project) {
 					this.selectedProject = project;
-					this.formTitle = 'Edit Project';
-					this.form = {
-						name: project.name,
-						description: project.description || ''
-					};
-					this.errors = {};
 					this.formError = '';
-					this.showFormModal = true;
-				},
-
-				openDelete(project) {
-					this.selectedProject = project;
+					this.logCount = null;
+					this.noLogStorage = false;
 					this.showDeleteModal = true;
+					try {
+						const res = await request(`/api/v1/projects/${project.id}/logs/count`);
+						const count = (await res.json()).data.count;
+						if (this.selectedProject === project) this.logCount = count;
+					} catch (e) {
+						if (this.selectedProject !== project || !this.showDeleteModal) return;
+						if (e.code === 'LOG_STORAGE_NOT_CONFIGURED') {
+							this.noLogStorage = true;
+						} else {
+							this.formError = e.message;
+						}
+					}
 				},
 
 				async openMembers(project) {
 					this.selectedProject = project;
 					this.members = [];
-					this.addMemberForm = { user_id: '', role: 'viewer' };
+					this.memberUserId = '';
+					this.memberRole = 'viewer';
+					this.formError = '';
 					this.showMembersModal = true;
 					await this.loadMembers();
 				},
 
 				async loadMembers() {
-					if (!this.selectedProject) return;
+					const project = this.selectedProject;
 					this.loadingMembers = true;
 					try {
-						const res = await csrfFetch(`/api/v1/projects/${this.selectedProject.id}/users`);
-						if (res.ok) {
-							const data = await res.json();
-							this.members = data.data || [];
-						}
+						const res = await request(`/api/v1/projects/${project.id}/users`);
+						const members = (await res.json()).data || [];
+						if (project === this.selectedProject) this.members = members;
 					} catch (e) {
-						console.error('Failed to load members:', e);
+						if (project === this.selectedProject && this.showMembersModal) this.formError = e.message;
 					} finally {
-						this.loadingMembers = false;
+						if (project === this.selectedProject) this.loadingMembers = false;
 					}
 				},
 
 				async saveProject() {
-					this.errors = {};
+					this.nameError = '';
 					this.formError = '';
-
-					if (!this.form.name.trim()) {
-						this.errors.name = 'Name is required';
+					if (!this.formName.trim()) {
+						this.nameError = 'Name is required';
 						return;
 					}
 
-					this.saving = true;
-					try {
-						const url = this.selectedProject
-							? `/api/v1/projects/${this.selectedProject.id}`
-							: '/api/v1/projects';
-						const method = this.selectedProject ? 'PUT' : 'POST';
-
-						const res = await csrfFetch(url, {
-							method: method,
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify(this.form)
-						});
-
-						if (res.ok) {
-							this.showFormModal = false;
-							this.loadProjects();
-						} else {
-							const data = await res.json();
-							this.formError = data.error?.message || 'Failed to save project';
-						}
-					} catch (e) {
-						this.formError = 'Network error. Please try again.';
-					} finally {
-						this.saving = false;
+					const url = '/api/v1/projects' + (this.selectedProject ? '/' + this.selectedProject.id : '');
+					const body = { name: this.formName, description: this.formDescription };
+					if (await this.submit(url, this.selectedProject ? 'PUT' : 'POST', body)) {
+						this.showFormModal = false;
+						this.loadProjects();
 					}
 				},
 
 				async deleteProject() {
-					if (!this.selectedProject) return;
-
-					try {
-						const res = await csrfFetch(`/api/v1/projects/${this.selectedProject.id}`, {
-							method: 'DELETE'
-						});
-
-						if (res.ok) {
-							this.showDeleteModal = false;
-							this.selectedProject = null;
-							this.loadProjects();
-						} else {
-							const data = await res.json();
-							alert(data.error?.message || 'Failed to delete project');
-						}
-					} catch (e) {
-						alert('Network error. Please try again.');
+					if (await this.submit('/api/v1/projects/' + this.selectedProject.id, 'DELETE')) {
+						this.showDeleteModal = false;
+						this.loadProjects();
 					}
 				},
 
 				async addMember() {
-					if (!this.selectedProject || !this.addMemberForm.user_id) return;
-
-					try {
-						const res = await csrfFetch(`/api/v1/projects/${this.selectedProject.id}/users`, {
-							method: 'POST',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify(this.addMemberForm)
-						});
-
-						if (res.ok) {
-							this.addMemberForm = { user_id: '', role: 'viewer' };
-							await this.loadMembers();
-						} else {
-							const data = await res.json();
-							alert(data.error?.message || 'Failed to add member');
-						}
-					} catch (e) {
-						alert('Network error. Please try again.');
+					const body = { user_id: this.memberUserId, role: this.memberRole };
+					if (await this.submit(`/api/v1/projects/${this.selectedProject.id}/users`, 'POST', body)) {
+						this.memberUserId = '';
+						this.memberRole = 'viewer';
+						await this.loadMembers();
 					}
 				},
 
 				async removeMember(userId) {
-					if (!this.selectedProject) return;
-
-					try {
-						const res = await csrfFetch(`/api/v1/projects/${this.selectedProject.id}/users/${userId}`, {
-							method: 'DELETE'
-						});
-
-						if (res.ok) {
-							await this.loadMembers();
-						} else {
-							const data = await res.json();
-							alert(data.error?.message || 'Failed to remove member');
-						}
-					} catch (e) {
-						alert('Network error. Please try again.');
+					if (await this.submit(`/api/v1/projects/${this.selectedProject.id}/users/${userId}`, 'DELETE')) {
+						await this.loadMembers();
 					}
 				}
 			}));

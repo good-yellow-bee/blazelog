@@ -1,4 +1,4 @@
-import { test, expect, modalByTitle } from '../fixtures/auth';
+import { test, expect, api, modalByTitle } from '../fixtures/auth';
 
 test.describe('Users Settings', () => {
   test.beforeEach(async ({ loginAs }) => {
@@ -46,7 +46,6 @@ test.describe('Users Settings', () => {
     await dialog.locator('input[name="create_user_password"]').fill('StrongPass123!');
     await dialog.locator('select[name="create_user_role"]').selectOption('viewer');
 
-    test.fail(true, 'Create user form inputs do not bind under Alpine CSP build');
     await dialog.locator('button[type="submit"]').click();
     await expect(dialog).not.toBeVisible();
     await expect(page.locator('#users-tbody')).toContainText(username);
@@ -77,5 +76,70 @@ test.describe('Users Settings', () => {
     await expect(resetBtn).toBeVisible();
     await resetBtn.click();
     await expect(modalByTitle(page, 'Reset Password')).toBeVisible();
+  });
+
+  test('shows errors at the form', async ({ page }) => {
+    await page.goto('/settings/users');
+    await page.click('button:has-text("Create User")');
+    const dialog = modalByTitle(page, 'Create User');
+    await dialog.locator('input[name="create_user_username"]').fill('viewer');
+    await dialog.locator('input[name="create_user_email"]').fill('other@example.test');
+    await dialog.locator('input[name="create_user_password"]').fill('short');
+    await dialog.locator('button[type="submit"]').click();
+    await expect(dialog.getByRole('alert')).toHaveText('Password must be at least 12 characters');
+
+    await dialog.locator('input[name="create_user_password"]').fill('StrongPass123!');
+    await dialog.locator('button[type="submit"]').click();
+    await expect(dialog.getByRole('alert')).toHaveText('username already exists');
+  });
+
+  test('edits, resets the password of and deletes a user', async ({ page, request }) => {
+    const username = `e2e_edit_${Date.now()}`;
+    const user = await api(request, 'POST', '/users', {
+      username, email: `${username}@example.test`, password: 'StrongPass123!', role: 'viewer',
+    });
+    await page.goto('/settings/users');
+    const row = page.locator('#users-tbody tr', { hasText: username });
+
+    await row.getByRole('button', { name: 'Edit' }).click();
+    let dialog = modalByTitle(page, 'Edit User');
+    await expect(dialog.getByLabel('Email')).toHaveValue(`${username}@example.test`);
+    await dialog.getByLabel('Role').selectOption('operator');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(row).toContainText('operator');
+    expect((await api(request, 'GET', `/users/${user.id}`)).role).toBe('operator');
+
+    await row.getByRole('button', { name: 'Password' }).click();
+    dialog = modalByTitle(page, 'Reset Password');
+    await dialog.getByLabel('New Password').fill('OtherPass123!');
+    await dialog.getByLabel('Confirm Password').fill('Different123!');
+    await dialog.locator('button[type="submit"]').click();
+    await expect(dialog.getByRole('alert')).toHaveText('Passwords do not match');
+    await dialog.getByLabel('Confirm Password').fill('OtherPass123!');
+    page.once('dialog', (d) => d.accept());
+    await dialog.locator('button[type="submit"]').click();
+    await expect(dialog).not.toBeVisible();
+    const login = await request.post('/api/v1/auth/login', { data: { username, password: 'OtherPass123!' } });
+    expect(login.ok()).toBeTruthy();
+
+    await row.getByRole('button', { name: 'Delete' }).click();
+    await modalByTitle(page, 'Delete User').getByRole('button', { name: 'Delete' }).click();
+    await expect(row).toHaveCount(0);
+  });
+
+  test('a forbidden action shows a message at the form', async ({ page }) => {
+    await page.route('**/api/v1/users', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: 'access denied' } } })
+        : route.continue()
+    );
+    await page.goto('/settings/users');
+    await page.click('button:has-text("Create User")');
+    const dialog = modalByTitle(page, 'Create User');
+    await dialog.locator('input[name="create_user_username"]').fill('someone');
+    await dialog.locator('input[name="create_user_email"]').fill('someone@example.test');
+    await dialog.locator('input[name="create_user_password"]').fill('StrongPass123!');
+    await dialog.locator('button[type="submit"]').click();
+    await expect(dialog.getByRole('alert')).toHaveText('You are not allowed to do this.');
   });
 });
