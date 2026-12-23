@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
 	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/position"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/good-yellow-bee/blazelog/pkg/config"
 )
@@ -47,6 +49,8 @@ type Agent struct {
 
 	entriesChan chan *models.LogEntry
 	batchBuffer []*blazelogv1.LogEntry
+	positions   *position.Store
+	batchEnds   []position.Position // positions of the entries in batchBuffer
 
 	// Metrics for heartbeat status
 	entriesProcessed uint64
@@ -90,9 +94,16 @@ func New(cfg *Config) (*Agent, error) {
 		return nil, fmt.Errorf("create buffer: %w", err)
 	}
 
+	positions, err := position.Open(filepath.Join(bufCfg.Dir, "positions.json"))
+	if err != nil {
+		buf.Close()
+		return nil, err
+	}
+
 	return &Agent{
 		config:      cfg,
 		buffer:      buf,
+		positions:   positions,
 		entriesChan: make(chan *models.LogEntry, 1000),
 		batchBuffer: make([]*blazelogv1.LogEntry, 0, cfg.BatchSize),
 	}, nil
@@ -213,7 +224,15 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 
+	var problems []string
+	for _, c := range a.collectors {
+		if p := c.Problems(); p != "" {
+			problems = append(problems, p)
+		}
+	}
+
 	return &blazelogv1.AgentStatus{
+		Errors:           problems,
 		EntriesProcessed: atomic.LoadUint64(&a.entriesProcessed),
 		BufferSize:       uint64(a.buffer.Len()),
 		ActiveSources:    int32(len(a.collectors)),
@@ -274,7 +293,7 @@ func (a *Agent) onDisconnected(err error) {
 // startCollectors creates and starts all log collectors.
 func (a *Agent) startCollectors(ctx context.Context) error {
 	for _, src := range a.config.Sources {
-		collector, err := NewCollector(src, a.config.Labels)
+		collector, err := NewCollector(src, a.config.Labels, a.positions)
 		if err != nil {
 			return fmt.Errorf("create collector for %s: %w", src.Name, err)
 		}
@@ -333,6 +352,9 @@ func (a *Agent) batchSender(ctx context.Context) {
 
 			protoEntry := ToProtoLogEntry(entry)
 			a.batchBuffer = append(a.batchBuffer, protoEntry)
+			if entry.Position != nil {
+				a.batchEnds = append(a.batchEnds, *entry.Position)
+			}
 
 			if len(a.batchBuffer) >= a.config.BatchSize {
 				a.flushBatch(ctx)
@@ -354,6 +376,8 @@ func (a *Agent) flushBatch(ctx context.Context) {
 
 	batch := a.batchBuffer
 	a.batchBuffer = make([]*blazelogv1.LogEntry, 0, a.config.BatchSize)
+	ends := a.batchEnds
+	a.batchEnds = nil
 
 	// Acquire lock to prevent race with buffer replay in onConnected
 	a.mu.Lock()
@@ -369,12 +393,15 @@ func (a *Agent) flushBatch(ctx context.Context) {
 				// Buffer on failure
 				if err := a.buffer.Write(batch); err != nil {
 					a.logf("buffer write failed: %v", err)
+				} else {
+					a.commit(ends)
 				}
 				// Trigger reconnect
 				a.connMgr.TriggerReconnect()
 				return
 			}
 
+			a.commit(ends)
 			atomic.AddUint64(&a.entriesSent, uint64(len(batch)))
 			a.logf("sent batch of %d entries", len(batch))
 			return
@@ -385,7 +412,15 @@ func (a *Agent) flushBatch(ctx context.Context) {
 	if err := a.buffer.Write(batch); err != nil {
 		a.logf("buffer write failed: %v", err)
 	} else {
+		a.commit(ends)
 		a.logf("buffered %d entries (disconnected)", len(batch))
+	}
+}
+
+// commit saves how far the logs were read, once the entries are safe.
+func (a *Agent) commit(ends []position.Position) {
+	if err := a.positions.Commit(ends...); err != nil {
+		log.Printf("[agent] %v", err)
 	}
 }
 

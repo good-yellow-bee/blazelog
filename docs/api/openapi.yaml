@@ -380,7 +380,10 @@ paths:
     get:
       tags: [Logs]
       summary: Query logs
-      description: Query logs with filters and pagination
+      description: |
+        Query logs with filters and pagination. Entries with equal sort values are ordered by id.
+        The window from start to end is limited by `api.max_query_range` (default 7 days).
+        A query that needs too much memory is answered with 400; narrow the time range or filter.
       parameters:
         - name: start
           in: query

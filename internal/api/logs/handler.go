@@ -39,7 +39,7 @@ const (
 	errCodeInternalError = "INTERNAL_ERROR"
 	errCodeTimeout       = "TIMEOUT"
 	maxFilterLength      = 1000
-	defaultMaxQueryRange = 24 * time.Hour
+	defaultMaxQueryRange = 7 * 24 * time.Hour
 	defaultQueryTimeout  = 10 * time.Second
 	defaultStreamMaxDur  = 30 * time.Minute
 	defaultStreamPoll    = time.Second
@@ -135,11 +135,15 @@ func isTimeoutError(err error) bool {
 }
 
 func handleStorageError(w http.ResponseWriter, err error, contextMsg string) {
+	log.Printf("%s: %v", contextMsg, err)
 	if isTimeoutError(err) {
 		jsonError(w, http.StatusGatewayTimeout, errCodeTimeout, "request timed out")
 		return
 	}
-	log.Printf("%s: %v", contextMsg, err)
+	if errors.Is(err, storage.ErrQueryTooLarge) {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "query needs too much memory, narrow the time range or filter")
+		return
+	}
 	jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 }
 
@@ -283,6 +287,10 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusBadRequest, errCodeBadRequest, "per_page must be between 1 and 1000")
 			return
 		}
+	}
+	if page-1 > math.MaxInt/perPage {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "invalid page number")
+		return
 	}
 
 	// Parse search mode
@@ -740,8 +748,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	// Create SSE writer
 	sse := NewSSEWriter(w, flusher)
 
-	// Track last seen timestamp
-	lastTimestamp := startTime
+	// Position of the last sent entry
+	position := storage.LogPosition{Timestamp: startTime}
 
 	// Heartbeat interval
 	heartbeatInterval := 15 * time.Second
@@ -769,7 +777,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 
 			// Build filter with time range
 			filter := *baseFilter
-			filter.StartTime = lastTimestamp
+			filter.StartTime = position.Timestamp
+			filter.After = &position
 			filter.EndTime = time.Now()
 
 			// Query for new logs
@@ -777,30 +786,25 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 			result, err := h.logStorage.Logs().Query(queryCtx, &filter)
 			cancel()
 			if err != nil {
+				log.Printf("stream query error: %v", err)
 				if isTimeoutError(err) {
 					sse.SendEvent("error", `{"code":"TIMEOUT","message":"stream query timed out"}`)
+				} else if errors.Is(err, storage.ErrQueryTooLarge) {
+					sse.SendEvent("error", `{"code":"BAD_REQUEST","message":"query needs too much memory, narrow the time range or filter"}`)
+					return
 				}
-				log.Printf("stream query error: %v", err)
 				continue
 			}
 
 			// Send new logs
 			for _, entry := range result.Entries {
-				// Skip entries at or before the last sent timestamp
-				if !entry.Timestamp.After(lastTimestamp) {
-					continue
-				}
-
 				resp := recordToResponse(entry)
 				data, _ := json.Marshal(resp)
 				if err := sse.SendEvent("log", string(data)); err != nil {
 					return // Client disconnected
 				}
 
-				// Update last timestamp
-				if entry.Timestamp.After(lastTimestamp) {
-					lastTimestamp = entry.Timestamp
-				}
+				position = storage.LogPosition{Timestamp: entry.Timestamp, ID: entry.ID}
 			}
 
 			// Send heartbeat if needed

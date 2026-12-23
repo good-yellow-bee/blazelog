@@ -110,7 +110,7 @@ type HTTPTLSConfig struct {
 
 // APIConfig contains API query and streaming safety limits.
 type APIConfig struct {
-	MaxQueryRange      string `yaml:"max_query_range"`      // Max allowed query range (default: 24h)
+	MaxQueryRange      string `yaml:"max_query_range"`      // Max allowed query range (default: 168h, 7 days)
 	QueryTimeout       string `yaml:"query_timeout"`        // Per-request storage timeout (default: 10s)
 	StreamMaxDuration  string `yaml:"stream_max_duration"`  // SSE stream max duration (default: 30m)
 	StreamPollInterval string `yaml:"stream_poll_interval"` // SSE polling interval (default: 1s)
@@ -181,7 +181,7 @@ func (c *Config) setDefaults() {
 		c.Server.HTTPAddress = ":8080"
 	}
 	if c.API.MaxQueryRange == "" {
-		c.API.MaxQueryRange = "24h"
+		c.API.MaxQueryRange = "168h"
 	}
 	if c.API.QueryTimeout == "" {
 		c.API.QueryTimeout = "10s"

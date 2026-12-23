@@ -1,0 +1,23 @@
+[2026-12-22T21:32:19.422389+00:00] main.CRITICAL: LogicException: previous cause in /capture/magento.php:17
+Stack trace:
+#0 /capture/magento.php(22): deep('Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 g\xC4\x99\xC5...')
+#1 {main}
+
+Next RuntimeException: Zażółć gęślą jaźń in /capture/magento.php:17
+Stack trace:
+#0 /capture/magento.php(22): deep('Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 g\xC4\x99\xC5...')
+#1 {main} [] []
+[2026-12-22T21:32:19.422756+00:00] main.CRITICAL: LogicException: previous cause in /capture/magento.php:17
+Stack trace:
+#0 /capture/magento.php(22): deep('line one\n\nline ...')
+#1 {main}
+
+Next RuntimeException: line one
+
+line three in /capture/magento.php:17
+Stack trace:
+#0 /capture/magento.php(22): deep('line one\n\nline ...')
+#1 {main} [] []
+[2026-12-22T21:32:19.423038+00:00] main.ERROR: Plain error text [] []
+[2026-12-22T21:32:19.423050+00:00] main.WARNING: With context {"a":{"b":1}} []
+[2026-12-22T21:32:19.423063+00:00] main.INFO: Information [] []

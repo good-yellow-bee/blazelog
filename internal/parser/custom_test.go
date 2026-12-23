@@ -332,6 +332,10 @@ func TestCustomParser_Multiline(t *testing.T) {
 	if entry.Fields["stack_frame_count"] != 2 {
 		t.Errorf("stack_frame_count = %v, want 2", entry.Fields["stack_frame_count"])
 	}
+
+	if entry.Message != "Main error" {
+		t.Errorf("Message = %q, want the first line only", entry.Message)
+	}
 }
 
 func TestRegisterCustomParsers(t *testing.T) {

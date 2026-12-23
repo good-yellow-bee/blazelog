@@ -19,10 +19,15 @@ reliability:
   buffer_dir: "/var/lib/blazelog/buffer"
   buffer_max_size: "100MB"
 
+# Log sources to collect
+# path may be a pattern like "/var/log/app/*.log"; files that appear later are picked up.
+# start_at: where the first start of a source begins, "end" (default, old logs can be huge)
+# or "beginning". After that the agent goes on where it stopped.
 sources:
   - name: "nginx-access"
     type: "nginx"
     path: "/var/log/nginx/access.log"
+    # start_at: "beginning"
 
   # More examples. The file must exist when the agent starts.
   # - name: "magento-system"

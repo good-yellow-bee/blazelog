@@ -66,6 +66,27 @@ labels:
 	}
 }
 
+func TestLoadConfigStartAt(t *testing.T) {
+	for value, ok := range map[string]bool{"beginning": true, "end": true, "start": false} {
+		configFile := filepath.Join(t.TempDir(), "agent.yaml")
+		content := `
+server: {address: "localhost:9443", tls: {enabled: false}}
+sources:
+  - {name: "shop", type: "magento", path: "/var/log/*.log", start_at: "` + value + `"}
+`
+		if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(configFile)
+		if (err == nil) != ok {
+			t.Errorf("start_at %q: error %v", value, err)
+		}
+		if ok && cfg.Sources[0].StartAt != value {
+			t.Errorf("StartAt = %q, want %q", cfg.Sources[0].StartAt, value)
+		}
+	}
+}
+
 func TestLoadConfigDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	configFile := filepath.Join(tmpDir, "agent.yaml")

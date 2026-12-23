@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/good-yellow-bee/blazelog/internal/agent"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 	"github.com/good-yellow-bee/blazelog/pkg/config"
 	"github.com/google/uuid"
@@ -17,12 +18,12 @@ import (
 
 // Config represents the agent configuration.
 type Config struct {
-	Server      ServerConfig                 `yaml:"server"`
-	Agent       AgentConfig                  `yaml:"agent"`
-	Reliability ReliabilityConfig            `yaml:"reliability"`
-	Parsers     []parser.CustomParserConfig  `yaml:"parsers"`
-	Sources     []SourceConfig               `yaml:"sources"`
-	Labels      map[string]string            `yaml:"labels"`
+	Server      ServerConfig                `yaml:"server"`
+	Agent       AgentConfig                 `yaml:"agent"`
+	Reliability ReliabilityConfig           `yaml:"reliability"`
+	Parsers     []parser.CustomParserConfig `yaml:"parsers"`
+	Sources     []SourceConfig              `yaml:"sources"`
+	Labels      map[string]string           `yaml:"labels"`
 
 	unknownKeys []string // keys of the config file that no field reads
 	notFollowed []string // sources with follow: false, which has no effect
@@ -67,6 +68,9 @@ type SourceConfig struct {
 	Type   string `yaml:"type"`   // parser type: nginx, apache, magento, prestashop, wordpress
 	Path   string `yaml:"path"`   // file path or glob pattern
 	Follow bool   `yaml:"follow"` // always on, false has no effect
+
+	// StartAt is where the first start of the source begins: "end" (default) or "beginning".
+	StartAt string `yaml:"start_at"`
 }
 
 // LoadConfig loads configuration from a YAML file.
@@ -180,6 +184,11 @@ func (c *Config) Validate() error {
 		}
 		if src.Type == "" {
 			return fmt.Errorf("sources[%d].type is required", i)
+		}
+		switch src.StartAt {
+		case "", "end", agent.StartAtBeginning:
+		default:
+			return fmt.Errorf("sources[%d].start_at must be \"beginning\" or \"end\", not %q", i, src.StartAt)
 		}
 	}
 	return nil
