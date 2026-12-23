@@ -190,6 +190,10 @@ func TestLogs_SayWhyTheStorageGivesNothing(t *testing.T) {
 			&downLogStorage{queryLogStorage{err: errors.New("connection refused")}},
 			"Log storage cannot be reached.",
 		},
+		"storage not answering": {
+			&downLogStorage{queryLogStorage{err: context.DeadlineExceeded}},
+			"Log storage cannot be reached.",
+		},
 	} {
 		h := NewHandler(nil, tt.store, nil, "csrf")
 		for path, serve := range map[string]http.HandlerFunc{"/logs/data": h.GetLogsData, "/logs/export": h.ExportLogs} {

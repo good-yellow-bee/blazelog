@@ -268,6 +268,13 @@ test.describe('Log Viewer', () => {
     await expect(page.locator('#logs-tbody')).toContainText('list of error');
   });
 
+  test('a storage error is shown instead of an empty list', async ({ page }) => {
+    const message = 'Log storage cannot be reached. Try again later.';
+    await page.route('**/logs/data?*', (route) => route.fulfill({ status: 503, json: { error: { message } } }));
+    await page.goto('/logs');
+    await expect(page.locator('#logs-tbody')).toContainText(message);
+  });
+
   test('an ended session is told', async ({ page }) => {
     await mockLogs(page, []);
     await page.goto('/logs');

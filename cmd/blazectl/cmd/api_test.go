@@ -243,8 +243,23 @@ func TestRedirectIsNotFollowed(t *testing.T) {
 func TestProjectIsDeletedWithoutLogStorage(t *testing.T) {
 	calls := fakeServer(t)
 	projectName, projectID, projectForce, projectSkipLogs = "", "p1", true, false
-	if err := projectDeleteCmd.RunE(projectDeleteCmd, nil); err != nil {
+	stdout, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
 		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = stdout
+	err = projectDeleteCmd.RunE(projectDeleteCmd, nil)
+	os.Stdout = old
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := os.ReadFile(stdout.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(output), "its log entries were not") {
+		t.Errorf("output = %q", output)
 	}
 	if !slices.Contains(*calls, "delete p1") {
 		t.Errorf("server was asked for %q", *calls)

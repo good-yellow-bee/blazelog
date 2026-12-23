@@ -306,7 +306,7 @@ Examples:
 		switch {
 		case errors.As(err, &failure) && failure.code == projects.ErrCodeLogStorageNotConfigured:
 			prompt = fmt.Sprintf("Log storage is not set up on the server, so log entries are neither counted nor deleted. Delete project '%s'? [y/N]: ", project.Name)
-			done = "Project deleted"
+			done = "Project deleted, its log entries were not (log storage is not set up on the server)"
 		case err != nil:
 			return fmt.Errorf("count project logs: %w", err)
 		}

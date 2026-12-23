@@ -360,7 +360,7 @@ func parseIntDefault(s string, def int) int {
 
 const logStorageNotSetUp = "Log storage is not set up on this server. Ask your administrator."
 
-// logStorageError answers in JSON, whose message the pages show whatever the status.
+// logStorageError answers in JSON, because the pages hide the text of a plain 503.
 func logStorageError(w http.ResponseWriter, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
