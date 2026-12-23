@@ -237,6 +237,19 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
+	userID := middleware.GetUserID(ctx)
+	role := middleware.GetRole(ctx)
+	access, err := middleware.GetProjectAccess(ctx, userID, role, h.storage)
+	if err != nil {
+		log.Printf("create alert error: get access: %v", err)
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
+	}
+	if !access.CanAccessProject(req.ProjectID) {
+		jsonError(w, http.StatusForbidden, errCodeForbidden, "no access to project")
+		return
+	}
+
 	// Validate project exists if specified
 	if req.ProjectID != "" {
 		project, err := h.storage.Projects().GetByID(ctx, req.ProjectID)
@@ -413,6 +426,20 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		alert.Enabled = *req.Enabled
 	}
 	if req.ProjectID != "" {
+		if !access.CanAccessProject(req.ProjectID) {
+			jsonError(w, http.StatusForbidden, errCodeForbidden, "no access to project")
+			return
+		}
+		project, err := h.storage.Projects().GetByID(ctx, req.ProjectID)
+		if err != nil {
+			log.Printf("update alert error: check project: %v", err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+			return
+		}
+		if project == nil {
+			jsonError(w, http.StatusBadRequest, errCodeValidationFailed, "project not found")
+			return
+		}
 		alert.ProjectID = req.ProjectID
 	}
 

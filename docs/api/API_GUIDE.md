@@ -59,6 +59,7 @@ Results are in `data`, errors in `error`:
 | 400 | `BAD_REQUEST`, `VALIDATION_FAILED` | The message says what to correct |
 | 401 | `UNAUTHORIZED` | Wrong password, or the token is missing or expired |
 | 403 | `FORBIDDEN` | The role does not allow it, or the account has no access to the project |
+| 403 | `no_project_access` | Non-admin account has no assigned projects (`GET /api/v1/logs`) |
 | 404 | `NOT_FOUND` | No such record |
 | 409 | `CONFLICT` | The name, email or ID is taken |
 | 429 | `RATE_LIMITED` | Too many requests |

@@ -87,6 +87,63 @@ func TestWrappedSource(t *testing.T) {
 	}
 }
 
+func TestNginxErrorLevelsAndExceptionPlace(t *testing.T) {
+	dir := t.TempDir()
+	doc := `
+sources:
+  sw:
+    type: shopware
+    path: /var/log/prod-*.log
+    files: /var/log/prod-*.log*
+    head: '^\[(?P<time>[^\]]+)\] [\w.-]+\.\w+: '
+    layout: "2006-01-02T15:04:05.000000Z07:00"
+    place: true
+  ng:
+    type: nginx-error
+    path: /logs/nginx/error.log
+    files: /logs/nginx/error.log*
+    timezone: Europe/Warsaw
+    head: '^(?P<time>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[\w+\] \d+#\d+: (?:\*\d+ )?'
+    layout: "2006/01/02 15:04:05"
+    levels: {fatal: error}
+outputs: {"": sw, nginx: ng}
+kinds:
+  exception: {output: fatal}
+`
+	if err := os.WriteFile(filepath.Join(dir, "platform.yaml"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadPlatform(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := p.levels("exception", "nginx"), map[string]string{"ng": "error"}; !maps.Equal(got, want) {
+		t.Errorf("nginx levels: got %v, want %v", got, want)
+	}
+	at := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	text := `[2026-07-01T10:00:00.000000+00:00] request.CRITICAL: Uncaught RuntimeException: x {"exception":"[object] (RuntimeException(code: 0): x at /srv/a.php:7)"} []`
+	row := &ledger.Row{
+		Type:    "shopware",
+		Level:   "fatal",
+		Time:    at,
+		Message: "Uncaught RuntimeException: x",
+		Fields: map[string]any{
+			"context":        map[string]any{"exception": "[object] (RuntimeException(code: 0): x at /srv/a.php:7)"},
+			"exception_file": "/srv/a.php",
+			"exception_line": float64(7),
+		},
+	}
+	c := &run{driver: &driver{platform: p}}
+	f := fact{Time: at.Unix(), Class: "RuntimeException", File: "/srv/a.php", Line: 7}
+	if got := c.problem(p.Sources["sw"], "fatal", &request{fact: f}, text, row); got != "" {
+		t.Errorf("unexpected problem: %s", got)
+	}
+	f.Line = 8
+	if got := c.problem(p.Sources["sw"], "fatal", &request{fact: f}, text, row); got != "place /srv/a.php:7 instead of /srv/a.php:8" {
+		t.Errorf("wrong place error: %q", got)
+	}
+}
+
 func TestProblem(t *testing.T) {
 	p := testPlatform(t)
 	at := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)

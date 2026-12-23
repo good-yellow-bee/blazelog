@@ -21,16 +21,20 @@ func (r *sqliteTokenRepo) Create(ctx context.Context, token *models.RefreshToken
 	if token.ID == "" {
 		token.ID = uuid.New().String()
 	}
+	if token.TokenVersion <= 0 {
+		token.TokenVersion = 1
+	}
 
 	query := `
-		INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at, revoked)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO refresh_tokens (id, user_id, token_hash, token_version, expires_at, created_at, revoked)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`
 
 	_, err := r.db.ExecContext(ctx, query,
 		token.ID,
 		token.UserID,
 		token.TokenHash,
+		token.TokenVersion,
 		token.ExpiresAt,
 		token.CreatedAt,
 		boolToInt(token.Revoked),
@@ -45,7 +49,7 @@ func (r *sqliteTokenRepo) Create(ctx context.Context, token *models.RefreshToken
 // GetByTokenHash retrieves a refresh token by its hash.
 func (r *sqliteTokenRepo) GetByTokenHash(ctx context.Context, tokenHash string) (*models.RefreshToken, error) {
 	query := `
-		SELECT id, user_id, token_hash, expires_at, created_at, revoked, revoked_at
+		SELECT id, user_id, token_hash, token_version, expires_at, created_at, revoked, revoked_at
 		FROM refresh_tokens
 		WHERE token_hash = ?
 	`
@@ -58,6 +62,7 @@ func (r *sqliteTokenRepo) GetByTokenHash(ctx context.Context, tokenHash string) 
 		&token.ID,
 		&token.UserID,
 		&token.TokenHash,
+		&token.TokenVersion,
 		&token.ExpiresAt,
 		&token.CreatedAt,
 		&revoked,

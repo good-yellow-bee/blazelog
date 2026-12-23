@@ -58,7 +58,7 @@ func (m *mockAccessStorage) Alerts() storage.AlertRepository              { retu
 func (m *mockAccessStorage) Connections() storage.ConnectionRepository    { return nil }
 func (m *mockAccessStorage) Tokens() storage.TokenRepository              { return nil }
 func (m *mockAccessStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
-func (m *mockAccessStorage) Agents() storage.AgentRepository { return nil }
+func (m *mockAccessStorage) Agents() storage.AgentRepository              { return nil }
 
 func TestGetProjectAccess(t *testing.T) {
 	projA := &models.Project{ID: "proj-a", Name: "Project A"}
@@ -91,23 +91,31 @@ func TestGetProjectAccess(t *testing.T) {
 			wantUnassigned:  true,
 		},
 		{
-			name:            "operator with single project",
+			name:            "operator with single project sees only assigned project",
 			userID:          "op-a",
 			role:            models.RoleOperator,
 			wantAllProjects: false,
 			wantProjectIDs:  []string{"proj-a"},
-			wantUnassigned:  true,
+			wantUnassigned:  false,
 		},
 		{
-			name:            "operator with multiple projects",
+			name:            "operator with multiple projects sees only assigned projects",
 			userID:          "op-ab",
 			role:            models.RoleOperator,
 			wantAllProjects: false,
 			wantProjectIDs:  []string{"proj-a", "proj-b"},
-			wantUnassigned:  true,
+			wantUnassigned:  false,
 		},
 		{
-			name:            "viewer with assigned project excludes unassigned",
+			name:            "operator with no assigned projects sees nothing",
+			userID:          "op-none",
+			role:            models.RoleOperator,
+			wantAllProjects: false,
+			wantProjectIDs:  []string{},
+			wantUnassigned:  false,
+		},
+		{
+			name:            "viewer with assigned project sees only assigned project",
 			userID:          "viewer-a",
 			role:            models.RoleViewer,
 			wantAllProjects: false,
@@ -115,12 +123,12 @@ func TestGetProjectAccess(t *testing.T) {
 			wantUnassigned:  false,
 		},
 		{
-			name:            "viewer with no assigned projects sees unassigned only",
+			name:            "viewer with no assigned projects sees nothing",
 			userID:          "viewer-none",
 			role:            models.RoleViewer,
 			wantAllProjects: false,
 			wantProjectIDs:  []string{},
-			wantUnassigned:  true,
+			wantUnassigned:  false,
 		},
 	}
 

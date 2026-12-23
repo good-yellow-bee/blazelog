@@ -200,6 +200,7 @@ func newWebAccessFixture(t *testing.T) *webAccessFixture {
 
 	uAdmin := makeUser("u-admin", "admin", models.RoleAdmin)
 	uOpA := makeUser("u-op-a", "op-a", models.RoleOperator)
+	uOpNone := makeUser("u-op-none", "op-none", models.RoleOperator)
 	uViewerA := makeUser("u-viewer-a", "viewer-a", models.RoleViewer)
 	uViewerNone := makeUser("u-viewer-none", "viewer-none", models.RoleViewer)
 
@@ -237,6 +238,7 @@ func newWebAccessFixture(t *testing.T) *webAccessFixture {
 	for key, u := range map[string]*models.User{
 		"admin":       uAdmin,
 		"op-a":        uOpA,
+		"op-none":     uOpNone,
 		"viewer-a":    uViewerA,
 		"viewer-none": uViewerNone,
 	} {
@@ -282,12 +284,14 @@ func TestAccess_WebDashboardStats(t *testing.T) {
 		{"unauthenticated redirects", "", "", http.StatusFound, 0, 0},
 		{"admin all", "admin", "", http.StatusOK, 3, 3},
 		{"admin project b", "admin", "?project_id=proj-b", http.StatusOK, 1, 1},
-		{"operator-a default", "op-a", "", http.StatusOK, 2, 2},
+		{"operator-a default", "op-a", "", http.StatusOK, 1, 1},
 		{"operator-a project a", "op-a", "?project_id=proj-a", http.StatusOK, 1, 1},
 		{"operator-a project b denied", "op-a", "?project_id=proj-b", http.StatusForbidden, 0, 0},
+		{"operator-none default", "op-none", "", http.StatusOK, 0, 0},
+		{"operator-none project a denied", "op-none", "?project_id=proj-a", http.StatusForbidden, 0, 0},
 		{"viewer-a default", "viewer-a", "", http.StatusOK, 1, 1},
 		{"viewer-a project b denied", "viewer-a", "?project_id=proj-b", http.StatusForbidden, 0, 0},
-		{"viewer-none default", "viewer-none", "", http.StatusOK, 1, 1},
+		{"viewer-none default", "viewer-none", "", http.StatusOK, 0, 0},
 		{"viewer-none project a denied", "viewer-none", "?project_id=proj-a", http.StatusForbidden, 0, 0},
 	}
 
@@ -332,11 +336,13 @@ func TestAccess_WebLogsData(t *testing.T) {
 	}{
 		{"unauthenticated redirects", "", "", http.StatusFound, nil},
 		{"admin all", "admin", "", http.StatusOK, []string{"log-a", "log-b", "log-u"}},
-		{"operator-a default", "op-a", "", http.StatusOK, []string{"log-a", "log-u"}},
+		{"operator-a default", "op-a", "", http.StatusOK, []string{"log-a"}},
 		{"operator-a project b denied", "op-a", "&project_id=proj-b", http.StatusForbidden, nil},
+		{"operator-none default", "op-none", "", http.StatusOK, []string{}},
+		{"operator-none project a denied", "op-none", "&project_id=proj-a", http.StatusForbidden, nil},
 		{"viewer-a default", "viewer-a", "", http.StatusOK, []string{"log-a"}},
 		{"viewer-a project b denied", "viewer-a", "&project_id=proj-b", http.StatusForbidden, nil},
-		{"viewer-none default", "viewer-none", "", http.StatusOK, []string{"log-u"}},
+		{"viewer-none default", "viewer-none", "", http.StatusOK, []string{}},
 		{"viewer-none project a denied", "viewer-none", "&project_id=proj-a", http.StatusForbidden, nil},
 	}
 
@@ -385,12 +391,14 @@ func TestAccess_WebLogsContext(t *testing.T) {
 		{"admin log-b", "admin", "log-b", http.StatusOK},
 		{"operator-a log-a", "op-a", "log-a", http.StatusOK},
 		{"operator-a log-b hidden as 404", "op-a", "log-b", http.StatusNotFound},
-		{"operator-a log-u", "op-a", "log-u", http.StatusOK},
+		{"operator-a log-u hidden as 404", "op-a", "log-u", http.StatusNotFound},
+		{"operator-none log-a hidden as 404", "op-none", "log-a", http.StatusNotFound},
+		{"operator-none log-u hidden as 404", "op-none", "log-u", http.StatusNotFound},
 		{"viewer-a log-a", "viewer-a", "log-a", http.StatusOK},
 		{"viewer-a log-b hidden as 404", "viewer-a", "log-b", http.StatusNotFound},
 		{"viewer-a log-u hidden as 404", "viewer-a", "log-u", http.StatusNotFound},
 		{"viewer-none log-a hidden as 404", "viewer-none", "log-a", http.StatusNotFound},
-		{"viewer-none log-u", "viewer-none", "log-u", http.StatusOK},
+		{"viewer-none log-u hidden as 404", "viewer-none", "log-u", http.StatusNotFound},
 	}
 
 	for _, tt := range tests {
@@ -418,11 +426,13 @@ func TestAccess_WebLogsExport(t *testing.T) {
 	}{
 		{"unauthenticated redirects", "", "", http.StatusFound, nil},
 		{"admin all", "admin", "", http.StatusOK, []string{"log-a", "log-b", "log-u"}},
-		{"operator-a default", "op-a", "", http.StatusOK, []string{"log-a", "log-u"}},
+		{"operator-a default", "op-a", "", http.StatusOK, []string{"log-a"}},
 		{"operator-a project b denied", "op-a", "&project_id=proj-b", http.StatusForbidden, nil},
+		{"operator-none default", "op-none", "", http.StatusOK, []string{}},
+		{"operator-none project a denied", "op-none", "&project_id=proj-a", http.StatusForbidden, nil},
 		{"viewer-a default", "viewer-a", "", http.StatusOK, []string{"log-a"}},
 		{"viewer-a project b denied", "viewer-a", "&project_id=proj-b", http.StatusForbidden, nil},
-		{"viewer-none default", "viewer-none", "", http.StatusOK, []string{"log-u"}},
+		{"viewer-none default", "viewer-none", "", http.StatusOK, []string{}},
 		{"viewer-none project a denied", "viewer-none", "&project_id=proj-a", http.StatusForbidden, nil},
 	}
 
@@ -481,8 +491,11 @@ func TestAccess_WebLogsStream(t *testing.T) {
 		{"admin all", "admin", "", http.StatusOK},
 		{"operator-a project a", "op-a", "?project_id=proj-a", http.StatusOK},
 		{"operator-a project b denied", "op-a", "?project_id=proj-b", http.StatusForbidden},
+		{"operator-none default", "op-none", "", http.StatusOK},
+		{"operator-none project a denied", "op-none", "?project_id=proj-a", http.StatusForbidden},
 		{"viewer-a project a", "viewer-a", "?project_id=proj-a", http.StatusOK},
 		{"viewer-a project b denied", "viewer-a", "?project_id=proj-b", http.StatusForbidden},
+		{"viewer-none default", "viewer-none", "", http.StatusOK},
 		{"viewer-none project a denied", "viewer-none", "?project_id=proj-a", http.StatusForbidden},
 	}
 
@@ -523,6 +536,7 @@ func TestAccess_WebLogsProjects(t *testing.T) {
 		{"unauthenticated redirects", "", http.StatusFound, nil},
 		{"admin sees all", "admin", http.StatusOK, []string{"proj-a", "proj-b"}},
 		{"operator-a sees proj-a", "op-a", http.StatusOK, []string{"proj-a"}},
+		{"operator-none sees empty", "op-none", http.StatusOK, []string{}},
 		{"viewer-a sees proj-a", "viewer-a", http.StatusOK, []string{"proj-a"}},
 		{"viewer-none sees empty", "viewer-none", http.StatusOK, []string{}},
 	}
@@ -603,6 +617,68 @@ func TestAccess_WebSettingsPages(t *testing.T) {
 				if loc := rec.Header().Get("Location"); loc != "/login" {
 					t.Errorf("GET %s redirect Location = %q, want /login", tt.path, loc)
 				}
+			}
+		})
+	}
+}
+
+func extractStatCardValue(body, title string) string {
+	marker := ">" + title + "</dt>"
+	idx := strings.Index(body, marker)
+	if idx == -1 {
+		return ""
+	}
+	rest := body[idx+len(marker):]
+	ddStart := strings.Index(rest, "<dd")
+	if ddStart == -1 {
+		return ""
+	}
+	rest = rest[ddStart:]
+	gt := strings.Index(rest, ">")
+	if gt == -1 {
+		return ""
+	}
+	rest = rest[gt+1:]
+	ddEnd := strings.Index(rest, "</dd>")
+	if ddEnd == -1 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:ddEnd])
+}
+
+func TestAccess_WebDashboardInitialHTML(t *testing.T) {
+	f := newWebAccessFixture(t)
+	defer f.cleanup()
+
+	tests := []struct {
+		name       string
+		actor      string
+		wantLogs   string
+		wantErrors string
+		wantAlerts string
+	}{
+		{"admin sees all projects", "admin", "3", "2", "3"},
+		{"operator-a sees only project a", "op-a", "1", "1", "1"},
+		{"operator-none sees zero counts", "op-none", "0", "0", "0"},
+		{"viewer-a sees only project a", "viewer-a", "1", "1", "1"},
+		{"viewer-none sees zero counts", "viewer-none", "0", "0", "0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := f.get("/dashboard", tt.actor)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /dashboard status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			body := rec.Body.String()
+			if got := extractStatCardValue(body, "Total Logs"); got != tt.wantLogs {
+				t.Errorf("Total Logs = %q, want %q", got, tt.wantLogs)
+			}
+			if got := extractStatCardValue(body, "Errors"); got != tt.wantErrors {
+				t.Errorf("Errors = %q, want %q", got, tt.wantErrors)
+			}
+			if got := extractStatCardValue(body, "Active Alerts"); got != tt.wantAlerts {
+				t.Errorf("Active Alerts = %q, want %q", got, tt.wantAlerts)
 			}
 		})
 	}

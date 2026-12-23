@@ -149,7 +149,9 @@ func (m *mockAlertHistoryRepository) DeleteBefore(ctx context.Context, before ti
 
 type mockProjectRepository struct{}
 
-func (m *mockProjectRepository) Create(ctx context.Context, project *models.Project) error { return nil }
+func (m *mockProjectRepository) Create(ctx context.Context, project *models.Project) error {
+	return nil
+}
 func (m *mockProjectRepository) GetByID(ctx context.Context, id string) (*models.Project, error) {
 	return nil, nil
 }
@@ -157,8 +159,10 @@ func (m *mockProjectRepository) GetByName(ctx context.Context, name string) (*mo
 	return nil, nil
 }
 func (m *mockProjectRepository) List(ctx context.Context) ([]*models.Project, error) { return nil, nil }
-func (m *mockProjectRepository) Update(ctx context.Context, project *models.Project) error { return nil }
-func (m *mockProjectRepository) Delete(ctx context.Context, id string) error              { return nil }
+func (m *mockProjectRepository) Update(ctx context.Context, project *models.Project) error {
+	return nil
+}
+func (m *mockProjectRepository) Delete(ctx context.Context, id string) error { return nil }
 func (m *mockProjectRepository) AddUser(ctx context.Context, projectID, userID string, role models.Role) error {
 	return nil
 }
@@ -181,17 +185,17 @@ type mockStorage struct {
 	projectRepo      *mockProjectRepository
 }
 
-func (m *mockStorage) Open() error                                    { return nil }
-func (m *mockStorage) Close() error                                   { return nil }
-func (m *mockStorage) Migrate() error                                 { return nil }
-func (m *mockStorage) EnsureAdminUser() error                         { return nil }
-func (m *mockStorage) Users() storage.UserRepository                  { return nil }
-func (m *mockStorage) Projects() storage.ProjectRepository            { return m.projectRepo }
-func (m *mockStorage) Alerts() storage.AlertRepository                { return m.alertRepo }
-func (m *mockStorage) Connections() storage.ConnectionRepository      { return nil }
-func (m *mockStorage) Tokens() storage.TokenRepository                { return nil }
-func (m *mockStorage) AlertHistory() storage.AlertHistoryRepository   { return m.alertHistoryRepo }
-func (m *mockStorage) Agents() storage.AgentRepository { return nil }
+func (m *mockStorage) Open() error                                  { return nil }
+func (m *mockStorage) Close() error                                 { return nil }
+func (m *mockStorage) Migrate() error                               { return nil }
+func (m *mockStorage) EnsureAdminUser() error                       { return nil }
+func (m *mockStorage) Users() storage.UserRepository                { return nil }
+func (m *mockStorage) Projects() storage.ProjectRepository          { return m.projectRepo }
+func (m *mockStorage) Alerts() storage.AlertRepository              { return m.alertRepo }
+func (m *mockStorage) Connections() storage.ConnectionRepository    { return nil }
+func (m *mockStorage) Tokens() storage.TokenRepository              { return nil }
+func (m *mockStorage) AlertHistory() storage.AlertHistoryRepository { return m.alertHistoryRepo }
+func (m *mockStorage) Agents() storage.AgentRepository              { return nil }
 
 func newMockStorage() (*mockStorage, *mockAlertRepository, *mockAlertHistoryRepository) {
 	alertRepo := &mockAlertRepository{}
@@ -326,7 +330,7 @@ func TestCreate_Success(t *testing.T) {
 		"enabled": true
 	}`
 
-	req := httptest.NewRequest("POST", "/api/v1/alerts", strings.NewReader(body))
+	req := withAdminContext(httptest.NewRequestWithContext(context.Background(), "POST", "/api/v1/alerts", strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 
 	handler.Create(rec, req)
@@ -362,7 +366,7 @@ func TestCreate_MissingName(t *testing.T) {
 		"cooldown": "10m"
 	}`
 
-	req := httptest.NewRequest("POST", "/api/v1/alerts", strings.NewReader(body))
+	req := withAdminContext(httptest.NewRequestWithContext(context.Background(), "POST", "/api/v1/alerts", strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 
 	handler.Create(rec, req)
@@ -385,7 +389,7 @@ func TestCreate_InvalidType(t *testing.T) {
 		"cooldown": "10m"
 	}`
 
-	req := httptest.NewRequest("POST", "/api/v1/alerts", strings.NewReader(body))
+	req := withAdminContext(httptest.NewRequestWithContext(context.Background(), "POST", "/api/v1/alerts", strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 
 	handler.Create(rec, req)
@@ -408,7 +412,7 @@ func TestCreate_InvalidWindow(t *testing.T) {
 		"cooldown": "10m"
 	}`
 
-	req := httptest.NewRequest("POST", "/api/v1/alerts", strings.NewReader(body))
+	req := withAdminContext(httptest.NewRequestWithContext(context.Background(), "POST", "/api/v1/alerts", strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 
 	handler.Create(rec, req)

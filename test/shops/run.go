@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -252,9 +253,13 @@ func (c *run) compare() []*result {
 		}
 		levels := c.platform.levels(req.kind, req.to)
 		if access != "" && req.status != 0 {
-			levels[access] = "info"
-			if req.status >= http.StatusInternalServerError {
+			switch {
+			case req.status >= http.StatusInternalServerError:
 				levels[access] = "error"
+			case req.status >= http.StatusBadRequest:
+				levels[access] = "warning"
+			default:
+				levels[access] = "info"
 			}
 		}
 		for name, level := range levels {
@@ -387,10 +392,28 @@ func (c *run) problem(src *source, level string, req *request, text string, row 
 	if f.Class != "" && !strings.Contains(row.Message, f.Class) {
 		return "the class is not in the message"
 	}
-	if row.Fields["php_file"] != f.File || row.Fields["php_line"] != fmt.Sprint(f.Line) {
-		return fmt.Sprintf("place %v:%v instead of %s:%d", row.Fields["php_file"], row.Fields["php_line"], f.File, f.Line)
+	file, line := placeField(row.Fields)
+	if file != f.File || line != fmt.Sprint(f.Line) {
+		return fmt.Sprintf("place %v:%s instead of %s:%d", file, line, f.File, f.Line)
 	}
 	return ""
+}
+
+func placeField(fields map[string]any) (any, string) {
+	if fields["php_file"] != nil || fields["php_line"] != nil {
+		return fields["php_file"], formatLine(fields["php_line"])
+	}
+	if fields["exception_file"] != nil || fields["exception_line"] != nil {
+		return fields["exception_file"], formatLine(fields["exception_line"])
+	}
+	return nil, "<nil>"
+}
+
+func formatLine(v any) string {
+	if f, ok := v.(float64); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return fmt.Sprint(v)
 }
 
 // runCase runs a case and adds its results. A case that could not run counts as failed.

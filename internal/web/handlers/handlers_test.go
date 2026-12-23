@@ -16,30 +16,37 @@ type mockStorage struct {
 	users *mockUserRepo
 }
 
-func (m *mockStorage) Open() error                  { return nil }
-func (m *mockStorage) Close() error                 { return nil }
-func (m *mockStorage) Migrate() error               { return nil }
-func (m *mockStorage) EnsureAdminUser() error       { return nil }
-func (m *mockStorage) Users() storage.UserRepository { return m.users }
-func (m *mockStorage) Projects() storage.ProjectRepository { return nil }
-func (m *mockStorage) Alerts() storage.AlertRepository { return nil }
-func (m *mockStorage) Connections() storage.ConnectionRepository { return nil }
-func (m *mockStorage) Tokens() storage.TokenRepository { return nil }
+func (m *mockStorage) Open() error                                  { return nil }
+func (m *mockStorage) Close() error                                 { return nil }
+func (m *mockStorage) Migrate() error                               { return nil }
+func (m *mockStorage) EnsureAdminUser() error                       { return nil }
+func (m *mockStorage) Users() storage.UserRepository                { return m.users }
+func (m *mockStorage) Projects() storage.ProjectRepository          { return nil }
+func (m *mockStorage) Alerts() storage.AlertRepository              { return nil }
+func (m *mockStorage) Connections() storage.ConnectionRepository    { return nil }
+func (m *mockStorage) Tokens() storage.TokenRepository              { return nil }
 func (m *mockStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
-func (m *mockStorage) Agents() storage.AgentRepository { return nil }
+func (m *mockStorage) Agents() storage.AgentRepository              { return nil }
 
 type mockUserRepo struct {
 	user *models.User
 }
 
 func (r *mockUserRepo) Create(ctx context.Context, user *models.User) error { return nil }
-func (r *mockUserRepo) GetByID(ctx context.Context, id string) (*models.User, error) { return r.user, nil }
-func (r *mockUserRepo) GetByUsername(ctx context.Context, username string) (*models.User, error) { return r.user, nil }
-func (r *mockUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) { return r.user, nil }
-func (r *mockUserRepo) Update(ctx context.Context, user *models.User) error { return nil }
-func (r *mockUserRepo) Delete(ctx context.Context, id string) error { return nil }
-func (r *mockUserRepo) List(ctx context.Context) ([]*models.User, error) { return nil, nil }
-func (r *mockUserRepo) Count(ctx context.Context) (int64, error) { return 0, nil }
+func (r *mockUserRepo) GetByID(ctx context.Context, id string) (*models.User, error) {
+	return r.user, nil
+}
+func (r *mockUserRepo) GetByUsername(ctx context.Context, username string) (*models.User, error) {
+	return r.user, nil
+}
+func (r *mockUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
+	return r.user, nil
+}
+func (r *mockUserRepo) Update(ctx context.Context, user *models.User) error               { return nil }
+func (r *mockUserRepo) UpdatePassword(ctx context.Context, id, passwordHash string) error { return nil }
+func (r *mockUserRepo) Delete(ctx context.Context, id string) error                       { return nil }
+func (r *mockUserRepo) List(ctx context.Context) ([]*models.User, error)                  { return nil, nil }
+func (r *mockUserRepo) Count(ctx context.Context) (int64, error)                          { return 0, nil }
 
 func TestShowLogin_Success(t *testing.T) {
 	h := NewHandler(nil, nil, nil, "test-csrf-key")

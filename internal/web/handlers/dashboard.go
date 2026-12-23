@@ -46,11 +46,26 @@ func (h *Handler) ShowDashboard(w http.ResponseWriter, r *http.Request) {
 
 	// Fetch real stats for initial page render
 	stats := pages.DashboardStats{}
+	var access *middleware.ProjectAccess
+	if h.storage != nil {
+		role := models.ParseRole(sess.Role)
+		var err error
+		access, err = middleware.GetProjectAccess(r.Context(), sess.UserID, role, h.storage)
+		if err != nil {
+			http.Error(w, "failed to get project access", http.StatusInternalServerError)
+			return
+		}
+	}
 	if h.logStorage != nil {
 		ctx := r.Context()
 		filter := &storage.AggregationFilter{
 			StartTime: time.Now().Add(-24 * time.Hour),
 			EndTime:   time.Now(),
+		}
+		if access != nil {
+			if err := access.ApplyToAggregationFilter(filter, ""); err != nil {
+				log.Printf("warning: dashboard aggregation filter error: %v", err)
+			}
 		}
 		if rates, err := h.logStorage.Logs().GetErrorRates(ctx, filter); err == nil && rates != nil {
 			stats.TotalLogs = int(rates.TotalLogs)
@@ -60,7 +75,15 @@ func (h *Handler) ShowDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.storage != nil {
 		if alerts, err := h.storage.Alerts().ListEnabled(r.Context()); err == nil {
-			stats.ActiveAlerts = len(alerts)
+			if access != nil && !access.AllProjects {
+				for _, a := range alerts {
+					if access.CanAccessProject(a.ProjectID) {
+						stats.ActiveAlerts++
+					}
+				}
+			} else {
+				stats.ActiveAlerts = len(alerts)
+			}
 		}
 	}
 

@@ -34,15 +34,16 @@ type apiResponse struct {
 }
 
 const (
-	errCodeBadRequest    = "BAD_REQUEST"
-	errCodeForbidden     = "FORBIDDEN"
-	errCodeInternalError = "INTERNAL_ERROR"
-	errCodeTimeout       = "TIMEOUT"
-	maxFilterLength      = 1000
-	defaultMaxQueryRange = 7 * 24 * time.Hour
-	defaultQueryTimeout  = 10 * time.Second
-	defaultStreamMaxDur  = 30 * time.Minute
-	defaultStreamPoll    = time.Second
+	errCodeBadRequest      = "BAD_REQUEST"
+	errCodeForbidden       = "FORBIDDEN"
+	errCodeNoProjectAccess = "no_project_access"
+	errCodeInternalError   = "INTERNAL_ERROR"
+	errCodeTimeout         = "TIMEOUT"
+	maxFilterLength        = 1000
+	defaultMaxQueryRange   = 7 * 24 * time.Hour
+	defaultQueryTimeout    = 10 * time.Second
+	defaultStreamMaxDur    = 30 * time.Minute
+	defaultStreamPoll      = time.Second
 )
 
 func jsonError(w http.ResponseWriter, status int, code, message string) {
@@ -431,6 +432,10 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 			return
 		}
+		if projectID == "" && !access.AllProjects && len(access.ProjectIDs) == 0 {
+			jsonError(w, http.StatusForbidden, errCodeNoProjectAccess, "account has no project access")
+			return
+		}
 		if err := access.ApplyToLogFilter(filter, projectID); err != nil {
 			if errors.Is(err, middleware.ErrProjectAccessDenied) {
 				jsonError(w, http.StatusForbidden, errCodeForbidden, "no access to project")
@@ -730,8 +735,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 
 	// Apply project access filtering
 	projectID := q.Get("project_id")
+	userID := middleware.GetUserID(ctx)
 	if h.store != nil {
-		userID := middleware.GetUserID(ctx)
 		role := middleware.GetRole(ctx)
 		access, err := middleware.GetProjectAccess(ctx, userID, role, h.store)
 		if err != nil {
@@ -795,11 +800,42 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			// Build filter with time range
+			// Build filter with time range and refresh account/project access
 			filter := *baseFilter
 			filter.StartTime = position.Timestamp
 			filter.After = &position
 			filter.EndTime = time.Now()
+			if h.store != nil && userID != "" {
+				role := middleware.GetRole(ctx)
+				if h.store.Users() != nil {
+					user, userErr := h.store.Users().GetByID(ctx, userID)
+					if userErr != nil {
+						log.Printf("stream user lookup error: %v", userErr)
+						sse.SendEvent("close", `{"reason":"access_error"}`)
+						return
+					}
+					tokenVersion := middleware.GetTokenVersion(ctx)
+					isSession := middleware.GetClaims(ctx) == nil
+					if user == nil || (tokenVersion > 0 && user.TokenVersion > 0 && tokenVersion != user.TokenVersion) || (isSession && user.Role != role) {
+						sse.SendEvent("close", `{"reason":"unauthorized"}`)
+						return
+					}
+					role = user.Role
+				}
+				access, accErr := middleware.GetProjectAccess(ctx, userID, role, h.store)
+				if accErr != nil {
+					log.Printf("stream project access error: %v", accErr)
+					sse.SendEvent("close", `{"reason":"access_error"}`)
+					return
+				}
+				filter.ProjectID = ""
+				filter.ProjectIDs = nil
+				filter.IncludeUnassigned = false
+				if err := access.ApplyToLogFilter(&filter, projectID); err != nil {
+					sse.SendEvent("close", `{"reason":"forbidden"}`)
+					return
+				}
+			}
 
 			// Query for new logs
 			queryCtx, cancel := h.newQueryContext(ctx)
