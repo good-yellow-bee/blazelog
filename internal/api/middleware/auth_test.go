@@ -205,6 +205,7 @@ func (m *mockAuthStorage) Alerts() storage.AlertRepository              { return
 func (m *mockAuthStorage) Connections() storage.ConnectionRepository    { return nil }
 func (m *mockAuthStorage) Tokens() storage.TokenRepository              { return nil }
 func (m *mockAuthStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
+func (m *mockAuthStorage) Agents() storage.AgentRepository              { return nil }
 
 func TestJWTOrSessionAuth_AccountLookup(t *testing.T) {
 	secret := []byte("test-secret-key-32-bytes-long!!")

@@ -3,6 +3,8 @@ Description=BlazeLog Log Collection Agent
 Documentation=https://github.com/good-yellow-bee/blazelog
 After=network.target network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
 
 [Service]
 Type=simple
@@ -11,16 +13,15 @@ Group=blazelog
 
 # Binary and config
 ExecStart=/usr/local/bin/blazelog-agent -c /etc/blazelog/agent.yaml
-ExecReload=/bin/kill -HUP $MAINPID
 
-# Working directory (for buffer storage)
+# The disk buffer is in /var/lib/blazelog/buffer (reliability.buffer_dir)
 WorkingDirectory=/var/lib/blazelog
+StateDirectory=blazelog
+StateDirectoryMode=0750
 
 # Restart policy
 Restart=always
 RestartSec=5
-StartLimitInterval=60
-StartLimitBurst=3
 
 # Resource limits
 LimitNOFILE=65535
@@ -44,9 +45,6 @@ SystemCallArchitectures=native
 
 # Read-only access to log directories
 ReadOnlyPaths=/var/log
-
-# Read-write for buffer directory
-ReadWritePaths=/var/lib/blazelog
 
 # Logging
 StandardOutput=journal

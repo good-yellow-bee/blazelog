@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -83,26 +85,10 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 
-	// Parse required start time
-	startStr := q.Get("start")
-	if startStr == "" {
-		http.Error(w, "start time is required", http.StatusBadRequest)
-		return
-	}
-	startTime, err := time.Parse(time.RFC3339, startStr)
+	filter, err := parseLogFilter(q)
 	if err != nil {
-		http.Error(w, "invalid start time format", http.StatusBadRequest)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-
-	// Parse end time (default: now)
-	endTime := time.Now()
-	if endStr := q.Get("end"); endStr != "" {
-		endTime, err = time.Parse(time.RFC3339, endStr)
-		if err != nil {
-			http.Error(w, "invalid end time format", http.StatusBadRequest)
-			return
-		}
 	}
 
 	// Parse pagination
@@ -121,74 +107,13 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 			perPage = 50
 		}
 	}
-
-	// Parse search mode
-	searchMode := storage.SearchModeToken
-	if modeStr := q.Get("search_mode"); modeStr != "" {
-		switch strings.ToLower(modeStr) {
-		case "substring":
-			searchMode = storage.SearchModeSubstring
-		case "phrase":
-			searchMode = storage.SearchModePhrase
-		}
-	}
-
-	// Parse DSL filter expression
-	var filterSQL string
-	var filterArgs []any
-	filterExpr := q.Get("filter")
-	if len(filterExpr) > maxFilterLength {
-		http.Error(w, fmt.Sprintf("filter too long (max %d chars)", maxFilterLength), http.StatusBadRequest)
+	if page-1 > math.MaxInt/perPage {
+		http.Error(w, "invalid page number", http.StatusBadRequest)
 		return
 	}
-	if filterExpr != "" {
-		dsl := query.NewQueryDSL(query.DefaultFields)
-		parsed, parseErr := dsl.Parse(filterExpr)
-		if parseErr != nil {
-			http.Error(w, fmt.Sprintf("invalid filter: %v", parseErr), http.StatusBadRequest)
-			return
-		}
 
-		builder := query.NewSQLBuilder(query.DefaultFields)
-		result, buildErr := builder.Build(parsed)
-		if buildErr != nil {
-			http.Error(w, fmt.Sprintf("filter error: %v", buildErr), http.StatusBadRequest)
-			return
-		}
-		filterSQL = result.SQL
-		filterArgs = result.Args
-	}
-
-	// Build filter - DSL takes precedence over flat filters
-	level := strings.ToLower(q.Get("level"))
-	fileType := strings.ToLower(q.Get("type"))
-	source := q.Get("source")
-	messageContains := q.Get("q")
-	projectID := q.Get("project_id")
-
-	if filterExpr != "" {
-		level = ""
-		fileType = ""
-		source = ""
-		messageContains = ""
-	}
-
-	filter := &storage.LogFilter{
-		StartTime:       startTime,
-		EndTime:         endTime,
-		Level:           level,
-		Type:            fileType,
-		Source:          source,
-		MessageContains: messageContains,
-		SearchMode:      searchMode,
-		Limit:           perPage,
-		Offset:          (page - 1) * perPage,
-		OrderBy:         "timestamp",
-		OrderDesc:       true,
-		FilterExpr:      filterExpr,
-		FilterSQL:       filterSQL,
-		FilterArgs:      filterArgs,
-	}
+	filter.Limit = perPage
+	filter.Offset = (page - 1) * perPage
 
 	// Apply project access filtering
 	if h.storage != nil {
@@ -198,7 +123,7 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to get project access", http.StatusInternalServerError)
 			return
 		}
-		if err := access.ApplyToLogFilter(filter, projectID); err != nil {
+		if err := access.ApplyToLogFilter(filter, q.Get("project_id")); err != nil {
 			if errors.Is(err, middleware.ErrProjectAccessDenied) {
 				http.Error(w, "no access to project", http.StatusForbidden)
 				return
@@ -208,7 +133,11 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Default response for nil storage
+	if h.logStorage == nil {
+		logStorageError(w, logStorageNotSetUp)
+		return
+	}
+
 	response := &LogsDataResponse{
 		Items:      []*LogItem{},
 		Total:      0,
@@ -217,15 +146,17 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 		TotalPages: 0,
 	}
 
-	if h.logStorage != nil {
-		result, err := h.logStorage.Logs().Query(ctx, filter)
-		if err == nil && result != nil {
-			response.Total = result.Total
-			response.TotalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
-			response.Items = make([]*LogItem, len(result.Entries))
-			for i, entry := range result.Entries {
-				response.Items[i] = recordToLogItem(entry)
-			}
+	result, err := h.logStorage.Logs().Query(ctx, filter)
+	if err != nil {
+		h.queryError(ctx, w, err)
+		return
+	}
+	if result != nil {
+		response.Total = result.Total
+		response.TotalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
+		response.Items = make([]*LogItem, len(result.Entries))
+		for i, entry := range result.Entries {
+			response.Items[i] = recordToLogItem(entry)
 		}
 	}
 
@@ -235,6 +166,63 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// parseLogFilter reads the time range and filters of the log viewer. Its errors
+// can be shown to the user.
+func parseLogFilter(q url.Values) (*storage.LogFilter, error) {
+	if q.Get("start") == "" {
+		return nil, errors.New("start time is required")
+	}
+	startTime, err := time.Parse(time.RFC3339, q.Get("start"))
+	if err != nil {
+		return nil, errors.New("invalid start time format")
+	}
+	endTime := time.Now()
+	if endStr := q.Get("end"); endStr != "" {
+		if endTime, err = time.Parse(time.RFC3339, endStr); err != nil {
+			return nil, errors.New("invalid end time format")
+		}
+	}
+
+	filter := &storage.LogFilter{
+		StartTime:  startTime,
+		EndTime:    endTime,
+		SearchMode: storage.SearchModeToken,
+		OrderBy:    "timestamp",
+		OrderDesc:  true,
+	}
+
+	// A filter expression takes precedence over the single filters.
+	if expr := q.Get("filter"); expr != "" {
+		if len(expr) > maxFilterLength {
+			return nil, fmt.Errorf("filter too long (max %d chars)", maxFilterLength)
+		}
+		parsed, err := query.NewQueryDSL(query.DefaultFields).Parse(expr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid filter: %w", err)
+		}
+		built, err := query.NewSQLBuilder(query.DefaultFields).Build(parsed)
+		if err != nil {
+			return nil, fmt.Errorf("filter error: %w", err)
+		}
+		filter.FilterExpr = expr
+		filter.FilterSQL = built.SQL
+		filter.FilterArgs = built.Args
+		return filter, nil
+	}
+
+	switch strings.ToLower(q.Get("search_mode")) {
+	case "substring":
+		filter.SearchMode = storage.SearchModeSubstring
+	case "phrase":
+		filter.SearchMode = storage.SearchModePhrase
+	}
+	filter.Level = strings.ToLower(q.Get("level"))
+	filter.Type = strings.ToLower(q.Get("type"))
+	filter.Source = q.Get("source")
+	filter.MessageContains = q.Get("q")
+	return filter, nil
+}
+
 func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 	sess := GetSession(r)
 	if sess == nil {
@@ -242,7 +230,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.logStorage == nil {
-		http.Error(w, "log storage not configured", http.StatusServiceUnavailable)
+		logStorageError(w, logStorageNotSetUp)
 		return
 	}
 
@@ -267,8 +255,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 
 	anchor, err := h.logStorage.Logs().GetByID(ctx, id)
 	if err != nil {
-		log.Printf("get log by id error: %v", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		h.queryError(ctx, w, err)
 		return
 	}
 	if anchor == nil {
@@ -301,8 +288,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 		AfterCursor:  afterCursor,
 	})
 	if err != nil {
-		log.Printf("get context error: %v", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+		h.queryError(ctx, w, err)
 		return
 	}
 	if result == nil || result.Target == nil {
@@ -372,6 +358,35 @@ func parseIntDefault(s string, def int) int {
 	return v
 }
 
+const logStorageNotSetUp = "Log storage is not set up on this server. Ask your administrator."
+
+// logStorageError answers in JSON, because the pages hide the text of a plain 503.
+func logStorageError(w http.ResponseWriter, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	body := map[string]any{"error": map[string]string{"message": message}}
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		log.Printf("json encode error: %v", err)
+	}
+}
+
+func (h *Handler) queryError(ctx context.Context, w http.ResponseWriter, err error) {
+	log.Printf("log query error: %v", err)
+	if errors.Is(err, storage.ErrQueryTooLarge) {
+		http.Error(w, "query needs too much memory, choose a shorter time range", http.StatusBadRequest)
+		return
+	}
+	if !storage.Reachable(ctx, h.logStorage) {
+		logStorageError(w, "Log storage cannot be reached. Try again later.")
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		http.Error(w, "The query took too long.", http.StatusGatewayTimeout)
+		return
+	}
+	http.Error(w, "internal server error", http.StatusInternalServerError)
+}
+
 func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 	sess := GetSession(r)
 	if sess == nil {
@@ -388,27 +403,10 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 
-	// Parse start time
-	startStr := q.Get("start")
-	if startStr == "" {
-		http.Error(w, "start time is required", http.StatusBadRequest)
-		return
-	}
-	startTime, err := time.Parse(time.RFC3339, startStr)
+	filter, err := parseLogFilter(q)
 	if err != nil {
-		http.Error(w, "invalid start time format", http.StatusBadRequest)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-
-	// Parse end time
-	endTime := time.Now()
-	if endStr := q.Get("end"); endStr != "" {
-		parsed, parseErr := time.Parse(time.RFC3339, endStr)
-		if parseErr != nil {
-			http.Error(w, "invalid end time format", http.StatusBadRequest)
-			return
-		}
-		endTime = parsed
 	}
 
 	// Parse format
@@ -426,19 +424,7 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build filter
-	projectID := q.Get("project_id")
-	filter := &storage.LogFilter{
-		StartTime:       startTime,
-		EndTime:         endTime,
-		Level:           strings.ToLower(q.Get("level")),
-		Type:            strings.ToLower(q.Get("type")),
-		Source:          q.Get("source"),
-		MessageContains: q.Get("q"),
-		Limit:           limit,
-		OrderBy:         "timestamp",
-		OrderDesc:       true,
-	}
+	filter.Limit = limit
 
 	// Apply project access filtering
 	if h.storage != nil {
@@ -448,7 +434,7 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to get project access", http.StatusInternalServerError)
 			return
 		}
-		if err := access.ApplyToLogFilter(filter, projectID); err != nil {
+		if err := access.ApplyToLogFilter(filter, q.Get("project_id")); err != nil {
 			if errors.Is(err, middleware.ErrProjectAccessDenied) {
 				http.Error(w, "no access to project", http.StatusForbidden)
 				return
@@ -458,13 +444,19 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Query logs
+	if h.logStorage == nil {
+		logStorageError(w, logStorageNotSetUp)
+		return
+	}
+
 	var entries []*storage.LogRecord
-	if h.logStorage != nil {
-		result, err := h.logStorage.Logs().Query(ctx, filter)
-		if err == nil && result != nil {
-			entries = result.Entries
-		}
+	result, err := h.logStorage.Logs().Query(ctx, filter)
+	if err != nil {
+		h.queryError(ctx, w, err)
+		return
+	}
+	if result != nil {
+		entries = result.Entries
 	}
 
 	// Generate filename
@@ -632,8 +624,8 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	// Track last timestamp
-	lastTimestamp := startTime
+	// Position of the last sent entry
+	position := storage.LogPosition{Timestamp: startTime}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -660,7 +652,8 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 
 			// Query new logs with refreshed account and project access
 			filter := *baseFilter
-			filter.StartTime = lastTimestamp
+			filter.StartTime = position.Timestamp
+			filter.After = &position
 			filter.EndTime = time.Now()
 			if h.storage != nil {
 				role := models.ParseRole(sess.Role)
@@ -698,14 +691,17 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 			result, err := h.logStorage.Logs().Query(ctx, &filter)
 			if err != nil {
 				log.Printf("streaming logs query error: %v", err)
+				if errors.Is(err, storage.ErrQueryTooLarge) {
+					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"query needs too much memory, choose a shorter time range\"}\n\n")
+					flusher.Flush()
+					return
+				}
 				continue
 			}
 
 			// Send new logs
 			for _, entry := range result.Entries {
-				if !entry.Timestamp.After(lastTimestamp) {
-					continue
-				}
+				position = storage.LogPosition{Timestamp: entry.Timestamp, ID: entry.ID}
 
 				item := recordToLogItem(entry)
 				data, err := json.Marshal(item)
@@ -715,10 +711,6 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				}
 				fmt.Fprintf(w, "event: log\ndata: %s\n\n", data)
 				flusher.Flush()
-
-				if entry.Timestamp.After(lastTimestamp) {
-					lastTimestamp = entry.Timestamp
-				}
 			}
 
 			// Heartbeat

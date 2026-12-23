@@ -1,470 +1,350 @@
 # BlazeLog Deployment Guide
 
-## Quick Start (Development)
+The supported way to install BlazeLog is Docker Compose: [First Run](guides/first-run.md) leads from an empty folder to a visible log line. This page covers what comes after.
 
-```bash
-# Build binaries
-make build
+- [Secrets](#secrets)
+- [Certificates](#certificates)
+- [Agents](#agents)
+- [Agents on other machines](#agents-on-other-machines)
+- [Trial without encryption](#trial-without-encryption)
+- [Settings and data](#settings-and-data)
+- [One server per table](#one-server-per-table)
+- [Backup](#backup)
+- [Upgrading](#upgrading)
+- [Development](#development)
+- [Systemd](#systemd)
+- [Monitoring](#monitoring)
 
-# Set required secrets
-export BLAZELOG_MASTER_KEY=$(openssl rand -base64 32)
-export BLAZELOG_DB_KEY=$(openssl rand -base64 32)
-export BLAZELOG_JWT_SECRET=$(openssl rand -base64 32)
-export BLAZELOG_CSRF_SECRET=$(openssl rand -base64 32)
-
-# Start server
-./build/blazelog-server -c configs/server.yaml
-```
-
-Web UI: http://localhost:8080 | gRPC: localhost:9443 | Metrics: localhost:9090/metrics
-
----
-
-## Local Development Workflow
-
-For active development with the start/stop scripts:
-
-### Initial Setup
-
-```bash
-# 1. Create local env file with secrets (one-time)
-cat > .env.local << 'EOF'
-export BLAZELOG_MASTER_KEY=$(openssl rand -base64 32)
-export BLAZELOG_DB_KEY=$(openssl rand -base64 32)
-export BLAZELOG_JWT_SECRET=$(openssl rand -base64 32)
-export BLAZELOG_CSRF_SECRET=$(openssl rand -base64 32)
-EOF
-
-# 2. Source and regenerate with actual values
-source .env.local
-cat > .env.local << EOF
-export BLAZELOG_MASTER_KEY="$BLAZELOG_MASTER_KEY"
-export BLAZELOG_DB_KEY="$BLAZELOG_DB_KEY"
-export BLAZELOG_JWT_SECRET="$BLAZELOG_JWT_SECRET"
-export BLAZELOG_CSRF_SECRET="$BLAZELOG_CSRF_SECRET"
-EOF
-```
-
-### Development Cycle
-
-```bash
-# Build server (includes templ generate + tailwind build)
-make build-server
-
-# Start server + agent
-./scripts/blazelog-start.sh
-
-# Stop all
-./scripts/blazelog-stop.sh
-
-# Rebuild and restart after code changes
-make build-server && ./scripts/blazelog-stop.sh && ./scripts/blazelog-start.sh
-```
-
-### Helper Commands
-
-```bash
-# Watch mode for templates (separate terminal)
-make templ-watch
-
-# Watch mode for CSS (separate terminal)
-make web-watch
-
-# Both watchers in parallel
-make dev-web
-
-# Run tests
-make test
-
-# Lint code
-make lint
-```
-
-### Log Files
-
-- Server logs: `logs/server.log`
-- Agent logs: `logs/agent.log`
-- PID files: `.blazelog-server.pid`, `.blazelog-agent.pid`
-
-### Configs for Local Dev
-
-- Server: `configs/server-dev.yaml`
-- Agent: `configs/agent-inpost.yaml` (customize for your setup)
+All commands run in `deployments/docker` unless noted.
 
 ---
 
-## Binary Installation
+## Secrets
 
-### Download Pre-built Binaries
+`./setup.sh` writes random values to `.env`. The server refuses to start when a secret is missing, too short, a sample value or a shell command that was never run, and names the variable.
 
-```bash
-# Download latest release
-VERSION=v1.0.0
-curl -LO https://github.com/good-yellow-bee/blazelog/releases/download/${VERSION}/blazelog-${VERSION}-linux-amd64.tar.gz
+| Variable | Rule | Purpose |
+|----------|------|---------|
+| `BLAZELOG_MASTER_KEY` | 32+ characters | Must be set. Encrypts SSH credentials stored by older versions; SSH collection is [switched off](future-features.md) |
+| `BLAZELOG_DB_KEY` | 32+ characters | Must be set. Doesn't encrypt the database file, see [Encryption at Rest](SECURITY.md#encryption-at-rest) |
+| `BLAZELOG_JWT_SECRET` | 32+ characters | Signs API tokens |
+| `BLAZELOG_CSRF_SECRET` | 32+ characters | Protects web UI forms. Not needed with `BLAZELOG_WEB_UI_ENABLED=false` |
+| `CLICKHOUSE_PASSWORD` | 16+ characters | Password of the log database |
+| `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | 12+ characters | First password of `admin`, used only while there are no users |
 
-# Extract
-tar -xzf blazelog-${VERSION}-linux-amd64.tar.gz
-sudo mv blazelog-* /usr/local/bin/
+Make a value yourself with `openssl rand -base64 32` and put the **result** in `.env`: Docker Compose and systemd do not run commands in these files.
+
+## Certificates
+
+`./setup.sh [name or address ...]` creates a certificate authority (CA) of your own and issues every certificate from it. TLS 1.3 is required everywhere.
+
+| Files in `certs/server/` | Used for |
+|--------------------------|----------|
+| `web.crt`, `web.key` | API and web UI (HTTPS) |
+| `server.crt`, `server.key`, `ca.crt` | Agents (mTLS): only agents with a certificate from your CA and a valid [key](#agents) can connect |
+
+**Clients of the API** must trust the certificate:
+
+- With your own CA: give them `certs/ca/ca.crt`, for example `curl --cacert ca.crt`, or add it to the system certificates of the machine or container.
+- With a public CA: replace `web.crt` (full chain) and `web.key`, make the key readable for user 65532 (`sudo chown 65532 certs/server/web.key`), then `docker compose restart server`. Clients need no extra setup. Leave `server.*` as they are.
+
+`check-install.sh` trusts only your own CA, so it does not work with a public certificate.
+
+Certificates from `setup.sh` are valid for one year. To renew one, delete its files, run `./setup.sh` again with the same names and restart. The CA stays the same, so everything else keeps working.
+
+| Certificate | Delete |
+|-------------|--------|
+| Server | `server.*` in `certs/server/`, and `web.*` unless it is from a public CA |
+| Agent on this machine | `agent.*` in `certs/agent/` |
+| Agent on another machine | `certs/<name>/` (keep its `blazelog-key` and put it back after), then `./setup.sh --agent <name>` and copy the folder again |
+
+## Agents
+
+Every agent has a key of its own and one or more projects. The server stores its entries only in these projects and refuses an agent without a valid key. `./setup.sh --agent-key <name> <project>` creates the project if needed, registers the agent and writes the key to `certs/<name>/blazelog-key`. The rest is done with these commands, or by an admin through `/api/v1/agents`:
+
+| Task | Command |
+|------|---------|
+| List agents and projects | `docker compose exec server /blazelog agent list` |
+| Replace the projects | `docker compose exec server /blazelog agent set-projects --name shop1 --project shop-a --project shop-b` |
+| New key, the old one stops working | `docker compose exec -T server /blazelog agent renew-key --name shop1` |
+| Remove | `docker compose exec server /blazelog agent remove --name shop1` |
+
+`remove` asks first; `--force` skips the question. Changes work at once, also for a connected agent. The agent reads its key from the file in `agent.key_file` for every call, so a corrected file needs no restart. Without `key_file` it takes the variable `BLAZELOG_AGENT_KEY`.
+
+**Several shops with one agent:** give the agent all their projects and set `project_id` for each source in `agent.yaml`. The IDs are in `agent list`. An agent with one project needs no `project_id`.
+
+**When something is wrong**, both logs say why: an unknown key, or a source whose project is not one of the agent's. The entries wait in the agent's disk buffer, each project in its own, and are sent after you correct the key, the projects or `project_id`. Other projects go on meanwhile. After a change of `project_id` and a restart, waiting entries go to the project the source has then, and entries of a source no longer in the file to the one it had. If those are refused, add the source again under its old name, with a `project_id`. `buffer_max_size` counts for each project; when a buffer reaches it, reading that project's files pauses.
+
+**Certificate or key only:** the documented install uses both. To use the key alone, still encrypted, leave `server.tls.client_ca_file` empty on the server, and `cert_file` and `key_file` under `server.tls` on the agent.
+
+## Agents on other machines
+
+On the server, make a certificate and a key for the machine, here `shop1` with the project `my-shop`:
+
+```sh
+./setup.sh --agent shop1
+./setup.sh --agent-key shop1 my-shop
 ```
 
-### Build from Source
+The server's certificate must contain the name or address the agent connects to, see [Certificates](#certificates).
 
-```bash
-git clone https://github.com/good-yellow-bee/blazelog.git
-cd blazelog
+Build the agent image on the other machine, from a clone of this repository:
 
-# Install dependencies
-make deps
-
-# Install SQLCipher (required for server + blazectl)
-# macOS (Homebrew):
-#   brew install sqlcipher
-# Linux (Debian/Ubuntu):
-#   sudo apt-get install -y sqlcipher libsqlcipher-dev
-#
-# Point CGO at SQLCipher headers and libs if needed:
-#   export CGO_ENABLED=1
-#   export CGO_CFLAGS="-I$(brew --prefix sqlcipher)/include"
-#   export CGO_LDFLAGS="-L$(brew --prefix sqlcipher)/lib -lsqlcipher"
-
-# Build all binaries
-make build
-
-# Install to GOPATH/bin
-make install
+```sh
+docker build -f deployments/docker/Dockerfile.agent -t blazelog/agent .
 ```
 
-### Cross-Compilation Notes
+Copy `certs/shop1/` there, next to a copy of `configs/agent.yaml` in which you set `server.address` and the log files. The agent runs as user 1000, which must be able to read the key and the logs:
 
-The server and CLI binaries require SQLCipher (CGO-enabled). Cross-compiling CGO binaries requires platform-specific toolchains.
-
-**Recommended: Use Docker for cross-platform builds**
-
-```bash
-# Build Linux AMD64 image
-docker build --platform linux/amd64 \
-  -f deployments/docker/Dockerfile.server \
-  -t blazelog-server:linux-amd64 .
-
-# Build Linux ARM64 image
-docker build --platform linux/arm64 \
-  -f deployments/docker/Dockerfile.server \
-  -t blazelog-server:linux-arm64 .
+```sh
+sudo chown 1000 shop1/agent.key shop1/blazelog-key
+docker run -d --name blazelog-agent --restart unless-stopped \
+  -v "$PWD/agent.yaml:/etc/blazelog/agent.yaml:ro" \
+  -v "$PWD/shop1:/etc/blazelog/certs:ro" \
+  -v /var/log/nginx:/var/log/nginx:ro \
+  -v blazelog-agent:/var/lib/blazelog \
+  blazelog/agent
 ```
 
-**Native cross-compilation** (advanced):
-- Requires cross-compiler toolchain (e.g., `gcc-aarch64-linux-gnu` for ARM64)
-- Requires SQLCipher compiled for target platform
-- Set `CC` and `CGO_CFLAGS`/`CGO_LDFLAGS` for target architecture
+Without Docker, use the [systemd unit](#systemd).
 
-The `make build-all-platforms` target works for the agent (CGO_ENABLED=0) but **will fail** for server/CLI without cross-compilation setup.
+## Trial without encryption
 
-### Setup Directories
+Only for a trial on one machine. In `config/server.yaml` set all three, otherwise the server refuses to start:
 
-```bash
-# Create user and directories
-sudo useradd -r -s /bin/false blazelog
-sudo mkdir -p /etc/blazelog/certs /var/lib/blazelog /var/log/blazelog
-sudo chown -R blazelog:blazelog /var/lib/blazelog /var/log/blazelog
+```yaml
+server:
+  allow_insecure: true
+  tls:
+    enabled: false
+  http_tls:
+    enabled: false
 ```
 
----
+In `config/agent.yaml` set `server.tls.enabled: false`. In `.env` set `BLAZELOG_HTTP_PORT=127.0.0.1:8080` and `BLAZELOG_GRPC_PORT=127.0.0.1:9443`, so that other machines cannot connect. The API and web UI are then at `http://localhost:8080`, and the server logs a warning at every start.
 
-## Docker Deployment
+## Settings and data
 
-### Prerequisites
+Variables in `.env`, besides the [secrets](#secrets):
 
-- Docker 20.10+
-- Docker Compose 2.0+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `BLAZELOG_HTTP_PORT` | `8080` | Port of the API and web UI. `127.0.0.1:8080` limits it to this machine |
+| `BLAZELOG_GRPC_PORT` | `9443` | Port for agents |
+| `BLAZELOG_METRICS_PORT` | `9090` | Port for metrics, always on this machine only: give just a number |
+| `BLAZELOG_LOG_DIR` | `./logs` | Folder read by the agent on this machine |
+| `BLAZELOG_WEB_UI_ENABLED` | `true` | `false` leaves only the API |
+| `COMPOSE_PROJECT_NAME` | `blazelog` | Prefix of containers, volumes and networks |
 
-### Directory Structure
+`config/server.yaml` and `config/agent.yaml` hold the rest, see the [Configuration Reference](CONFIGURATION.md). Keys that BlazeLog does not know or does not use are listed in its log at start.
 
-```
-deployments/docker/
-├── config/
-│   ├── server.yaml          # Development server config (SQLite)
-│   ├── server-prod.yaml     # Production server config (ClickHouse)
-│   ├── agent.yaml           # Agent config
-│   ├── known_hosts          # SSH known hosts
-│   └── server.env.example   # Legacy env example
-├── scripts/
-│   └── agent-entrypoint.sh  # Agent initialization script
-├── docker-compose.yml       # Main compose file
-├── docker-compose.override.yml  # Dev overrides (auto-loaded)
-├── docker-compose.prod.yml  # Production overrides
-├── Dockerfile.server        # Server image (distroless)
-├── Dockerfile.agent         # Agent image (Alpine)
-├── .dockerignore
-└── .env.example             # Environment template
-```
+ClickHouse has no published port and sits in a network of its own. To query it: `docker compose exec clickhouse clickhouse-client`.
 
-### Quick Start (Development)
-
-```bash
-cd deployments/docker
-
-# 1. Create environment file
-cp .env.example .env
-
-# 2. Generate secrets
-echo "BLAZELOG_MASTER_KEY=$(openssl rand -base64 32)" >> .env
-echo "BLAZELOG_DB_KEY=$(openssl rand -base64 32)" >> .env
-echo "BLAZELOG_JWT_SECRET=$(openssl rand -base64 32)" >> .env
-echo "BLAZELOG_CSRF_SECRET=$(openssl rand -base64 32)" >> .env
-echo "BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD=ChangeMeNow123!" >> .env
-
-# 3. Start server (SQLite mode)
-docker compose --profile dev up -d
-
-# 4. Access Web UI
-open http://localhost:8080
-```
-
-On first run, `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` is used to create the initial `admin` user.
-Rotate this password immediately after first login.
-
-### Production Deployment (ClickHouse)
-
-```bash
-cd deployments/docker
-
-# 1. Create environment file
-cp .env.example .env
-
-# 2. Generate ALL secrets
-cat >> .env << 'EOF'
-BLAZELOG_MASTER_KEY=$(openssl rand -base64 32)
-BLAZELOG_DB_KEY=$(openssl rand -base64 32)
-BLAZELOG_JWT_SECRET=$(openssl rand -base64 32)
-BLAZELOG_CSRF_SECRET=$(openssl rand -base64 32)
-BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD=ChangeMeNow123!
-CLICKHOUSE_PASSWORD=$(openssl rand -base64 32)
-EOF
-
-# 3. Start full stack with production config
-docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod up -d
-
-# 4. Verify all services are healthy
-docker compose ps
-```
-
-### Profiles
-
-| Profile | Services | Storage | Use Case |
-|---------|----------|---------|----------|
-| `dev` | server | SQLite | Development, testing |
-| `prod` | server, clickhouse, agent | ClickHouse | Production |
-
-### Environment Variables
-
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `BLAZELOG_MASTER_KEY` | Yes | - | Encryption key for sensitive data |
-| `BLAZELOG_DB_KEY` | Yes | - | SQLite SQLCipher database key |
-| `BLAZELOG_JWT_SECRET` | Yes | - | JWT signing secret |
-| `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | First run | - | Initial admin bootstrap password (min 12 chars) |
-| `BLAZELOG_CSRF_SECRET` | No | - | Web UI CSRF protection |
-| `CLICKHOUSE_PASSWORD` | Prod | - | ClickHouse password |
-| `BLAZELOG_HTTP_PORT` | No | 8080 | HTTP API port |
-| `BLAZELOG_GRPC_PORT` | No | 9443 | gRPC port |
-| `BLAZELOG_METRICS_PORT` | No | 9090 | Prometheus metrics port |
-
-### Volumes
-
-| Volume | Purpose |
+| Volume | Content |
 |--------|---------|
-| `blazelog-data` | SQLite database, audit logs |
-| `blazelog-certs` | mTLS certificates |
-| `blazelog-ssh` | SSH private keys |
-| `blazelog-clickhouse-data` | ClickHouse data (prod) |
+| `blazelog-data` | SQLite database: users, projects, agents |
+| `blazelog-clickhouse-data` | Logs |
+| `blazelog-agent-data` | Entries the agent has not sent yet |
 
-### Building Multi-arch Images
+---
 
-```bash
-# Create buildx builder
-docker buildx create --name blazelog --use
+## One server per table
 
-# Build server (amd64 + arm64)
-docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  -f deployments/docker/Dockerfile.server \
-  -t ghcr.io/good-yellow-bee/blazelog-server:latest \
-  --push .
+Run one BlazeLog server for each ClickHouse logs table: do not scale the `server` service
+(`--scale server=2`, `replicas`), and do not point a second installation at the same database.
+The server checks which entries are already stored before it inserts, and this holds only
+while nobody else writes to the table. With two servers, entries sent again after a crash can
+be stored twice. When you replace a server, stop the old one before you start the new one. To
+split the load, give each server its own database (`clickhouse.database`).
 
-# Build agent
-docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  -f deployments/docker/Dockerfile.agent \
-  -t ghcr.io/good-yellow-bee/blazelog-agent:latest \
-  --push .
-```
+After a crash the server also waits for the inserts it left running, for which it must be
+able to see them. The ClickHouse user of the Docker install is. If the server's log says
+"cannot see running inserts", run this as a ClickHouse administrator, with the user from
+`clickhouse.username`:
 
-### Container Health
-
-```bash
-# Check status
-docker compose ps
-
-# View logs
-docker compose logs -f server
-
-# Check health endpoint
-curl http://localhost:8080/health/ready
-
-# Health endpoints
-# GET /health       - Basic health check
-# GET /health/live  - Liveness probe (k8s)
-# GET /health/ready - Readiness probe (includes DB checks)
-```
-
-### mTLS Configuration
-
-To enable mutual TLS for agent-server communication:
-
-```bash
-# 1. Generate certificates (from project root)
-./build/blazectl ca init
-./build/blazectl cert server --output deployments/docker/certs/
-./build/blazectl cert agent --name agent-1 --output deployments/docker/certs/
-
-# 2. Copy certs to volume
-docker volume create blazelog-certs
-docker run --rm -v blazelog-certs:/certs -v $(pwd)/deployments/docker/certs:/src alpine cp -r /src/. /certs/
-
-# 3. Update config/server.yaml to enable TLS
-# server.tls.enabled: true
-# server.tls.cert_file: /etc/blazelog/certs/server.crt
-# ...
-
-# 4. Restart
-docker compose --profile prod restart
-```
-
-### Troubleshooting
-
-```bash
-# Server won't start
-docker compose logs server | tail -50
-
-# Check if ports are available
-ss -tlnp | grep -E '8080|9443|9090'
-
-# Database issues
-docker compose exec server cat /data/blazelog.db  # Should exist
-
-# ClickHouse connection issues
-docker compose exec clickhouse clickhouse-client --query "SELECT 1"
-
-# Reset everything
-docker compose down -v
-docker compose --profile dev up -d
+```sql
+GRANT SELECT ON system.processes TO blazelog;
 ```
 
 ---
 
-## Systemd Service Setup
+## Backup
 
-### Install Service Files
+Keep copies of `.env`, `certs/` and the two data volumes:
 
-```bash
-# Copy binaries
-sudo cp build/blazelog-server /usr/local/bin/
-sudo cp build/blazelog-agent /usr/local/bin/
-
-# Copy configs
-sudo cp configs/server.yaml /etc/blazelog/
-sudo cp configs/agent.yaml /etc/blazelog/
-
-# Copy service files
-sudo cp deployments/systemd/blazelog-server.service /etc/systemd/system/
-sudo cp deployments/systemd/blazelog-agent.service /etc/systemd/system/
-
-# Configure secrets
-sudo tee /etc/blazelog/server.env << 'EOF'
-BLAZELOG_MASTER_KEY=<your-master-key>
-BLAZELOG_DB_KEY=<your-db-key>
-BLAZELOG_JWT_SECRET=<your-jwt-secret>
-BLAZELOG_CSRF_SECRET=<your-csrf-secret>
-EOF
-sudo chmod 600 /etc/blazelog/server.env
+```sh
+docker compose stop
+for volume in blazelog-data blazelog-clickhouse-data; do
+  docker run --rm -v "$volume:/from:ro" -v "$HOME:/to" alpine \
+    sh -c "umask 077 && tar -czf /to/$volume.tar.gz -C /from ."
+done
+docker compose start
 ```
 
-### Start Services
+The archives are in your home folder and not encrypted: store them on an encrypted disk, readable only by their owner.
 
-```bash
-# Reload systemd
-sudo systemctl daemon-reload
+To restore, put `.env` and `certs/` back, run `./setup.sh` (it keeps what is there and sets the owners of the keys), then replace both volumes with the archives. This deletes what the volumes hold now; a volume without its archive is left alone:
 
-# Enable and start server
-sudo systemctl enable blazelog-server
-sudo systemctl start blazelog-server
-
-# Check status
-sudo systemctl status blazelog-server
-sudo journalctl -u blazelog-server -f
+```sh
+docker compose --profile agent down
+for volume in blazelog-data blazelog-clickhouse-data; do
+  [ -f "$HOME/$volume.tar.gz" ] &&
+    docker volume rm -f "$volume" &&
+    docker run --rm -v "$volume:/to" -v "$HOME:/from:ro" alpine \
+      tar -xzf "/from/$volume.tar.gz" -C /to
+done
+docker compose up -d --wait
 ```
 
-### Agent on Remote Hosts
+Add `--profile agent` to the last command if you use the agent on this machine. Compose may warn that it did not create the volumes; they are the right ones.
 
-```bash
-# Copy agent binary and config to remote host
-scp build/blazelog-agent user@remote:/tmp/
-scp configs/agent.yaml user@remote:/tmp/
+---
 
-# On remote host:
-sudo mv /tmp/blazelog-agent /usr/local/bin/
-sudo mkdir -p /etc/blazelog /var/lib/blazelog
-sudo mv /tmp/agent.yaml /etc/blazelog/
+## Upgrading
 
-# Edit agent.yaml - set server address
-sudo nano /etc/blazelog/agent.yaml
+```sh
+git pull
+docker compose up -d --build --wait
+```
 
-# Install and start service
-sudo cp deployments/systemd/blazelog-agent.service /etc/systemd/system/
+Add `--profile agent` if you use the agent on this machine. Make a [backup](#backup) first. If `git pull` refuses because you changed a file such as `config/server.yaml`, run `git stash`, `git pull` and `git stash pop`.
+
+**Before the first start of the new version**, check `retention_days` in `config/server.yaml`: the server deletes older logs at the start, and older versions kept 90 days instead of 30. See [Log Retention](CONFIGURATION.md#log-retention).
+
+### Going back
+
+The log table does not change, so you can install the older version again. An older agent cannot read the disk buffer of this one. Before going back, stop the agent and check that every `buffer.dat` under its `buffer_dir` has 20 bytes, which means empty. If one is larger, start the agent again with the server running and repeat. Only then delete these files: deleting a larger one loses the entries in it.
+
+### From a version without agent keys
+
+Agents authenticate with a key, so every agent needs one after this update, and the new agent version. Until then the server stores nothing from it, so plan both for the same time. The database gets its new tables by itself at the first start. (1) Update the server. (2) Create the project if there is none yet (`docker compose exec server /blazelog project list`, `... project create --name my-shop`), then a key for each agent: `docker compose exec -T server /blazelog agent create --name shop1 --project my-shop > blazelog-key` (after `umask 077`, so nobody else can read it). If `agent.id` is set in its `agent.yaml`, leave it there and add `--id <that ID>`; else, if there is a file `agent_id` in its `buffer_dir`, add the ID from it, so old and new entries show the same agent. (3) Put the file next to the agent's certificates, readable only by the user the agent runs as (1000 in Docker), and set `agent.key_file` to its path as the agent sees it. (4) If `project_id` is set, check that it is the ID of a project from step 2; with several projects set it for each source. (5) Update and restart the agent. Its log says `cannot connect` or names a refused source if something is still wrong; the entries wait on its disk meanwhile. Entries stored without a project before the update stay as they are.
+
+### From a version before encryption by default
+
+This version refuses weak secrets and unencrypted connections. Before you upgrade:
+
+1. **Stop the old containers**, still with the old files: `docker compose --profile dev --profile prod down`. Never add `-v`, it deletes the data.
+2. **Back up** `.env` and the volumes, with the loop from [Backup](#backup). The containers are gone, so its `stop` and `start` do nothing here. If you used certificates, copy them out of their old volume:
+
+   ```sh
+   mkdir -p certs/server certs/ca
+   docker run --rm -v blazelog-certs:/from:ro -v "$PWD/certs:/to" alpine cp -r /from/. /to/server/
+   ```
+
+   Put `ca.key` and `ca.crt` of your CA in `certs/ca/`, so that your agents stay connected. `ca.key` is in the folder you gave to `ca init`; it is in the volume only if you copied it there, then move it from `certs/server/`. `setup.sh` refuses to run when `ca.crt` is there without `ca.key`.
+3. **Get the new version.** `git status` lists the files you edited, `docker-compose.yml` included. Copy them to another folder, then `git checkout -- . && git pull`. Repeat your changes in the new files; secrets you had written into a compose file go into `.env`. `config/server.yaml` replaces `server-prod.yaml` and `server-dev.yaml`. `docker-compose.prod.yml` and `docker-compose.override.yml` are gone, no extra file is needed.
+4. **Check `.env`.** Look for `$(openssl`, `ChangeMe`, `devpassword` and short or empty values. Older instructions could leave the text of a command as the secret. Treat such an install as open to strangers: replace the values and change all user passwords.
+
+   | Variable | What to do, and the effect |
+   |----------|----------------------------|
+   | `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET` | Delete a bad line, step 5 makes a new value. Everybody signs in again |
+   | `CLICKHOUSE_PASSWORD` | Delete a bad line. No other effect, server and database both read it from `.env` |
+   | `BLAZELOG_DB_KEY` | Delete a bad line. No other effect in this version |
+   | `BLAZELOG_MASTER_KEY` | Delete a bad line. Stored SSH credentials can't be read any more; this version does not use them |
+   | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Delete the line, it is not used once `admin` exists. The account keeps its password: change it in step 6 |
+
+5. **Run `./setup.sh`** with the names your clients and agents use. It adds the missing secrets and certificates and keeps the existing ones. An old server certificate usually lacks the name `server`, which the agent on this machine connects to: if you use that agent, delete `certs/server/server.crt` and `server.key` first. The new ones come from the same CA.
+6. **Start**: `docker compose up -d --build --wait`. Compose may warn that the volumes were created for another project; they are the right ones. If `admin` still had a password from the old instructions, change it: `docker compose exec server /blazelog user passwd --username admin`.
+7. **Change every client** of the API from `http://` to `https://` and let it trust the certificate, see [Certificates](#certificates).
+8. **Give every agent** a certificate and a key, see [Agents on other machines](#agents-on-other-machines). An agent without `server.tls` settings no longer starts.
+
+Also changed:
+
+- `BLAZELOG_CSRF_SECRET` is required, unless `BLAZELOG_WEB_UI_ENABLED=false`. Without it the web UI used to be missing silently.
+- `server.grpc_address` from the config file is used. It used to be ignored in favour of `:9443`; check that yours is right.
+- ClickHouse (9000, 8123) is no longer published, and metrics (9090) answer on the server machine only.
+- `reliability.buffer_max_size` of the agent must be a valid size such as `500MB`.
+- With your own `COMPOSE_PROJECT_NAME` the volumes now carry that name. Rename or copy the `blazelog-*` volumes.
+- If a proxy in front of BlazeLog ends HTTPS, let it connect to `https://` too, or set `allow_insecure: true` with `http_tls` off, `use_secure_cookies: true` and a port that only the proxy can reach.
+
+---
+
+## Development
+
+Needs the Go version in `go.mod` and a C compiler. Everything here runs in the root of the repository and without encryption, on `127.0.0.1` only.
+
+```sh
+make build
+
+# Secrets, once. .env.local is ignored by git
+for name in BLAZELOG_MASTER_KEY BLAZELOG_DB_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET \
+    CLICKHOUSE_PASSWORD BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD; do
+  echo "export $name='$(openssl rand -base64 32)'"
+done > .env.local
+. ./.env.local
+
+# Log database for development, once
+docker run -d --name blazelog-dev-clickhouse -p 127.0.0.1:9000:9000 \
+  -e CLICKHOUSE_DB=blazelog -e CLICKHOUSE_USER=blazelog -e CLICKHOUSE_PASSWORD \
+  clickhouse/clickhouse-server:24.3
+
+./scripts/blazelog-start.sh
+```
+
+Open <http://localhost:8080> and sign in as `admin` with `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` from `.env.local`. The agent reads `logs/dev-access.log`:
+
+```sh
+echo "192.0.2.1 - - [$(date '+%d/%b/%Y:%H:%M:%S %z')] \"GET /hello HTTP/1.1\" 500 12" >> logs/dev-access.log
+```
+
+| Task | Command |
+|------|---------|
+| Stop | `./scripts/blazelog-stop.sh` |
+| Rebuild and restart the server | `./scripts/blazelog-rebuild-go.sh` |
+| Watch templates and CSS | `make dev-web` |
+| Tests, linters | `make test`, `make lint` |
+
+The configs are `configs/server-local.yaml` and `configs/agent-local.yaml`; set `BLAZELOG_SERVER_CONFIG` or `BLAZELOG_AGENT_CONFIG` to use your own. The logs of both programs are in `logs/`.
+
+### Images for other platforms
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 -f deployments/docker/Dockerfile.server .
+docker buildx build --platform linux/amd64,linux/arm64 -f deployments/docker/Dockerfile.agent .
+```
+
+---
+
+## Systemd
+
+The Docker install above is the tested one. The units in `deployments/systemd` are mainly for agents on machines without Docker.
+
+### Agent
+
+Build `build/blazelog-agent` with `make build-agent`, or with `GOOS=linux GOARCH=amd64` for another machine. Make its certificate and key on the server with `./setup.sh --agent shop1` and `./setup.sh --agent-key shop1 my-shop`. Set `server.address` and the log files in a copy of `configs/agent.yaml`. Then, on the machine, with the binary, the unit file, that `agent.yaml` and the folder `shop1/` in the current folder:
+
+```sh
+sudo useradd -r -s /bin/false blazelog
+sudo install -m 755 blazelog-agent /usr/local/bin/
+sudo install -d /etc/blazelog/certs
+sudo install -m 644 agent.yaml /etc/blazelog/
+sudo install -o blazelog -m 400 shop1/* /etc/blazelog/certs/
+sudo install -m 644 blazelog-agent.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now blazelog-agent
 ```
 
----
+Its log: `sudo journalctl -u blazelog-agent`. The user `blazelog` must be able to read the logs, on Debian and Ubuntu for example with `sudo usermod -aG adm blazelog`, then `sudo systemctl restart blazelog-agent`.
 
-## TLS/mTLS Configuration
+### Server
 
-### Generate Certificates
+Needs your own ClickHouse 24.3 with a database and user `blazelog`, reachable from this machine only and with a password.
 
-```bash
-# Initialize CA
-blazectl ca init
+1. `make build`, then `make install-systemd`: copies the programs, the units, `configs/server.yaml` and `configs/agent.yaml`. It overwrites both configs in `/etc/blazelog/`, so run it once and later replace only the programs in `/usr/local/bin/`.
+2. Secrets: copy `deployments/docker/config/server.env.example` to `/etc/blazelog/server.env`, mode 600. Fill in results, not commands: systemd does not run them.
+3. Certificates: make `ca.crt`, `server.*` and `web.*` as in the [mTLS guide](guides/mtls.md) and put them in `/etc/blazelog/certs/`, the keys readable for the user `blazelog` only.
+4. Start:
 
-# Generate server certificate
-blazectl cert server --output /etc/blazelog/certs/
+   ```sh
+   sudo systemctl enable --now blazelog-server
+   sudo journalctl -u blazelog-server -f
+   ```
 
-# Generate agent certificate
-blazectl cert agent --name agent-1 --output /etc/blazelog/certs/
-```
+The database file is `/var/lib/blazelog/data/blazelog.db`. The [commands for agents](#agents) run on the server machine like this:
 
-### Enable mTLS on Server
-
-```yaml
-# /etc/blazelog/server.yaml
-server:
-  tls:
-    enabled: true
-    cert_file: "/etc/blazelog/certs/server.crt"
-    key_file: "/etc/blazelog/certs/server.key"
-    client_ca_file: "/etc/blazelog/certs/ca.crt"
-```
-
-### Enable mTLS on Agent
-
-```yaml
-# /etc/blazelog/agent.yaml
-server:
-  address: "server.example.com:9443"
-  tls:
-    enabled: true
-    cert_file: "/etc/blazelog/certs/agent.crt"
-    key_file: "/etc/blazelog/certs/agent.key"
-    ca_file: "/etc/blazelog/certs/ca.crt"
+```sh
+sudo sh -c 'set -a; . /etc/blazelog/server.env
+  runuser -u blazelog -- blazelog agent list --db /var/lib/blazelog/data/blazelog.db'
 ```
 
 ---
@@ -473,199 +353,46 @@ server:
 
 ### Prometheus Metrics
 
-Metrics endpoint: `http://localhost:9090/metrics`
+`http://localhost:9090/metrics`, on the server machine only. As a target for Prometheus on that machine: `localhost:9090`.
 
-Available metrics:
-- `blazelog_http_requests_total{method,path,status}` - HTTP request count
-- `blazelog_http_request_duration_seconds{method,path}` - Request latency
-- `blazelog_grpc_streams_active` - Active agent connections
-- `blazelog_grpc_batches_total` - Log batches received
-- `blazelog_grpc_entries_total` - Log entries processed
-- `blazelog_buffer_pending_entries` - Pending buffer entries
-- `blazelog_storage_query_duration_seconds` - Storage query latency
-- `blazelog_auth_login_total{status}` - Login attempts
-- `blazelog_build_info{version,commit,build_time}` - Build information
-
-### Prometheus Scrape Config
-
-```yaml
-# prometheus.yml
-scrape_configs:
-  - job_name: 'blazelog'
-    static_configs:
-      - targets: ['localhost:9090']
-```
+| Metric | Meaning |
+|--------|---------|
+| `blazelog_http_requests_total{method,path,status}` | HTTP requests |
+| `blazelog_http_request_duration_seconds{method,path}` | Their duration |
+| `blazelog_http_requests_in_flight` | HTTP requests being answered |
+| `blazelog_grpc_streams_active` | Open log streams of agents, one for each project of an agent |
+| `blazelog_grpc_batches_total`, `blazelog_grpc_entries_total` | Batches and entries stored |
+| `blazelog_grpc_batch_process_errors_total` | Batches not stored |
+| `blazelog_grpc_key_refusals_total` | Calls refused because of the agent's key |
+| `blazelog_grpc_project_refusals_total` | Batches not stored because of their project |
+| `blazelog_grpc_agents_registered` | Registrations of agents since the start, also repeated ones |
+| `blazelog_buffer_pending_entries` | Entries waiting in memory for the log database |
+| `blazelog_buffer_inserted_total`, `blazelog_buffer_flushes_total` | Entries inserted, and inserts |
+| `blazelog_buffer_flush_errors_total` | Failed inserts |
+| `blazelog_buffer_dropped_total` | Entries dropped from memory, 0 with agents of this version |
+| `blazelog_build_info{version,commit,build_time}` | Version |
 
 ### Health Endpoints
 
-| Endpoint | Purpose | Success Code |
-|----------|---------|--------------|
-| `/health` | Basic check | 200 |
-| `/health/live` | Liveness probe (k8s) | 200 |
-| `/health/ready` | Readiness probe (k8s) | 200/503 |
+On the port of the API, without login:
 
-Example response:
+| Endpoint | Answers |
+|----------|---------|
+| `/health`, `/health/live` | 200 while the server runs |
+| `/health/ready` | 200 when SQLite and ClickHouse answer, otherwise 503 |
+
 ```json
-{"status": "ready", "checks": {"sqlite": "ok"}}
+{"status":"ready","checks":{"clickhouse":"ok","sqlite":"ok"}}
 ```
 
----
-
-## Upgrading
-
-**Project assignment requirement:** Non-admin accounts must be assigned to at least one project to view logs and project data.
-
-### Binary Upgrade
-
-```bash
-# Stop service
-sudo systemctl stop blazelog-server
-
-# Backup current binary
-sudo cp /usr/local/bin/blazelog-server /usr/local/bin/blazelog-server.bak
-
-# Install new binary
-sudo cp build/blazelog-server /usr/local/bin/
-
-# Start service
-sudo systemctl start blazelog-server
-
-# Verify
-sudo journalctl -u blazelog-server -f
-```
-
-### SQLCipher Migration (v0.x → v1.0)
-
-Version 1.0 introduces SQLCipher database encryption. Existing unencrypted databases must be migrated.
-
-**Breaking Change:** Unencrypted SQLite databases cannot be opened after upgrading.
-
-**Migration Steps:**
-
-1. **Backup existing database**
-   ```bash
-   cp data/blazelog.db data/blazelog.db.backup
-   ```
-
-2. **Export data** (before upgrade)
-   ```bash
-   sqlite3 data/blazelog.db .dump > blazelog_export.sql
-   ```
-
-3. **Upgrade binaries** and set new environment variable
-   ```bash
-   export BLAZELOG_DB_KEY=$(openssl rand -base64 32)
-   # Save this key securely - required to open database
-   ```
-
-4. **Create new encrypted database**
-   ```bash
-   rm data/blazelog.db  # Remove old unencrypted DB
-   ./blazelog-server -c configs/server.yaml  # Creates new encrypted DB
-   ```
-
-5. **Re-import data** (optional - for preserving users/alerts)
-   ```bash
-   # Import via CLI after server creates schema
-   blazectl user create --username admin --role admin
-   ```
-
-**Note:** Log data in ClickHouse is unaffected. Only SQLite config data requires migration.
-
-### Docker Upgrade
-
-```bash
-cd deployments/docker
-
-# Pull new images
-docker compose pull
-
-# Restart with new images
-docker compose --profile prod up -d
-```
-
-### Backup & Restore
-
-**SQLite (config database)**
-```bash
-# Backup (requires BLAZELOG_DB_KEY)
-sqlite3 data/blazelog.db ".backup 'blazelog_backup.db'"
-
-# Or using blazectl (planned feature)
-# blazectl backup --output blazelog_backup.sql
-```
-
-**ClickHouse (log data)**
-```bash
-# Using clickhouse-client
-clickhouse-client --query "SELECT * FROM logs FORMAT Native" > logs_backup.native
-
-# Restore
-clickhouse-client --query "INSERT INTO logs FORMAT Native" < logs_backup.native
-```
-
-**Full backup script example:**
-```bash
-#!/bin/bash
-DATE=$(date +%Y%m%d)
-BACKUP_DIR=/var/backups/blazelog
-
-mkdir -p $BACKUP_DIR
-cp data/blazelog.db $BACKUP_DIR/blazelog_$DATE.db
-# Note: DB key required to restore
-```
-
----
-
-## Troubleshooting
-
-### Service Won't Start
-
-```bash
-# Check logs
-sudo journalctl -u blazelog-server -n 50
-
-# Common issues:
-# - Missing BLAZELOG_MASTER_KEY → Set in /etc/blazelog/server.env
-# - Missing BLAZELOG_DB_KEY → Set in /etc/blazelog/server.env
-# - Port already in use → Check with: ss -tlnp | grep 8080
-# - Permission denied → Check directory ownership
-```
-
-### Agent Can't Connect
-
-```bash
-# Check server is listening
-ss -tlnp | grep 9443
-
-# Test connectivity
-nc -zv server-address 9443
-
-# Check TLS certificates
-openssl s_client -connect server-address:9443
-
-# Agent logs
-sudo journalctl -u blazelog-agent -f
-```
-
-### High Memory Usage
-
-```bash
-# Check buffer settings in config
-# Reduce batch_size or increase flush_interval
-
-# Monitor metrics
-curl http://localhost:9090/metrics | grep blazelog_buffer
-```
+`docker compose exec server /blazelog-server health -c /etc/blazelog/server.yaml` asks for the same.
 
 ---
 
 ## See Also
 
+- [First Run](guides/first-run.md) - Installation
 - [Configuration Reference](CONFIGURATION.md) - All configuration options
 - [Security Guide](SECURITY.md) - Security hardening
-- [mTLS Guide](guides/mtls.md) - Certificate setup
-- [First Run (Multi-Server Demo)](guides/first-run.md) - Agent per container setup
 - [Performance Tuning](PERFORMANCE.md) - Optimization guide
 - [Troubleshooting](TROUBLESHOOTING.md) - Common issues
-- [Architecture Overview](ARCHITECTURE.md) - System design

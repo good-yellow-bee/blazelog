@@ -27,6 +27,13 @@ func (rw *responseWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// Flush passes on http.Flusher, which streaming handlers need.
+func (rw *responseWriter) Flush() {
+	if f, ok := rw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 // RequestLogger returns a middleware that logs HTTP requests.
 func RequestLogger(verbose bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {

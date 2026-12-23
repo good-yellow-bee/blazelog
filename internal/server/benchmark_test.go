@@ -49,6 +49,7 @@ func startBenchServer(b *testing.B) (string, func()) {
 	// Start server
 	cfg := &Config{
 		GRPCAddress: addr,
+		Agents:      newFakeAgents("shop-a"),
 		Verbose:     false,
 	}
 	srv, err := New(cfg)
@@ -79,7 +80,7 @@ func BenchmarkHandler_Register(b *testing.B) {
 	defer cleanup()
 
 	// Connect client
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr, withKey(testKey), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		b.Fatalf("failed to connect: %v", err)
 	}
@@ -111,7 +112,7 @@ func BenchmarkHandler_Heartbeat(b *testing.B) {
 	defer cleanup()
 
 	// Connect client
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr, withKey(testKey), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		b.Fatalf("failed to connect: %v", err)
 	}
@@ -174,7 +175,7 @@ func benchmarkStreamLogs(b *testing.B, batchSize int) {
 	defer cleanup()
 
 	// Connect client
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr, withKey(testKey), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		b.Fatalf("failed to connect: %v", err)
 	}
@@ -231,7 +232,7 @@ func BenchmarkHandler_StreamLogs_Concurrent(b *testing.B) {
 
 	b.RunParallel(func(pb *testing.PB) {
 		// Each goroutine creates its own connection
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient(addr, withKey(testKey), grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
 			return
 		}
@@ -266,7 +267,7 @@ func BenchmarkHandler_Throughput(b *testing.B) {
 	defer cleanup()
 
 	// Connect client
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr, withKey(testKey), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		b.Fatalf("failed to connect: %v", err)
 	}

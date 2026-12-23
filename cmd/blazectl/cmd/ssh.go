@@ -4,16 +4,17 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/ssh"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
@@ -43,19 +44,19 @@ These commands operate directly on the database file.
 
 Examples:
   # List all SSH connections
-  blazectl ssh list
+  blazelog ssh list
 
   # Create a new SSH connection
-  blazectl ssh create --name prod-web --host web.example.com --user loguser --project myapp
+  blazelog ssh create --name prod-web --host web.example.com --user loguser --project myapp
 
   # Show connection details
-  blazectl ssh show --name prod-web
+  blazelog ssh show --name prod-web
 
   # Test a connection
-  blazectl ssh test --name prod-web
+  blazelog ssh test --name prod-web
 
   # Delete a connection
-  blazectl ssh delete --name prod-web`,
+  blazelog ssh delete --name prod-web`,
 }
 
 // sshListCmd lists all SSH connections
@@ -67,8 +68,8 @@ var sshListCmd = &cobra.Command{
 Use --project to filter by project.
 
 Examples:
-  blazectl ssh list
-  blazectl ssh list --project myapp`,
+  blazelog ssh list
+  blazelog ssh list --project myapp`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openSSHDB()
 		if err != nil {
@@ -145,8 +146,8 @@ var sshCreateCmd = &cobra.Command{
 The private key passphrase (if needed) will be prompted interactively.
 
 Examples:
-  blazectl ssh create --name prod-web --host web.example.com --user loguser --project myapp
-  blazectl ssh create --name prod-web --host web.example.com:2222 --user loguser --project myapp --key-file ~/.ssh/id_ed25519`,
+  blazelog ssh create --name prod-web --host web.example.com --user loguser --project myapp
+  blazelog ssh create --name prod-web --host web.example.com:2222 --user loguser --project myapp --key-file ~/.ssh/id_ed25519`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if sshName == "" {
 			return fmt.Errorf("--name is required")
@@ -250,8 +251,8 @@ var sshShowCmd = &cobra.Command{
 	Long: `Show detailed information about an SSH connection.
 
 Examples:
-  blazectl ssh show --name prod-web
-  blazectl ssh show --id 550e8400-e29b-41d4-a716-446655440000`,
+  blazelog ssh show --name prod-web
+  blazelog ssh show --id 550e8400-e29b-41d4-a716-446655440000`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openSSHDB()
 		if err != nil {
@@ -299,8 +300,8 @@ var sshDeleteCmd = &cobra.Command{
 	Long: `Delete an SSH connection from the database.
 
 Examples:
-  blazectl ssh delete --name prod-web
-  blazectl ssh delete --name prod-web --force  # skip confirmation`,
+  blazelog ssh delete --name prod-web
+  blazelog ssh delete --name prod-web --force  # skip confirmation`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openSSHDB()
 		if err != nil {
@@ -340,7 +341,7 @@ var sshTestCmd = &cobra.Command{
 	Long: `Test an SSH connection to verify connectivity.
 
 Examples:
-  blazectl ssh test --name prod-web`,
+  blazelog ssh test --name prod-web`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openSSHDB()
 		if err != nil {
@@ -402,6 +403,11 @@ Examples:
 	},
 }
 
+func sshNotAvailable(cmd *cobra.Command, _ []string) error {
+	cmd.SilenceUsage = true
+	return errors.New("SSH connections are not available in this version")
+}
+
 func init() {
 	rootCmd.AddCommand(sshCmd)
 	sshCmd.AddCommand(sshListCmd)
@@ -409,6 +415,12 @@ func init() {
 	sshCmd.AddCommand(sshShowCmd)
 	sshCmd.AddCommand(sshDeleteCmd)
 	sshCmd.AddCommand(sshTestCmd)
+
+	if !features.SSHConnections {
+		sshCmd.Hidden = true
+		sshCmd.RunE = sshNotAvailable
+		sshCmd.PersistentPreRunE = sshNotAvailable
+	}
 
 	// DB flag for all commands
 	allCmds := []*cobra.Command{
@@ -495,7 +507,7 @@ func resolveConnection(ctx context.Context, repo storage.ConnectionRepository, n
 
 // promptPasswordOptional prompts for a password, allowing empty input.
 func promptPasswordOptional() (string, error) {
-	fd := syscall.Stdin
+	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
 		passwordBytes, err := term.ReadPassword(fd)
 		fmt.Println()

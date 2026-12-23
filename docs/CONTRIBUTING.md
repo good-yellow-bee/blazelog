@@ -1,6 +1,6 @@
 # Contributing Guide
 
-Welcome to BlazeLog! This guide covers setting up the development environment and contributing code.
+How to set up a development environment and contribute code.
 
 ---
 
@@ -10,9 +10,10 @@ Welcome to BlazeLog! This guide covers setting up the development environment an
 
 | Tool | Version | Installation |
 |------|---------|--------------|
-| Go | 1.21+ | [golang.org](https://golang.org/dl/) |
-| Node.js | 18+ | For Tailwind CSS |
-| Docker | 24+ | For ClickHouse |
+| Go | 1.27.5+ (see `go.mod`) | [golang.org](https://golang.org/dl/) |
+| C compiler | - | gcc or clang, for SQLite |
+| Node.js | 20 (used by CI) | For the browser tests in `e2e/` |
+| Docker | - | For ClickHouse and the [test bench](../test/bench/README.md) |
 | Make | - | Build automation |
 
 ### Clone and Build
@@ -32,57 +33,33 @@ make build
 make test
 ```
 
-### Install Development Tools
+### Development Tools
 
-```bash
-# Install Go tools
-make proto-deps          # protoc plugins
-go install github.com/a-h/templ/cmd/templ@latest
+`make` installs every build tool it needs into `.tools/`. The versions are pinned in `tools.mk`, and CI uses the same file.
 
-# Install Tailwind CSS
-curl -sLO https://github.com/tailwindlabs/tailwindcss/releases/latest/download/tailwindcss-linux-x64
-chmod +x tailwindcss-linux-x64
-mv tailwindcss-linux-x64 ~/.local/bin/tailwindcss
+- `make generate`: regenerate the committed protobuf, templ and CSS files
+- `make generate-check`, `make lint`, `make gosec`, `make vulncheck`: the checks CI runs
+- `BLAZELOG_TEST_CLICKHOUSE=localhost:9000 make test-integration`: ClickHouse tests (needs a `blazelog_test` database)
 
-# Install linter (optional)
-go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
-```
+To move to another Go version, change `go.mod` and both Dockerfiles; `make check-versions` compares them.
 
 ---
 
 ## Project Structure
 
-```
-blazelog/
-├── cmd/                    # Main applications
-│   ├── agent/              # Agent binary
-│   ├── server/             # Server binary
-│   └── blazectl/           # CLI tool
-├── internal/               # Private packages
-│   ├── agent/              # Agent runtime
-│   ├── alerting/           # Alert engine
-│   ├── api/                # REST API
-│   ├── batch/              # Batch processing
-│   ├── models/             # Data models
-│   ├── notifier/           # Notifications
-│   ├── parser/             # Log parsers
-│   ├── proto/              # Generated protobuf
-│   ├── security/           # TLS, auth
-│   ├── server/             # gRPC server
-│   ├── ssh/                # SSH client
-│   ├── storage/            # Database layer
-│   ├── tailer/             # File watching
-│   └── web/                # Web UI
-├── pkg/                    # Public packages
-│   └── config/             # Configuration
-├── proto/                  # Protobuf definitions
-├── web/                    # Web assets
-│   └── static/             # CSS, JS
-├── configs/                # Example configs
-├── docs/                   # Documentation
-├── deployments/            # Docker, K8s
-└── scripts/                # Helper scripts
-```
+| Folder | Content |
+|--------|---------|
+| `cmd/` | Main packages: `agent`, `server`, `blazectl` (built as `blazelog`) |
+| `internal/` | The code, see [Packages](ARCHITECTURE.md#packages) |
+| `pkg/config/` | Version, check for unknown settings |
+| `proto/` | Protobuf definitions |
+| `web/static/css/` | Source of the CSS; the built file is in `internal/web/static/css/` |
+| `configs/` | Example settings |
+| `deployments/` | Docker Compose, systemd |
+| `docs/` | Documentation |
+| `scripts/` | Helper scripts |
+| `test/bench/` | [Test bench](../test/bench/README.md) and captured log samples |
+| `e2e/` | Browser tests (Playwright) |
 
 ---
 
@@ -97,16 +74,14 @@ make build-cli          # Build CLI only
 
 # Testing
 make test               # Run all tests
-make test-coverage      # Run with coverage report
+make test-coverage      # Run all tests, write coverage.html
 
 # Code Quality
-make fmt                # Format code
-make lint               # Run linters
-make vet                # Run go vet
+make fmt                # Format all code, also files you did not change
+make lint               # Run go vet and golangci-lint, reports older problems too
 
 # Proto Generation
-make proto-deps         # Install protoc plugins
-make proto              # Generate Go from proto
+make proto              # Check proto files, generate Go code
 make proto-clean        # Clean generated files
 
 # Web Development
@@ -119,31 +94,19 @@ make clean              # Remove build artifacts
 make tidy               # Tidy go.mod
 ```
 
+`make help` lists all targets.
+
 ---
 
 ## Development Workflow
 
 ### Running Locally
 
-```bash
-# Terminal 1: Start ClickHouse
-docker run -d --name clickhouse \
-  -p 9000:9000 -p 8123:8123 \
-  clickhouse/clickhouse-server:latest
-
-# Terminal 2: Start server
-export BLAZELOG_JWT_SECRET=$(openssl rand -base64 32)
-export BLAZELOG_CSRF_SECRET=$(openssl rand -base64 32)
-export BLAZELOG_MASTER_KEY=$(openssl rand -base64 32)
-./build/blazelog-server --config configs/server.yaml
-
-# Terminal 3: Start agent (optional)
-./build/blazelog-agent --config configs/agent.yaml
-```
+See [Development](DEPLOYMENT.md#development) in the deployment guide: secrets, a local ClickHouse and one start script.
 
 ### Web Development
 
-For live reload during web development:
+These rebuild pages and CSS when a file changes. Both are part of the server program, so start the server again to see the change:
 
 ```bash
 # Terminal 1: Watch Templ files
@@ -153,7 +116,7 @@ make templ-watch
 make web-watch
 
 # Terminal 3: Run server
-go run ./cmd/server --config configs/server.yaml
+go run ./cmd/server --config configs/server-local.yaml
 ```
 
 ---
@@ -162,101 +125,20 @@ go run ./cmd/server --config configs/server.yaml
 
 ### Adding a Log Parser
 
-1. Create parser file in `internal/parser/`:
+A format for one installation needs no code, see [custom formats](guides/log-formats/custom.md). For a built-in one:
 
-```go
-// internal/parser/myformat.go
-package parser
-
-import (
-    "regexp"
-    "github.com/good-yellow-bee/blazelog/internal/models"
-)
-
-type MyFormatParser struct {
-    pattern *regexp.Regexp
-}
-
-func NewMyFormatParser() *MyFormatParser {
-    return &MyFormatParser{
-        pattern: regexp.MustCompile(`^(?P<timestamp>\S+) (?P<level>\w+) (?P<message>.*)$`),
-    }
-}
-
-func (p *MyFormatParser) Parse(line string) (*models.LogEntry, error) {
-    match := p.pattern.FindStringSubmatch(line)
-    if match == nil {
-        return nil, ErrNoMatch
-    }
-    // Parse and return LogEntry...
-}
-
-func (p *MyFormatParser) Type() models.LogType {
-    return models.LogTypeCustom // or add new type
-}
-
-func (p *MyFormatParser) Name() string {
-    return "myformat"
-}
-```
-
-2. Register in `internal/parser/registry.go`
-
-3. Add tests in `internal/parser/myformat_test.go`
-
-### Adding a Notifier
-
-1. Create notifier in `internal/notifier/`:
-
-```go
-// internal/notifier/mynotifier.go
-package notifier
-
-type MyNotifier struct {
-    config MyNotifierConfig
-}
-
-type MyNotifierConfig struct {
-    Endpoint string
-    Token    string
-}
-
-func NewMyNotifier(cfg MyNotifierConfig) *MyNotifier {
-    return &MyNotifier{config: cfg}
-}
-
-func (n *MyNotifier) Send(alert Alert) error {
-    // Send notification...
-    return nil
-}
-
-func (n *MyNotifier) Name() string {
-    return "mynotifier"
-}
-```
-
-2. Register in notifier factory
-
-3. Add configuration support
-
-4. Add tests
+1. Write the parser in `internal/parser/`. It implements `Parser`, or `MultiLineParser` for entries over several lines (both in `parser.go`), and returns `ErrInvalidFormat` for lines it does not know. `shopware.go` and `nginx_error.go` are examples.
+2. Add it to the list `builtin` in `internal/parser/init.go`. The order matters for auto-detection.
+3. For a new type, add it to `internal/models/log.go`, to `LogType` in `proto/blazelog/v1/common.proto` (then `make proto`), to `ToProtoLogType` in `internal/agent/converter.go` and to `typeToString` in `internal/server/processor.go`. Otherwise its entries are stored as `unknown`.
+4. Add tests, and [captured samples](../test/bench/samples/README.md) of real log lines.
+5. Describe the format in `docs/guides/log-formats/`.
 
 ### Adding API Endpoints
 
-1. Add handler in `internal/api/`:
-
-```go
-// internal/api/myhandler.go
-func (h *Handler) GetMyResource(w http.ResponseWriter, r *http.Request) {
-    // Handle request...
-}
-```
-
-2. Register route in router
-
-3. Update `docs/api/openapi.yaml`
-
-4. Add tests
+1. Add the handler to the package of its topic in `internal/api/`.
+2. Add the route in `internal/api/router.go`, in the group with the right role.
+3. Update `docs/api/openapi.yaml`.
+4. Add tests.
 
 ---
 
@@ -265,7 +147,7 @@ func (h *Handler) GetMyResource(w http.ResponseWriter, r *http.Request) {
 ### Go Style
 
 - Follow [Effective Go](https://golang.org/doc/effective_go)
-- Use `go fmt` before committing
+- Run `gofmt -w` on the files you changed before committing
 - Add doc comments for exported functions
 - Keep functions focused and testable
 
@@ -317,8 +199,8 @@ func TestParser(t *testing.T) {
 ### Before Submitting
 
 1. **Run tests**: `make test`
-2. **Run linter**: `make lint`
-3. **Format code**: `make fmt`
+2. **Run linter** as CI does, for new problems only: `make lint LINT_FLAGS=--new-from-merge-base=origin/main`
+3. **Format code**: `gofmt -w <your files>`
 4. **Update docs** if needed
 
 ### PR Guidelines
@@ -349,11 +231,10 @@ Types:
 
 Example:
 ```
-feat: Add PagerDuty notifier
+feat: Read Shopware logs
 
-- Add pagerduty package with Events API v2 support
-- Add configuration options for routing keys
-- Add tests for event formatting
+- Add a parser for var/log/prod-<date>.log
+- Add samples of two versions
 
 Closes #123
 ```
@@ -375,13 +256,21 @@ go test -v ./internal/parser/...
 Test component interactions (requires ClickHouse):
 
 ```bash
-go test -v -tags=integration ./...
+BLAZELOG_TEST_CLICKHOUSE=localhost:9000 make test-integration
+```
+
+### Browser Tests
+
+```bash
+cd e2e && npm ci && npx playwright install chromium && cd ..
+make build-server
+./scripts/run-e2e.sh
 ```
 
 ### Benchmarks
 
 ```bash
-go test -bench=. ./internal/parser/...
+make benchmark   # API and gRPC server
 ```
 
 ---
@@ -391,14 +280,13 @@ go test -bench=. ./internal/parser/...
 ### Server Logs
 
 ```bash
-# Verbose logging
-./build/blazelog-server --config configs/server.yaml --log-level debug
+./build/blazelog-server --config configs/server-local.yaml --verbose
 ```
 
 ### Agent Logs
 
 ```bash
-./build/blazelog-agent --config configs/agent.yaml --log-level debug
+./build/blazelog-agent --config configs/agent-local.yaml --verbose
 ```
 
 ### gRPC Debugging
@@ -413,18 +301,16 @@ export GRPC_GO_LOG_SEVERITY_LEVEL=info
 
 ## Release Process
 
-1. Update version in `VERSION`
-2. Update `CHANGELOG.md`
-3. Create tag: `git tag v1.2.3`
-4. Push: `git push origin v1.2.3`
-5. CI builds and publishes releases
+1. Create a tag on `main`: `git tag v1.2.3`
+2. Push it: `git push origin v1.2.3`
+
+CI (`.github/workflows/release.yml`) then builds the binaries and Docker images, publishes them and creates the GitHub release with notes. The version comes from the tag.
 
 ---
 
 ## Getting Help
 
-- **Issues**: [GitHub Issues](https://github.com/good-yellow-bee/blazelog/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/good-yellow-bee/blazelog/discussions)
+Open an [issue](https://github.com/good-yellow-bee/blazelog/issues).
 
 ---
 

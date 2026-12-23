@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -10,18 +12,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/good-yellow-bee/blazelog/internal/api/projects"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 )
 
-// defaultDBPath is the default database path, can be overridden via BLAZELOG_DB_PATH env var
-var defaultDBPath = "/data/blazelog.db"
-
-func init() {
-	if envPath := os.Getenv("BLAZELOG_DB_PATH"); envPath != "" {
-		defaultDBPath = envPath
-	}
-}
+// defaultDBPath is the default database path, can be overridden via BLAZELOG_DB_PATH env var.
+// It is ready before any init, where the commands take it.
+var defaultDBPath = cmp.Or(os.Getenv("BLAZELOG_DB_PATH"), "/data/blazelog.db")
 
 var (
 	projectDBPath     string
@@ -30,6 +28,7 @@ var (
 	projectDesc       string
 	projectNewName    string
 	projectForce      bool
+	projectSkipLogs   bool
 	projectUsername   string
 	projectUserID     string
 	projectMemberRole string
@@ -41,24 +40,24 @@ var projectCmd = &cobra.Command{
 	Short: "Project management commands",
 	Long: `Commands for managing BlazeLog projects.
 
-Projects are used to organize logs, alerts, and user access.
+Projects are used to organize logs and user access.
 These commands operate directly on the database file.
 
 Examples:
   # List all projects
-  blazectl project list
+  blazelog project list
 
   # Create a new project
-  blazectl project create --name my-project --description "My project"
+  blazelog project create --name my-project --description "My project"
 
   # Show project details
-  blazectl project show --name my-project
+  blazelog project show --name my-project
 
   # List project members
-  blazectl project members --name my-project
+  blazelog project members --name my-project
 
   # Add a member to a project
-  blazectl project add-member --name my-project --username alice --role operator`,
+  blazelog project add-member --name my-project --username alice --role operator`,
 }
 
 // projectListCmd lists all projects
@@ -70,7 +69,7 @@ var projectListCmd = &cobra.Command{
 Displays project ID, name, description, member count, and creation date.
 
 Example:
-  blazectl project list`,
+  blazelog project list`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -124,7 +123,7 @@ var projectCreateCmd = &cobra.Command{
 	Long: `Create a new project in the database.
 
 Example:
-  blazectl project create --name my-project --description "My project description"`,
+  blazelog project create --name my-project --description "My project description"`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if projectName == "" {
 			return fmt.Errorf("--name is required")
@@ -178,8 +177,8 @@ var projectShowCmd = &cobra.Command{
 You can identify the project by either --name or --id.
 
 Examples:
-  blazectl project show --name my-project
-  blazectl project show --id 550e8400-e29b-41d4-a716-446655440000`,
+  blazelog project show --name my-project
+  blazelog project show --id 550e8400-e29b-41d4-a716-446655440000`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -217,8 +216,8 @@ var projectUpdateCmd = &cobra.Command{
 	Long: `Update an existing project's name or description.
 
 Examples:
-  blazectl project update --name my-project --new-name new-name
-  blazectl project update --name my-project --description "New description"`,
+  blazelog project update --name my-project --new-name new-name
+  blazelog project update --name my-project --description "New description"`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -264,48 +263,80 @@ Examples:
 	},
 }
 
-// projectDeleteCmd deletes a project
+// projectDeleteCmd deletes a project and its stored logs
 var projectDeleteCmd = &cobra.Command{
 	Use:   "delete",
-	Short: "Delete a project",
-	Long: `Delete a project from the database.
+	Short: "Delete a project and its logs",
+	Long: `Delete a project and its stored logs through the API of the running server.
 
-This will also remove all project memberships.
-Alerts and other resources may have their project association removed.
+Shows how many log entries will be deleted and asks for confirmation. With --skip-logs
+only the project's record is deleted, directly in the database file. Its logs stay until
+their retention ends and can no longer be erased before that.
 
 Examples:
-  blazectl project delete --name my-project
-  blazectl project delete --name my-project --force  # skip confirmation`,
+  blazelog project delete --name my-project --server https://logs.example.com --admin-user admin
+  blazelog project delete --name my-project --skip-logs`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		store, err := openProjectDB()
-		if err != nil {
-			return err
-		}
-		defer store.Close()
-
 		ctx := context.Background()
-		project, err := resolveProject(ctx, store.Projects(), projectName, projectID)
+		if projectSkipLogs {
+			return deleteProjectRecord(ctx)
+		}
+
+		if projectName == "" && projectID == "" {
+			return fmt.Errorf("specify --name or --id")
+		}
+		client, err := loginFromFlags(ctx)
+		if err != nil {
+			return fmt.Errorf("%w (pass --skip-logs to delete only the project's record)", err)
+		}
+		defer client.logout(ctx)
+
+		project, err := client.project(ctx, projectName, projectID)
 		if err != nil {
 			return err
 		}
-
-		if !projectForce {
-			fmt.Printf("Delete project '%s'? [y/N]: ", project.Name)
-			var confirm string
-			fmt.Scanln(&confirm)
-			if !strings.EqualFold(confirm, "y") {
-				fmt.Println("Canceled.")
-				return nil
-			}
+		count, err := client.countLogs(ctx, project.ID)
+		prompt := fmt.Sprintf("Delete project '%s' and its %d log entries? [y/N]: ", project.Name, count)
+		done := "Project and its logs deleted"
+		var failure *apiError
+		switch {
+		case errors.As(err, &failure) && failure.code == projects.ErrCodeLogStorageNotConfigured:
+			prompt = fmt.Sprintf("Log storage is not set up on the server, so log entries are neither counted nor deleted. Delete project '%s'? [y/N]: ", project.Name)
+			done = "Project deleted, its log entries were not (log storage is not set up on the server)"
+		case err != nil:
+			return fmt.Errorf("count project logs: %w", err)
 		}
-
-		if err := store.Projects().Delete(ctx, project.ID); err != nil {
+		if ok, err := confirmed(projectForce, prompt); !ok {
+			return err
+		}
+		if err := client.deleteProject(ctx, project.ID); err != nil {
 			return fmt.Errorf("delete project: %w", err)
 		}
-
-		fmt.Printf("Project deleted: %s\n", project.Name)
+		fmt.Printf("%s: %s\n", done, project.Name)
 		return nil
 	},
+}
+
+func deleteProjectRecord(ctx context.Context) error {
+	store, err := openProjectDB()
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	project, err := resolveProject(ctx, store.Projects(), projectName, projectID)
+	if err != nil {
+		return err
+	}
+	prompt := fmt.Sprintf("Delete project '%s' and keep its logs? Without the project they cannot be erased before their retention ends. [y/N]: ", project.Name)
+	if ok, err := confirmed(projectForce, prompt); !ok {
+		return err
+	}
+	if err := store.Projects().Delete(ctx, project.ID); err != nil {
+		return fmt.Errorf("delete project: %w", err)
+	}
+	fmt.Printf("Project deleted: %s\n", project.Name)
+	return nil
 }
 
 // projectMembersCmd lists project members
@@ -315,8 +346,8 @@ var projectMembersCmd = &cobra.Command{
 	Long: `List all members of a project.
 
 Examples:
-  blazectl project members --name my-project
-  blazectl project members --id 550e8400-e29b-41d4-a716-446655440000`,
+  blazelog project members --name my-project
+  blazelog project members --id 550e8400-e29b-41d4-a716-446655440000`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -363,14 +394,12 @@ var projectAddMemberCmd = &cobra.Command{
 
 If the user is already a member, their role will be updated.
 
-Available roles:
-  - admin: Full access within the project
-  - operator: Can modify resources
-  - viewer: Read-only access
+What a user may do depends on the role of the account. The role given here is
+only shown in the list of members.
 
 Examples:
-  blazectl project add-member --name my-project --username alice --role admin
-  blazectl project add-member --name my-project --user-id abc123 --role operator`,
+  blazelog project add-member --name my-project --username alice --role admin
+  blazelog project add-member --name my-project --user-id abc123 --role operator`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -410,8 +439,8 @@ var projectRemoveMemberCmd = &cobra.Command{
 	Long: `Remove a user from a project.
 
 Examples:
-  blazectl project remove-member --name my-project --username alice
-  blazectl project remove-member --name my-project --user-id abc123`,
+  blazelog project remove-member --name my-project --username alice
+  blazelog project remove-member --name my-project --user-id abc123`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -450,7 +479,7 @@ func init() {
 	projectCmd.AddCommand(projectAddMemberCmd)
 	projectCmd.AddCommand(projectRemoveMemberCmd)
 
-	// DB flag for all commands (optional, defaults to ./data/blazelog.db)
+	// DB flag for all commands (optional, defaults to defaultDBPath)
 	allCmds := []*cobra.Command{
 		projectListCmd, projectCreateCmd, projectShowCmd,
 		projectUpdateCmd, projectDeleteCmd, projectMembersCmd,
@@ -479,6 +508,8 @@ func init() {
 	projectDeleteCmd.Flags().StringVar(&projectName, "name", "", "project name")
 	projectDeleteCmd.Flags().StringVar(&projectID, "id", "", "project ID")
 	projectDeleteCmd.Flags().BoolVar(&projectForce, "force", false, "skip confirmation prompt")
+	projectDeleteCmd.Flags().BoolVar(&projectSkipLogs, "skip-logs", false, "delete only the project's record in the database file, not its logs")
+	addAPIFlags(projectDeleteCmd)
 
 	// Members flags
 	projectMembersCmd.Flags().StringVar(&projectName, "name", "", "project name")

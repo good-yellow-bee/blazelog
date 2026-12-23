@@ -2,10 +2,12 @@ package api
 
 import (
 	"log"
+	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/good-yellow-bee/blazelog/internal/api/agents"
 	"github.com/good-yellow-bee/blazelog/internal/api/alerts"
 	"github.com/good-yellow-bee/blazelog/internal/api/auth"
 	"github.com/good-yellow-bee/blazelog/internal/api/connections"
@@ -13,6 +15,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
 	"github.com/good-yellow-bee/blazelog/internal/api/projects"
 	"github.com/good-yellow-bee/blazelog/internal/api/users"
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/web"
 )
@@ -129,6 +132,11 @@ func (s *Server) setupRouter() *chi.Mux {
 			r.Use(hybridAuth)
 			r.Use(middleware.RateLimitByUser(userLimiter))
 
+			if !features.Alerts {
+				notAvailable(r, "alerts")
+				return
+			}
+
 			alertsHandler := alerts.NewHandler(s.storage)
 
 			r.Get("/", alertsHandler.List)
@@ -162,7 +170,7 @@ func (s *Server) setupRouter() *chi.Mux {
 			r.Use(hybridAuth)
 			r.Use(middleware.RateLimitByUser(userLimiter))
 
-			projectsHandler := projects.NewHandler(s.storage)
+			projectsHandler := projects.NewHandlerWithLogStorage(s.storage, s.logStorage)
 
 			r.Get("/", projectsHandler.List)
 
@@ -176,21 +184,43 @@ func (s *Server) setupRouter() *chi.Mux {
 				r.Get("/", projectsHandler.GetByID)
 				r.Get("/users", projectsHandler.GetUsers)
 
-				// Admin only for update/delete/user management
+				// Admin only for update/delete/user management/log erasure
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireRole(models.RoleAdmin))
 					r.Put("/", projectsHandler.Update)
 					r.Delete("/", projectsHandler.Delete)
+					r.Get("/logs/count", projectsHandler.LogCount)
+					r.Post("/logs/erase", projectsHandler.EraseLogs)
 					r.Post("/users", projectsHandler.AddUser)
 					r.Delete("/users/{userId}", projectsHandler.RemoveUser)
 				})
 			})
 		})
 
+		// Agent routes (admin only)
+		r.Route("/agents", func(r chi.Router) {
+			r.Use(hybridAuth)
+			r.Use(middleware.RateLimitByUser(userLimiter))
+			r.Use(middleware.RequireRole(models.RoleAdmin))
+
+			agentsHandler := agents.NewHandler(s.storage.Agents())
+
+			r.Get("/", agentsHandler.List)
+			r.Post("/", agentsHandler.Create)
+			r.Put("/{id}/projects", agentsHandler.SetProjects)
+			r.Post("/{id}/key", agentsHandler.RenewKey)
+			r.Delete("/{id}", agentsHandler.Delete)
+		})
+
 		// Connection routes (protected)
 		r.Route("/connections", func(r chi.Router) {
 			r.Use(hybridAuth)
 			r.Use(middleware.RateLimitByUser(userLimiter))
+
+			if !features.SSHConnections {
+				notAvailable(r, "SSH connections")
+				return
+			}
 
 			connectionsHandler := connections.NewHandler(s.storage)
 
@@ -229,4 +259,17 @@ func (s *Server) setupRouter() *chi.Mux {
 	}
 
 	return r
+}
+
+// notAvailable answers every request below r that the function is not available.
+func notAvailable(r chi.Router, function string) {
+	answer := func(w http.ResponseWriter, _ *http.Request) {
+		JSONError(w, &Error{
+			Code:    ErrCodeNotAvailable,
+			Message: function + " are not available in this version",
+			Status:  http.StatusNotImplemented,
+		})
+	}
+	r.HandleFunc("/", answer)
+	r.HandleFunc("/*", answer)
 }

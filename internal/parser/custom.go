@@ -104,6 +104,12 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 	return p, nil
 }
 
+func (p *CustomParser) withOptions(opts *Options) *CustomParser {
+	c := *p
+	c.BaseParser = NewBaseParser(opts)
+	return &c
+}
+
 // Name returns the parser name.
 func (p *CustomParser) Name() string {
 	return p.config.Name
@@ -168,7 +174,7 @@ func (p *CustomParser) parseRegex(line string) (*models.LogEntry, error) {
 	// Extract timestamp
 	if tsField := p.config.TimestampField; tsField != "" {
 		if idx, ok := p.groupNames[tsField]; ok && idx < len(matches) {
-			if ts, err := time.Parse(p.config.TimestampFormat, matches[idx]); err == nil {
+			if ts, err := p.parseLocal(p.config.TimestampFormat, matches[idx]); err == nil {
 				entry.Timestamp = ts
 			}
 		}
@@ -228,7 +234,7 @@ func (p *CustomParser) parseJSON(line string) (*models.LogEntry, error) {
 		if ts, ok := data[tsField]; ok {
 			switch v := ts.(type) {
 			case string:
-				if parsed, err := time.Parse(p.config.TimestampFormat, v); err == nil {
+				if parsed, err := p.parseLocal(p.config.TimestampFormat, v); err == nil {
 					entry.Timestamp = parsed
 				}
 			case float64:
@@ -319,7 +325,7 @@ func (p *CustomParser) ParseMultiLine(lines []string) (*models.LogEntry, error) 
 		return nil, err
 	}
 
-	// Append additional lines to message as stack trace
+	// Keep additional lines as stack trace
 	if len(lines) > 1 {
 		var stackTrace strings.Builder
 		for i := 1; i < len(lines); i++ {
@@ -332,11 +338,6 @@ func (p *CustomParser) ParseMultiLine(lines []string) (*models.LogEntry, error) 
 		entry.Fields["stack_trace"] = stackTrace.String()
 		entry.Fields["stack_frame_count"] = len(lines) - 1
 		entry.Fields["multiline"] = true
-
-		// Append to message if it exists
-		if entry.Message != "" {
-			entry.Message = entry.Message + "\n" + stackTrace.String()
-		}
 	}
 
 	return entry, nil

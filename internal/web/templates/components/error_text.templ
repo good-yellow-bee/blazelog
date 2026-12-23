@@ -1,0 +1,6 @@
+package components
+
+// ErrorText shows the message held by the Alpine.js variable while it is not empty.
+templ ErrorText(messageVar string) {
+	<div x-show={ messageVar } x-cloak role="alert" class="p-3 bg-danger-soft text-danger rounded-md text-sm" x-text={ messageVar }></div>
+}

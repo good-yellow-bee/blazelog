@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -48,20 +50,20 @@ var versionCmd = &cobra.Command{
 
 var healthCmd = &cobra.Command{
 	Use:   "health",
-	Short: "Check server health (for Docker/k8s probes)",
+	Short: "Check server health (for container health checks)",
 	RunE:  runHealthCheck,
 }
 
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "config file path (optional)")
-	rootCmd.PersistentFlags().StringVarP(&profile, "profile", "p", "", "config profile (dev, prod) - loads configs/server-{profile}.yaml")
-	rootCmd.PersistentFlags().StringVarP(&grpcAddr, "address", "a", ":9443", "gRPC listen address")
+	rootCmd.PersistentFlags().StringVarP(&profile, "profile", "p", "", "config profile, loads configs/server-{profile}.yaml")
+	rootCmd.PersistentFlags().StringVarP(&grpcAddr, "address", "a", "", "gRPC listen address (overrides config, default \":9443\")")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(healthCmd)
 
-	healthCmd.Flags().String("url", "http://localhost:8080/health/ready", "health endpoint URL")
+	healthCmd.Flags().String("url", "", "health endpoint URL (default: this machine, port and scheme from --config)")
 }
 
 func main() {
@@ -70,9 +72,22 @@ func main() {
 	}
 }
 
-// runHealthCheck performs HTTP health check for Docker/k8s probes.
+// runHealthCheck asks a running server for its health.
 func runHealthCheck(cmd *cobra.Command, args []string) error {
 	url, _ := cmd.Flags().GetString("url")
+	if url == "" {
+		cfg := &Config{}
+		cfg.setDefaults()
+		var err error
+		if configFile != "" {
+			if cfg, err = LoadConfig(configFile); err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+		}
+		if url, err = localHealthURL(cfg); err != nil {
+			return err
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -83,6 +98,10 @@ func runHealthCheck(cmd *cobra.Command, args []string) error {
 	}
 
 	client := &http.Client{}
+	if isLoopback(req.URL.Hostname()) {
+		// The certificate names the public address, which this check does not use.
+		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("health check failed: %w", err)
@@ -97,10 +116,33 @@ func runHealthCheck(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// localHealthURL returns the readiness URL of the server that runs with cfg on this machine.
+func localHealthURL(cfg *Config) (string, error) {
+	host, port, err := net.SplitHostPort(cfg.Server.HTTPAddress)
+	if err != nil {
+		return "", fmt.Errorf("server.http_address: %w", err)
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	scheme := "http"
+	if cfg.Server.HTTPTLS.Enabled {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s/health/ready", scheme, net.JoinHostPort(host, port)), nil
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
 // profilePattern validates profile names (alphanumeric and hyphens only).
 var profilePattern = regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
 
 func runServer(cmd *cobra.Command, args []string) error {
+	cmd.SilenceUsage = true // the usage text would bury the error
+
 	var cfg *Config
 
 	// Validate flag combinations
@@ -151,16 +193,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	// Log security warnings for insecure configuration
 	cfg.WarnSecurityIssues(log.Printf)
+	cfg.WarnIgnoredSettings(log.Printf)
 
-	// Get master key from environment
+	if err := checkSecrets(cfg); err != nil {
+		return fmt.Errorf("check secrets:\n%w", err)
+	}
 	masterKey := os.Getenv("BLAZELOG_MASTER_KEY")
-	if masterKey == "" {
-		return fmt.Errorf("BLAZELOG_MASTER_KEY environment variable is required")
-	}
 	dbKey := os.Getenv("BLAZELOG_DB_KEY")
-	if dbKey == "" {
-		return fmt.Errorf("BLAZELOG_DB_KEY environment variable is required")
-	}
 
 	// Auto-create data directory
 	dbDir := filepath.Dir(cfg.Database.Path)
@@ -195,14 +234,15 @@ func runServer(cmd *cobra.Command, args []string) error {
 		if chErr != nil {
 			return fmt.Errorf("init clickhouse: %w", chErr)
 		}
-		defer logBuffer.Close()
 		defer logStore.Close()
+		defer logBuffer.Close()
 	}
 
 	// Build server config
 	serverCfg := &server.Config{
 		GRPCAddress: cfg.Server.GRPCAddress,
 		Verbose:     cfg.Verbose,
+		Agents:      store.Agents(),
 	}
 
 	// Pass LogBuffer to server if ClickHouse enabled
@@ -262,9 +302,12 @@ func runServer(cmd *cobra.Command, args []string) error {
 	log.Printf("gRPC listening on %s", cfg.Server.GRPCAddress)
 
 	errChan := make(chan error, 3)
+	grpcDone := make(chan struct{})
+	apiDone := make(chan struct{})
 
 	// Start gRPC server
 	go func() {
+		defer close(grpcDone)
 		if err := srv.Run(ctx); err != nil {
 			errChan <- fmt.Errorf("grpc server: %w", err)
 		}
@@ -272,6 +315,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	// Start HTTP API server
 	go func() {
+		defer close(apiDone)
 		if err := apiServer.Run(ctx); err != nil {
 			errChan <- fmt.Errorf("api server: %w", err)
 		}
@@ -287,42 +331,37 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 
 	// Wait for shutdown or error
+	var runErr error
 	select {
 	case <-ctx.Done():
-		// Gracefully shutdown metrics server
-		if metricsServer != nil {
-			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer shutdownCancel()
-			if err := metricsServer.Shutdown(shutdownCtx); err != nil {
-				log.Printf("metrics server shutdown error: %v", err)
-			}
-		}
-		log.Printf("server stopped")
-	case err := <-errChan:
+	case runErr = <-errChan:
 		cancel()
-		return err
 	}
 
-	return nil
+	// Entries come in over gRPC only: once it has ended, the buffer can be
+	// flushed. The stores close last, in the deferred calls.
+	<-grpcDone
+	if logBuffer != nil {
+		if err := logBuffer.Close(); err != nil {
+			log.Printf("log buffer close error: %v", err)
+		}
+	}
+	<-apiDone
+
+	if metricsServer != nil {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
+		if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+			log.Printf("metrics server shutdown error: %v", err)
+		}
+	}
+	log.Printf("server stopped")
+
+	return runErr
 }
 
 // initAPIServer initializes the HTTP API server.
 func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStorage) (*api.Server, error) {
-	// Get JWT secret
-	jwtSecret := os.Getenv(cfg.Auth.JWTSecretEnv)
-	if jwtSecret == "" {
-		return nil, fmt.Errorf("%s environment variable is required", cfg.Auth.JWTSecretEnv)
-	}
-
-	// Get CSRF secret (optional, for web UI)
-	csrfSecret := ""
-	if cfg.Auth.CSRFSecretEnv != "" {
-		csrfSecret = os.Getenv(cfg.Auth.CSRFSecretEnv)
-	}
-
-	// Check if Web UI is enabled (default: true)
-	webUIEnabled := os.Getenv("BLAZELOG_WEB_UI_ENABLED") != "false"
-
 	// Parse durations
 	accessTTL, err := time.ParseDuration(cfg.Auth.AccessTokenTTL)
 	if err != nil {
@@ -355,12 +394,11 @@ func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStora
 
 	apiConfig := &api.Config{
 		Address:            cfg.Server.HTTPAddress,
-		JWTSecret:          []byte(jwtSecret),
-		CSRFSecret:         csrfSecret,
-		TrustedOrigins:     cfg.Auth.TrustedOrigins,
+		JWTSecret:          []byte(os.Getenv(cfg.Auth.JWTSecretEnv)),
+		CSRFSecret:         os.Getenv(cfg.Auth.CSRFSecretEnv),
 		TrustedProxies:     cfg.Auth.TrustedProxies,
-		WebUIEnabled:       webUIEnabled,
-		UseSecureCookies:   cfg.Auth.UseSecureCookies,
+		WebUIEnabled:       webUIEnabled(),
+		UseSecureCookies:   cfg.secureCookies(),
 		HTTPTLSEnabled:     cfg.Server.HTTPTLS.Enabled,
 		HTTPTLSCertFile:    cfg.Server.HTTPTLS.CertFile,
 		HTTPTLSKeyFile:     cfg.Server.HTTPTLS.KeyFile,
@@ -379,6 +417,8 @@ func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStora
 
 	return api.New(apiConfig, store, logStore)
 }
+
+const minBufferSize = 15000
 
 // initClickHouse initializes ClickHouse storage and returns a LogBuffer and LogStorage.
 func initClickHouse(cfg *Config) (*storage.LogBuffer, storage.LogStorage, error) {
@@ -420,11 +460,18 @@ func initClickHouse(cfg *Config) (*storage.LogBuffer, storage.LogStorage, error)
 
 	log.Printf("clickhouse initialized at %v (database: %s)", cfg.ClickHouse.Addresses, cfg.ClickHouse.Database)
 
+	// An agent sends up to 15,000 entries ahead; with less room it is refused all the time.
+	maxBufferSize := cfg.ClickHouse.MaxBufferSize
+	if maxBufferSize < minBufferSize {
+		log.Printf("warning: clickhouse max_buffer_size %d is too small, using %d", maxBufferSize, minBufferSize)
+		maxBufferSize = minBufferSize
+	}
+
 	// Create LogBuffer
 	bufferConfig := &storage.LogBufferConfig{
 		BatchSize:     cfg.ClickHouse.BatchSize,
 		FlushInterval: flushInterval,
-		MaxSize:       cfg.ClickHouse.MaxBufferSize,
+		MaxSize:       maxBufferSize,
 	}
 	logBuffer := storage.NewLogBuffer(logStorage.Logs(), bufferConfig)
 
@@ -436,7 +483,7 @@ type logBufferAdapter struct {
 	buffer *storage.LogBuffer
 }
 
-func (a *logBufferAdapter) AddBatch(entries []*server.LogRecord) error {
+func (a *logBufferAdapter) AddBatch(entries []*server.LogRecord) <-chan error {
 	// Convert server.LogRecord to storage.LogRecord
 	records := make([]*storage.LogRecord, len(entries))
 	for i, e := range entries {

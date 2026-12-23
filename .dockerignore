@@ -1,0 +1,72 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Build artifacts
+build/
+bin/
+dist/
+.tools/
+
+# Local secrets
+**/.env*
+**/*.env
+**/*.pem
+**/*.key
+**/blazelog-key
+**/*.crt
+**/*.p12
+**/*.pfx
+configs/agent-*.yaml
+!configs/agent-local.yaml
+configs/server-dev.yaml
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Development data
+data/
+*.db
+coverage.*
+*.out
+*.test
+*.prof
+
+# Documentation (not needed in image)
+docs/
+*.md
+!README.md
+
+# AI/Dev tools
+.claude/
+.serena/
+.history/
+
+# Pre-built binaries (will be rebuilt)
+blazelog-agent
+blazelog-server
+blazectl
+
+# Tests
+*_test.go
+testdata/
+e2e/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Deployment files (the images need only the entrypoint scripts)
+deployments/*
+!deployments/docker/scripts
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.bak

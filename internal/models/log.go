@@ -4,6 +4,8 @@ package models
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/good-yellow-bee/blazelog/internal/position"
 )
 
 // LogLevel represents the severity level of a log entry.
@@ -22,13 +24,16 @@ const (
 type LogType string
 
 const (
-	LogTypeNginx      LogType = "nginx"
-	LogTypeApache     LogType = "apache"
-	LogTypeMagento    LogType = "magento"
-	LogTypePrestaShop LogType = "prestashop"
-	LogTypeWordPress  LogType = "wordpress"
-	LogTypeCustom     LogType = "custom"
-	LogTypeUnknown    LogType = "unknown"
+	LogTypeNginx       LogType = "nginx"
+	LogTypeApache      LogType = "apache"
+	LogTypeMagento     LogType = "magento"
+	LogTypePrestaShop  LogType = "prestashop"
+	LogTypeWordPress   LogType = "wordpress"
+	LogTypeShopware    LogType = "shopware"
+	LogTypePHP         LogType = "php"
+	LogTypeWooCommerce LogType = "woocommerce"
+	LogTypeCustom      LogType = "custom"
+	LogTypeUnknown     LogType = "unknown"
 )
 
 // LogEntry represents a single parsed log entry.
@@ -63,6 +68,9 @@ type LogEntry struct {
 
 	// FilePath is the path to the source file.
 	FilePath string `json:"file_path,omitempty"`
+
+	// Position is where reading goes on after this entry; nil if it was not read by the agent.
+	Position *position.Position `json:"-"`
 }
 
 // NewLogEntry creates a new LogEntry with initialized maps.

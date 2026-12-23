@@ -1,0 +1,8 @@
+[2026-12-22T21:32:42.836609+00:00] main.CRITICAL: Zażółć gęślą jaźń {"exception":"[object] (RuntimeException(code: 0): Zażółć gęślą jaźń at /capture/magento.php:17)
+[previous exception] [object] (LogicException(code: 0): previous cause at /capture/magento.php:17)"} []
+[2026-12-22T21:32:42.836734+00:00] main.CRITICAL: line one
+
+line three {"exception":"[object] (RuntimeException(code: 0): line one
+
+line three at /capture/magento.php:17)
+[previous exception] [object] (LogicException(code: 0): previous cause at /capture/magento.php:17)"} []

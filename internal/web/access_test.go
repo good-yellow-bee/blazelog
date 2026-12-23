@@ -14,13 +14,15 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
 )
 
 type webInMemoryLogRepo struct {
-	records []*storage.LogRecord
+	storage.LogRepository // methods the access tests don't use
+	records               []*storage.LogRecord
 }
 
 func webMatchesProject(recordProjectID, filterProjectID string, filterProjectIDs []string, includeUnassigned bool) bool {
@@ -64,6 +66,22 @@ func (r *webInMemoryLogRepo) Count(ctx context.Context, filter *storage.LogFilte
 }
 
 func (r *webInMemoryLogRepo) DeleteBefore(ctx context.Context, before time.Time) (int64, error) {
+	return 0, nil
+}
+
+func (r *webInMemoryLogRepo) CountByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (r *webInMemoryLogRepo) DeleteByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (r *webInMemoryLogRepo) CountByProjectText(ctx context.Context, projectID, text string) (int64, error) {
+	return 0, nil
+}
+
+func (r *webInMemoryLogRepo) DeleteByProjectText(ctx context.Context, projectID, text string) (int64, error) {
 	return 0, nil
 }
 
@@ -120,6 +138,7 @@ func (s *webInMemoryLogStorage) Ping(ctx context.Context) error { return nil }
 func (s *webInMemoryLogStorage) Logs() storage.LogRepository    { return s.repo }
 
 type webAccessFixture struct {
+	server   *Server
 	router   http.Handler
 	sessions map[string]string
 	cleanup  func()
@@ -127,6 +146,10 @@ type webAccessFixture struct {
 
 func newWebAccessFixture(t *testing.T) *webAccessFixture {
 	t.Helper()
+
+	// The rules of the switched off functions are tested too.
+	features.Alerts, features.SSHConnections = true, true
+	t.Cleanup(func() { features.Alerts, features.SSHConnections = false, false })
 
 	dbPath := filepath.Join(t.TempDir(), "blazelog-web-access.db")
 
@@ -229,6 +252,7 @@ func newWebAccessFixture(t *testing.T) *webAccessFixture {
 	webSrv := NewServerWithSessions(store, logStore, "test-csrf-secret-32-bytes-long!!", nil, sessStore, false)
 
 	return &webAccessFixture{
+		server:   webSrv,
 		router:   webSrv.Routes(),
 		sessions: sessions,
 		cleanup:  func() {},
@@ -236,7 +260,7 @@ func newWebAccessFixture(t *testing.T) *webAccessFixture {
 }
 
 func (f *webAccessFixture) get(path, actor string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
 	if actor != "" {
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: f.sessions[actor]})
 	}
@@ -480,7 +504,7 @@ func TestAccess_WebLogsStream(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
-			req := httptest.NewRequest(http.MethodGet, "/logs/stream"+tt.query, nil).WithContext(ctx)
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/logs/stream"+tt.query, nil)
 			if tt.actor != "" {
 				req.AddCookie(&http.Cookie{Name: "session_id", Value: f.sessions[tt.actor]})
 			}

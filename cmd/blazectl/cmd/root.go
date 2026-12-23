@@ -18,32 +18,27 @@ var (
 var rootCmd = &cobra.Command{
 	Use:   "blazelog",
 	Short: "BlazeLog - Universal Log Analyzer",
-	Long: `BlazeLog is a fast, powerful, and secure universal log analyzer
-built in Go with multi-platform support.
+	Long: `BlazeLog collects and analyzes log files. This command reads log files on this
+machine and manages the users, projects and agents of a BlazeLog server.
 
 Supported log formats:
   - Nginx (access and error logs)
   - Apache (access and error logs)
   - Magento (system, exception, debug logs)
   - PrestaShop (application logs)
-  - WordPress (debug.log, PHP errors)
-
-Features:
-  - Real-time log tailing and analysis
-  - Pattern-based and threshold-based alerting
-  - Notifications via Email, Slack, and Teams
-  - Distributed log collection with secure agents
-  - Web-based dashboard
+  - WordPress (debug.log) and WooCommerce
+  - Shopware
+  - PHP (error log, PHP-FPM)
 
 Examples:
   # Parse a nginx log file
   blazelog parse nginx /var/log/nginx/access.log
 
-  # Tail a log file and watch for errors
-  blazelog tail /var/log/nginx/error.log --follow
+  # Print new lines of a log file
+  blazelog tail /var/log/nginx/error.log
 
   # Auto-detect log format
-  blazelog parse auto /var/log/*.log`,
+  blazelog parse auto /var/log/myapp.log`,
 	// Run when no subcommand is specified
 	Run: func(cmd *cobra.Command, args []string) {
 		// Show help by default

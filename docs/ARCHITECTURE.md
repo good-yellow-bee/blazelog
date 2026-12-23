@@ -1,395 +1,88 @@
 # Architecture Overview
 
-This document describes the internal architecture of BlazeLog.
+How BlazeLog works inside. Alert rules on the server and collection over SSH are [switched off](future-features.md) and not described here.
 
----
-
-## System Components
+## Overview
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                              Log Sources                                 │
-├─────────────────────┬───────────────────────┬───────────────────────────┤
-│     Log Files       │    Remote Servers     │      Applications         │
-│   (/var/log/*)      │      (via SSH)        │    (stdout/stderr)        │
-└─────────┬───────────┴───────────┬───────────┴───────────┬───────────────┘
-          │                       │                       │
-          ▼                       ▼                       ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                          BlazeLog Agents                                 │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐                │
-│  │  Tailer  │  │  Parser  │  │  Buffer  │  │  gRPC    │                │
-│  │ (watch)  │→ │ (parse)  │→ │ (batch)  │→ │ Client   │                │
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘                │
-└─────────────────────────────────┬───────────────────────────────────────┘
-                                  │ gRPC + mTLS
-                                  ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                          BlazeLog Server                                 │
-│                                                                          │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐                │
-│  │  gRPC    │→ │  Batch   │→ │ Storage  │  │  Alert   │                │
-│  │ Server   │  │ Writer   │  │ (Click-  │← │ Engine   │                │
-│  └──────────┘  └──────────┘  │  House)  │  └──────────┘                │
-│                              └──────────┘        │                      │
-│  ┌──────────┐  ┌──────────┐                      ▼                      │
-│  │   SSH    │  │   REST   │              ┌──────────┐                  │
-│  │ Collector│  │   API    │              │ Notifier │                  │
-│  └──────────┘  └──────────┘              └──────────┘                  │
-│                      │                         │                        │
-│  ┌──────────┐        │                         ▼                        │
-│  │  Web UI  │        │              ┌─────────────────────┐            │
-│  │ (Templ)  │        │              │ Email/Slack/Teams   │            │
-│  └──────────┘        │              └─────────────────────┘            │
-└──────────────────────┼──────────────────────────────────────────────────┘
-                       │
-                       ▼
-              ┌────────────────┐
-              │    Clients     │
-              │  (Web, API)    │
-              └────────────────┘
+log files -> agent -- gRPC over TLS --> server --> ClickHouse (log entries)
+                                          |   \---> SQLite (users, projects, agents)
+                                          |
+                                          +--> REST API, web UI (HTTP)
+                                          +--> metrics for Prometheus
 ```
 
----
+| Program | Source | Task |
+|---------|--------|------|
+| `blazelog-agent` | `cmd/agent` | Reads log files, sends entries to the server |
+| `blazelog-server` | `cmd/server` | Stores entries, serves the REST API and the web UI |
+| `blazelog` | `cmd/blazectl` | Command line tool: reads log files, manages users, projects, agents and certificates |
 
-## Component Details
+The server listens on three ports by default: 9443 (gRPC, agents), 8080 (API and web UI) and 9090 (metrics).
 
-### Agent Components
+## The Way of a Log Entry
 
-| Component | Package | Description |
-|-----------|---------|-------------|
-| Tailer | `internal/tailer` | Watches log files using fsnotify |
-| Parser | `internal/parser` | Parses raw lines into LogEntry |
-| Buffer | `internal/agent` | Buffers entries for batching |
-| gRPC Client | `internal/agent` | Streams logs to server |
+1. **Tailer** (`internal/tailer`): notices new lines through file events (fsnotify), and checks the files every 250 ms in case no event arrives.
+2. **Joiner** (`internal/agent/joiner.go`): puts the lines of one entry together, for example a stack trace.
+3. **Parser** (`internal/parser`): turns the text into an entry with time, level, message and fields.
+4. **Masking** (`internal/privacy`): replaces personal data, before anything is written to disk or sent. See [Security](SECURITY.md#masking).
+5. **Disk buffer** (`internal/agent/buffer`): takes entries after 1 second at the latest, sooner at 5000 entries or 4 MB. Then the read position is saved.
+6. **Sender** (`internal/agent/sender.go`): sends batches of at most 100 entries, with a stream and a disk buffer for each project. See the [protocol](protocol.md).
+7. **gRPC server** (`internal/server`): checks the agent's key and project for every batch.
+8. **Log buffer** (`internal/storage/log_buffer.go`): joins the batches of all agents into one insert, by default at 1000 entries or after 5 seconds.
+9. **ClickHouse** (`internal/storage/clickhouse.go`): stores the entries that are not in the table yet.
+10. The server acknowledges the batch, and the agent removes it from its disk. If the insert failed, the agent keeps the batch and sends it again.
 
-**Data Flow:**
-1. Tailer watches files for new content
-2. New lines passed to appropriate parser
-3. Parsed LogEntry added to buffer
-4. Buffer flushes to server periodically or when full
+Each entry has an ID that stays the same when it is sent again, so it is stored once. The lookup before each insert relies on [one server per table](DEPLOYMENT.md#one-server-per-table).
 
-### Server Components
+## Parsers
 
-| Component | Package | Description |
-|-----------|---------|-------------|
-| gRPC Server | `internal/server` | Receives logs from agents |
-| Batch Writer | `internal/batch` | Batches for efficient storage |
-| Storage | `internal/storage` | Persists to ClickHouse/SQLite |
-| Alert Engine | `internal/alerting` | Evaluates alert rules |
-| Notifier | `internal/notifier` | Sends notifications |
-| SSH Collector | `internal/ssh` | Agentless collection |
-| REST API | `internal/api` | HTTP API endpoints |
-| Web UI | `internal/web` | Web dashboard |
+Every parser implements the `Parser` interface in `internal/parser/parser.go`; formats with entries over several lines implement `MultiLineParser` too. `internal/parser/init.go` lists the built-in ones, `custom.go` reads formats defined in the settings.
 
----
+With the type `auto` each entry is checked against the parsers in the order of that list, and the first that can read it is used. Formats that look the same can be told apart only by naming the type, see [Log Formats](guides/log-formats/README.md#auto-detection).
 
-## Data Flow
+## Storage
 
-### Log Ingestion (Agent Mode)
+| Database | Data |
+|----------|------|
+| SQLite | Users, projects and their members, agents, sign-in tokens |
+| ClickHouse | Log entries |
 
-```
-Log File → Tailer → Parser → Buffer → gRPC Stream → Server
-                                                      │
-                                                      ▼
-                                               Batch Writer
-                                                      │
-                                                      ▼
-                                               ClickHouse
-```
+The table `logs` is created at the first start (`Migrate` in `internal/storage/clickhouse.go`). It is partitioned by month, sorted by project, agent, type, level and time, and deletes entries after the [retention time](CONFIGURATION.md).
 
-1. **Tailer** detects new content via fsnotify
-2. **Parser** converts raw lines to structured LogEntry
-3. **Buffer** collects entries (max 100 or 1 second)
-4. **gRPC Stream** sends LogBatch to server
-5. **Batch Writer** buffers for ClickHouse (5000 rows or 5 seconds)
-6. **ClickHouse** stores logs with MergeTree engine
+## API and Web UI
 
-### Log Ingestion (SSH Mode)
-
-```
-Remote Server → SSH Client → Tailer → Parser → Batch Writer → ClickHouse
-```
-
-1. **SSH Client** connects to remote server
-2. **Tailer** (remote) reads log files via SSH
-3. Same parsing and storage pipeline
-
-### Alert Processing
-
-```
-ClickHouse → Alert Engine → Rule Matcher → Notifier → Email/Slack/Teams
-```
-
-1. **Alert Engine** runs on configurable interval (default 30s)
-2. **Rule Matcher** evaluates pattern/threshold rules
-3. **Notifier** dispatches to configured channels
-4. **Cooldown** prevents duplicate alerts
-
----
-
-## Parser Architecture
-
-```
-internal/parser/
-├── parser.go          # Parser interface
-├── registry.go        # Parser registration
-├── nginx_access.go    # Nginx access log
-├── nginx_error.go     # Nginx error log
-├── apache_access.go   # Apache access log
-├── apache_error.go    # Apache error log
-├── magento.go         # Magento Monolog
-├── prestashop.go      # PrestaShop logs
-├── wordpress.go       # WordPress debug.log
-└── raw.go             # Fallback (raw line)
-```
-
-### Parser Interface
-
-```go
-type Parser interface {
-    Parse(line string) (*models.LogEntry, error)
-    Type() models.LogType
-    Name() string
-}
-```
-
-### Auto-Detection
-
-1. Each parser attempts to parse the line
-2. First successful match determines parser
-3. Parser is cached per-file for efficiency
-4. Falls back to raw parser if no match
-
----
-
-## Storage Layer
-
-### Dual Database Strategy
-
-| Database | Purpose | Data |
-|----------|---------|------|
-| SQLite | Configuration | Users, alerts, projects, SSH connections |
-| ClickHouse | Log Data | All ingested log entries |
-
-### ClickHouse Schema
-
-```sql
-CREATE TABLE logs (
-    id UUID DEFAULT generateUUIDv4(),
-    timestamp DateTime64(3, 'UTC'),
-    level LowCardinality(String),
-    message String,
-    source String,
-    type LowCardinality(String),
-    file_path String,
-    line_number Int64,
-    raw String,
-    agent_id String,
-    fields String,
-    labels String,
-    http_status UInt16 DEFAULT 0,
-    http_method LowCardinality(String) DEFAULT '',
-    uri String DEFAULT '',
-    _date Date DEFAULT toDate(timestamp)
-) ENGINE = MergeTree()
-PARTITION BY toYYYYMM(_date)
-ORDER BY (agent_id, type, level, timestamp, id)
-TTL _date + INTERVAL 30 DAY DELETE;
-```
-
-### Batch Insert
-
-- Batches inserts for efficiency (1000 rows or 5 seconds)
-- Uses ClickHouse's batch insert API
-- Handles backpressure via buffering
-
----
-
-## Alert Engine
-
-### Rule Types
-
-| Type | Evaluation |
+| Part | Built with |
 |------|------------|
-| Pattern | Regex match on log message |
-| Threshold | Count over sliding time window |
-
-### Evaluation Loop
-
-```
-┌───────────┐
-│  Timer    │ (30s interval)
-└─────┬─────┘
-      ▼
-┌───────────┐
-│  Load     │ (get enabled rules)
-│  Rules    │
-└─────┬─────┘
-      ▼
-┌───────────┐
-│  Query    │ (ClickHouse aggregations)
-│  Logs     │
-└─────┬─────┘
-      ▼
-┌───────────┐
-│  Match    │ (evaluate conditions)
-│  Rules    │
-└─────┬─────┘
-      ▼
-┌───────────┐
-│  Check    │ (skip if in cooldown)
-│ Cooldown  │
-└─────┬─────┘
-      ▼
-┌───────────┐
-│  Notify   │ (dispatch to channels)
-└───────────┘
-```
-
----
-
-## Security Model
-
-### Authentication Layers
-
-| Layer | Mechanism |
-|-------|-----------|
-| Agent → Server | mTLS (mutual TLS) |
-| User → API | JWT tokens |
-| User → Web | Session cookies |
-| SSH Collection | SSH key auth |
-
-### Authorization (RBAC)
-
-| Role | Permissions |
-|------|-------------|
-| admin | Full access |
-| operator | Manage alerts, view all |
-| viewer | Read-only access |
-
-### Key Security Features
-
-- JWT with refresh tokens
-- Account lockout after failed logins
-- Rate limiting on sensitive endpoints
-- CSRF protection on web forms
-- Password hashing with bcrypt
-- SSH key encryption at rest
-
----
-
-## Web Architecture
-
-### Technology Stack
-
-| Component | Technology |
-|-----------|------------|
-| Templates | Templ (type-safe Go templates) |
-| Interactivity | Alpine.js |
-| Dynamic Updates | HTMX + SSE |
-| Styling | Tailwind CSS |
+| HTTP routes | chi (`internal/api/router.go`, `internal/web/router.go`) |
+| Pages | Templ templates in `internal/web/templates` |
+| Behaviour in the browser | Alpine.js, `fetch` |
+| Styles | Tailwind CSS |
 | Charts | ECharts |
-| HTTP Router | chi |
 
-### Page Flow
+API clients sign in with a JWT, the web UI with a session cookie; the API accepts both. The dashboard and the live log view ask the server at intervals. API clients can follow new entries as Server-Sent Events. Roles and limits are in the [Security Guide](SECURITY.md).
 
-```
-Browser Request → chi Router → Handler → Templ Template → HTML Response
-                                  │
-                                  ▼
-                              Storage
-```
-
-### Real-time Updates
-
-- Dashboard stats via HTMX polling
-- Log streaming via SSE (Server-Sent Events)
-- Auto-refresh with configurable interval
-
----
-
-## Packages Overview
+## Packages
 
 ```
 internal/
-├── agent/        # Agent runtime
-├── alerting/     # Alert rules and engine
-├── api/          # REST API handlers
-├── batch/        # Batch writer for ClickHouse
+├── agent/        # Agent: collecting, disk buffer, sending
+├── alerting/     # Alert rules, used by `blazelog tail`
+├── api/          # REST API
+├── batch/        # File analysis of `blazelog analyze`
+├── features/     # Switches for functions that are not available yet
 ├── metrics/      # Prometheus metrics
 ├── models/       # Data models
-├── notifier/     # Email, Slack, Teams
-├── parser/       # Log parsers
-├── proto/        # Generated protobuf
-├── security/     # TLS, certs, auth
-├── server/       # gRPC server
+├── notifier/     # Email, Slack, Teams, used by `blazelog tail`
+├── parser/       # Log formats
+├── position/     # How far each log file was read
+├── privacy/      # Masking of personal data
+├── proto/        # Generated from proto/
+├── query/        # Filter expressions of the log search
+├── security/     # Certificates, TLS, encryption of stored credentials
+├── server/       # gRPC server for agents
 ├── ssh/          # SSH client
-├── storage/      # SQLite + ClickHouse
-├── tailer/       # File watching
-└── web/          # Web UI
+├── storage/      # SQLite, ClickHouse, log buffer
+├── tailer/       # Following files
+└── web/          # Web UI and sessions
 ```
-
----
-
-## Configuration Flow
-
-```
-YAML Files → Viper → Config Struct → Components
-```
-
-1. Load from YAML files
-2. Override with environment variables
-3. Validate configuration
-4. Initialize components with config
-
----
-
-## Deployment Modes
-
-### Binary Mode
-
-```
-blazelog-server (single binary)
-├── gRPC Server (9443)
-├── HTTP Server (8080)
-├── Web UI
-├── SSH Collector
-└── All processing
-
-blazelog-agent (single binary)
-├── File Tailer
-├── Parser
-├── Buffer
-└── gRPC Client
-```
-
-### Docker Mode
-
-```
-docker-compose.yml
-├── blazelog-server
-├── blazelog-agent (optional, for local files)
-├── clickhouse
-└── (nginx reverse proxy)
-```
-
-### Kubernetes Mode
-
-```
-Namespace: blazelog
-├── Deployment: blazelog-server
-├── DaemonSet: blazelog-agent
-├── StatefulSet: clickhouse
-├── Services, ConfigMaps, Secrets
-└── Ingress
-```
-
----
-
-## See Also
-
-- [Protocol Specification](protocol.md) - gRPC protocol details
-- [Configuration Reference](CONFIGURATION.md) - All configuration options
-- [Security Guide](SECURITY.md) - Security architecture
-- [Deployment Guide](DEPLOYMENT.md) - Installation options

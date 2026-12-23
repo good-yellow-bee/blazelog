@@ -1,0 +1,232 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/parser"
+	"github.com/good-yellow-bee/blazelog/internal/position"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
+	"github.com/good-yellow-bee/blazelog/internal/tailer"
+)
+
+const (
+	// MaxEntryBytes is the longest text of one entry, the mark on cut text included.
+	// message, raw and fields.stack_trace are never longer.
+	MaxEntryBytes = 64 * 1024
+
+	// entryQuiet is how long a file must stay unchanged before its last entry is complete.
+	entryQuiet = time.Second
+
+	cutMarkBytes = 64 // room for cutMark
+
+	// The reader keeps cutMargin more than an entry does, so that a value of up to that
+	// length at the cut is seen whole and masked.
+	cutMargin    = 1024
+	maxLineBytes = MaxEntryBytes + cutMargin
+)
+
+// joiner turns the lines of one source into entries. Lines of different files never mix.
+type joiner struct {
+	parser parser.Parser
+	multi  parser.MultiLineParser // nil when each line is an entry
+	masker *privacy.Masker        // nil when masking is disabled for this source
+	open   map[position.FileID]*openEntry
+}
+
+type openEntry struct {
+	lines []string
+	bytes int
+	cut   int64
+	last  tailer.Line
+}
+
+type joined struct {
+	entry    *models.LogEntry
+	unparsed bool
+	cut      bool
+}
+
+func newJoiner(p parser.Parser, m *privacy.Masker) *joiner {
+	multi, _ := p.(parser.MultiLineParser)
+	return &joiner{parser: p, multi: multi, masker: m, open: make(map[position.FileID]*openEntry)}
+}
+
+// add takes the next line and returns the entry it completes, if any.
+func (j *joiner) add(line *tailer.Line) []joined {
+	id := line.Position.File
+	if line.Quiet {
+		return j.close(id)
+	}
+
+	open := j.open[id] // always nil when each line is an entry
+	text := validText(line.Text)
+	if line.Cut > 0 && j.masker != nil {
+		// Counted in the bytes that were read: invalid ones can shrink to a single character.
+		limit := len(validText(line.Text[:max(0, len(line.Text)-cutMargin)]))
+		kept := j.masker.SafeCut(text, limit)
+		shorter := *line
+		shorter.Cut += int64(len(text) - len(kept))
+		text, line = kept, &shorter
+	}
+	first := ""
+	if open != nil {
+		first = open.lines[0]
+	}
+	starts := text != "" && j.multi != nil && parser.StartsEntry(j.multi, first, text)
+	if open == nil && !starts {
+		if text == "" && line.Cut == 0 {
+			return nil
+		}
+		single := &openEntry{}
+		single.add(text, line)
+		return []joined{j.entry(single)}
+	}
+
+	var done []joined
+	if starts {
+		done = j.close(id)
+		open = &openEntry{}
+		j.open[id] = open
+	}
+	open.add(text, line)
+	return done
+}
+
+// add appends a line, as long as the entry has room.
+func (o *openEntry) add(text string, line *tailer.Line) {
+	o.last = *line
+	o.cut += line.Cut
+	if o.bytes > MaxEntryBytes {
+		o.cut += int64(len(text)) + 1
+		return
+	}
+	o.lines = append(o.lines, text)
+	o.bytes += len(text) + 1
+}
+
+func (j *joiner) close(id position.FileID) []joined {
+	open := j.open[id]
+	if open == nil {
+		return nil
+	}
+	delete(j.open, id)
+	return []joined{j.entry(open)}
+}
+
+func (j *joiner) closeAll() []joined {
+	done := make([]joined, 0, len(j.open))
+	for id := range j.open {
+		done = append(done, j.close(id)...)
+	}
+	return done
+}
+
+func (j *joiner) entry(open *openEntry) joined {
+	text := strings.TrimRight(strings.Join(open.lines, "\n"), "\n")
+	left := open.cut
+	if j.masker != nil && (left > 0 || len(text) > MaxEntryBytes) {
+		kept := j.masker.SafeCut(text, MaxEntryBytes-cutMarkBytes)
+		left += int64(len(text) - len(kept))
+		text = kept
+	}
+	raw, wasCut := limitText(text, left)
+	lines := strings.Split(raw, "\n")
+
+	var entry *models.LogEntry
+	var err error
+	if len(lines) > 1 && j.multi != nil {
+		entry, err = j.multi.ParseMultiLine(lines)
+	} else {
+		entry, err = j.parser.Parse(raw)
+	}
+	if err != nil {
+		entry = models.NewLogEntry()
+		entry.Type = j.parser.Type()
+		entry.Timestamp = open.last.Time
+		entry.Message = lines[0]
+		if len(lines) > 1 {
+			entry.SetField("stack_trace", strings.Join(lines[1:], "\n"))
+			entry.SetField("multiline", true)
+		}
+	}
+	entry.Raw = raw
+	if j.masker != nil {
+		wasCut = maskEntry(j.masker, entry, left) || wasCut
+	}
+	entry.FilePath = validText(open.last.FilePath)
+	pos := open.last.Position
+	entry.Position = &pos
+	return joined{entry: entry, unparsed: err != nil, cut: wasCut}
+}
+
+// maskEntry masks every text that came from the log, but not the mark on cut text.
+// left is the number of bytes cut before. It reports whether it had to cut text itself.
+func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) bool {
+	cut := false
+	mask := func(text string) string {
+		body := text
+		if left > 0 {
+			body = strings.TrimSuffix(text, cutMark(left))
+		}
+		before := left
+		marked := len(body) < len(text)
+		if !marked {
+			before = 0
+		}
+		body = m.MaskText(body)
+		if !marked && len(body) <= MaxEntryBytes {
+			return body
+		}
+		cut = cut || len(body) > MaxEntryBytes // a placeholder can be longer than what it replaces
+		body, _ = limitText(body, before)
+		return body
+	}
+
+	raw := entry.Raw
+	entry.Raw = mask(raw)
+	if entry.Message == raw {
+		entry.Message = entry.Raw
+	} else {
+		entry.Message = mask(entry.Message)
+	}
+	trace, hasTrace := entry.Fields["stack_trace"].(string)
+	if hasTrace {
+		delete(entry.Fields, "stack_trace")
+	}
+	entry.Fields = m.MaskFields(entry.Fields)
+	if hasTrace {
+		entry.SetField("stack_trace", mask(trace))
+	}
+	entry.Labels = m.MaskLabels(entry.Labels)
+	return cut
+}
+
+// validText replaces bytes that are not UTF-8, which cannot be sent.
+func validText(text string) string {
+	return strings.ToValidUTF8(text, "\uFFFD")
+}
+
+// limitText cuts text to MaxEntryBytes at a character and marks the cut.
+// left is the number of bytes that were left out before.
+func limitText(text string, left int64) (string, bool) {
+	if left == 0 && len(text) <= MaxEntryBytes {
+		return text, false
+	}
+	if room := MaxEntryBytes - cutMarkBytes; len(text) > room {
+		end := room
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		left += int64(len(text) - end)
+		text = text[:end]
+	}
+	return text + cutMark(left), true
+}
+
+func cutMark(left int64) string {
+	return fmt.Sprintf(" [cut by blazelog: %d bytes left out]", left)
+}

@@ -6,16 +6,17 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
 
 // NginxErrorParser parses Nginx error logs.
 // Format: YYYY/MM/DD HH:MM:SS [level] PID#TID: *CID message
+// The time is local and names no zone.
 type NginxErrorParser struct {
 	*BaseParser
 	regex       *regexp.Regexp
+	startRegex  *regexp.Regexp
 	clientRegex *regexp.Regexp
 	serverRegex *regexp.Regexp
 }
@@ -29,6 +30,7 @@ func NewNginxErrorParser(opts *Options) *NginxErrorParser {
 		BaseParser: NewBaseParser(opts),
 		// Main pattern: timestamp [level] pid#tid: *cid? message
 		regex:       regexp.MustCompile(`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[(\w+)\] (\d+)#(\d+): (?:\*(\d+) )?(.+)$`),
+		startRegex:  regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[\w+\] \d+#\d+: `),
 		clientRegex: regexp.MustCompile(`client: ([^,]+)`),
 		serverRegex: regexp.MustCompile(`server: ([^,]+)`),
 	}
@@ -53,10 +55,9 @@ func (p *NginxErrorParser) ParseWithContext(ctx context.Context, line string) (*
 	entry := models.NewLogEntry()
 	entry.Type = models.LogTypeNginx
 
-	// Parse timestamp
-	timestamp, err := time.Parse(nginxErrorTimeFormat, matches[1])
+	timestamp, err := p.parseLocal(nginxErrorTimeFormat, matches[1])
 	if err != nil {
-		return nil, ErrInvalidFormat
+		return nil, err
 	}
 	entry.Timestamp = timestamp
 
@@ -79,21 +80,39 @@ func (p *NginxErrorParser) ParseWithContext(ctx context.Context, line string) (*
 		entry.SetField("cid", cid)
 	}
 
-	// Message
-	message := matches[6]
-	entry.Message = message
-
-	// Extract client from message if present
-	if clientMatch := p.clientRegex.FindStringSubmatch(message); clientMatch != nil {
-		entry.SetField("client", clientMatch[1])
-	}
-
-	// Extract server from message if present
-	if serverMatch := p.serverRegex.FindStringSubmatch(message); serverMatch != nil {
-		entry.SetField("server", serverMatch[1])
-	}
+	entry.Message = matches[6]
+	p.setPeers(entry, entry.Message)
 
 	p.ApplyOptions(entry, line)
+	return entry, nil
+}
+
+// setPeers extracts the client and the server name, which nginx puts after the message.
+func (p *NginxErrorParser) setPeers(entry *models.LogEntry, text string) {
+	if m := p.clientRegex.FindStringSubmatch(text); m != nil {
+		entry.SetField("client", m[1])
+	}
+	if m := p.serverRegex.FindStringSubmatch(text); m != nil {
+		entry.SetField("server", m[1])
+	}
+}
+
+// IsStartOfEntry returns true if the line is the start of a new log entry.
+func (p *NginxErrorParser) IsStartOfEntry(line string) bool {
+	return p.startRegex.MatchString(line)
+}
+
+// ParseMultiLine parses an entry with line breaks, such as a PHP error with its trace.
+func (p *NginxErrorParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
+	if len(lines) == 0 {
+		return nil, ErrEmptyLine
+	}
+	entry, err := p.Parse(lines[0])
+	if err != nil {
+		return nil, err
+	}
+	p.setPeers(entry, lines[len(lines)-1])
+	p.addTrace(entry, lines)
 	return entry, nil
 }
 

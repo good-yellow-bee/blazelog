@@ -1,0 +1,17 @@
+{
+  "type": "php",
+  "entries": [
+    {"lines": [1, 1], "level": "warning"},
+    {"lines": [2, 2]},
+    {"lines": [3, 3]},
+    {"lines": [4, 8], "level": "fatal"},
+    {"lines": [9, 15], "level": "fatal"},
+    {"lines": [16, 16]},
+    {"lines": [17, 17]},
+    {"lines": [18, 18]},
+    {"lines": [19, 19], "level": "warning"},
+    {"lines": [20, 20]},
+    {"lines": [21, 21], "level": "fatal"},
+    {"lines": [22, 22]}
+  ]
+}

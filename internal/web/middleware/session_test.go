@@ -205,6 +205,7 @@ func (m *mockSessionStorage) Alerts() storage.AlertRepository              { ret
 func (m *mockSessionStorage) Connections() storage.ConnectionRepository    { return nil }
 func (m *mockSessionStorage) Tokens() storage.TokenRepository              { return nil }
 func (m *mockSessionStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
+func (m *mockSessionStorage) Agents() storage.AgentRepository              { return nil }
 
 func TestRequireSession_AccountValidation(t *testing.T) {
 	store := session.NewStore(time.Hour)

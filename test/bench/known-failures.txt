@@ -1,0 +1,7 @@
+# Cases that fail on the current code, each with the ways it fails: lost, doubled, damaged,
+# or lost-all when nothing is read.
+# The run turns red when a case fails in another way, and as soon as one passes: then take its
+# line out in the same change.
+
+# Stops of the agent
+agent-buffer-cut              lost # cuts bytes that were synced, which no crash does

@@ -1,229 +1,47 @@
-# PrestaShop Log Format
-
-BlazeLog parses PrestaShop application logs.
-
----
-
-## Supported Formats
-
-### PrestaShop Log Format
-
-PrestaShop uses a similar Monolog-style format:
-
-```
-[YYYY-MM-DD HH:MM:SS] channel.LEVEL: message {context} [extra]
-```
-
-Example:
-```
-[2024-01-15 10:30:00] prestashop.ERROR: Cart rule validation failed {"cart_rule_id":42} []
-```
-
-### Symfony/Debug Format
-
-PrestaShop may also output Symfony-style logs:
-
-```
-[2024-01-15T10:30:00+00:00] app.ERROR: Error message
-```
-
----
-
-## Log Files
-
-| File | Purpose |
-|------|---------|
-| `var/logs/prod.log` | Production logs |
-| `var/logs/dev.log` | Development logs |
-| `var/logs/*.log` | Various module logs |
-
-### Default Locations
-
-| Version | Path |
-|---------|------|
-| PrestaShop 1.7+ | `/var/www/prestashop/var/logs/` |
-| PrestaShop 1.6 | `/var/www/prestashop/log/` |
-| Docker | `/var/www/html/var/logs/` |
-
----
-
-## Agent Configuration
+# PrestaShop Logs
 
 ```yaml
 # agent.yaml
 sources:
-  # Production log
-  - name: "prestashop-prod"
-    path: "/var/www/prestashop/var/logs/prod.log"
+  - name: "prestashop"
     type: "prestashop"
-    follow: true
-
-  # All logs
-  - name: "prestashop-all"
-    path: "/var/www/prestashop/var/logs/*.log"
-    type: "prestashop"
-    follow: true
-
-labels:
-  project: "prestashop-store"
-  environment: "production"
+    path: "/var/www/html/var/logs/*.log"  # picks up the files of each new day
+    timezone: "Europe/Warsaw"  # zone of the shop
 ```
 
----
+`timezone` is needed in all versions: PrestaShop 9 names the zone in `prod-<date>.log`, but not in
+its exception file.
 
-## Parsed Fields
+| File | Content |
+|------|---------|
+| `var/logs/prod.log` | Production log, 1.7 and 8.0 |
+| `var/logs/prod-<date>.log` | Production log since 8.1, a new file every day |
+| `var/logs/dev.log` | Log in debug mode |
+| `var/logs/<YYYYMMDD>_exception.log` | Exceptions of the classic part of the shop |
+
+"Advanced Parameters > Logs" shows the database table `ps_log`, which is not read.
+
+## Production Log
+
+```
+[2026-01-15 10:30:00] app.ERROR: Cart rule validation failed {"cart_rule_id":42} []
+[2026-01-15T10:30:00.405560+01:00] app.ERROR: Error message [] []
+```
+
+The second line is from PrestaShop 9. Fields, limits and JSON lines: [Monolog](README.md#monolog).
+Levels: [Levels of the Shops](README.md#levels-of-the-shops). `uri` and `method` from the context
+become fields of their own.
+
+## Exception File
+
+```
+*ERROR* 	v8.2.9	2026/01/15 - 10:30:00: Error message at line 2 in file src/File.php
+```
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `channel` | string | Log channel |
-| `prestashop_level` | string | Original level |
-| `context` | object | Structured context |
-| `extra` | array | Extra data |
-| `module` | string | Module name (if present) |
+| `prestashop_level` | string | Level as written |
+| `prestashop_version` | string | Version of the shop |
+| `exception_file`, `exception_line` | string, int | Place of the error |
 
-### Log Level Mapping
-
-| PrestaShop Level | BlazeLog Level |
-|------------------|----------------|
-| DEBUG | `debug` |
-| INFO, NOTICE | `info` |
-| WARNING | `warning` |
-| ERROR | `error` |
-| CRITICAL, ALERT, EMERGENCY | `fatal` |
-
----
-
-## Alert Rules
-
-### Critical Errors
-
-```yaml
-- name: "PrestaShop Critical"
-  description: "Critical error in PrestaShop"
-  type: "pattern"
-  condition:
-    pattern: "CRITICAL|EMERGENCY"
-    log_type: "prestashop"
-  severity: "critical"
-  notify:
-    - "slack"
-    - "email"
-  cooldown: "5m"
-```
-
-### Database Errors
-
-```yaml
-- name: "PrestaShop Database Error"
-  description: "Database connection or query error"
-  type: "pattern"
-  condition:
-    pattern: "SQLSTATE|PDOException|database"
-    case_sensitive: false
-    log_type: "prestashop"
-  severity: "critical"
-  notify:
-    - "slack"
-    - "email"
-  cooldown: "5m"
-```
-
-### Payment Issues
-
-```yaml
-- name: "Payment Error"
-  description: "Payment processing failure"
-  type: "pattern"
-  condition:
-    pattern: "payment|PayPal|Stripe|transaction failed"
-    case_sensitive: false
-    log_type: "prestashop"
-  severity: "critical"
-  notify:
-    - "slack"
-    - "email"
-  cooldown: "5m"
-```
-
-### Order Errors
-
-```yaml
-- name: "Order Error"
-  description: "Order processing failure"
-  type: "pattern"
-  condition:
-    pattern: "order.*error|cart.*error|checkout.*fail"
-    case_sensitive: false
-    log_type: "prestashop"
-  severity: "high"
-  notify:
-    - "slack"
-  cooldown: "5m"
-```
-
-### Module Errors
-
-```yaml
-- name: "Module Error"
-  description: "Module execution error"
-  type: "pattern"
-  condition:
-    pattern: "module.*error|hook.*error"
-    case_sensitive: false
-    log_type: "prestashop"
-  severity: "medium"
-  notify:
-    - "slack"
-  cooldown: "15m"
-```
-
-### High Error Rate
-
-```yaml
-- name: "PrestaShop Error Spike"
-  description: "High rate of errors"
-  type: "threshold"
-  condition:
-    field: "level"
-    value: "error"
-    threshold: 30
-    window: "5m"
-    log_type: "prestashop"
-  severity: "high"
-  notify:
-    - "slack"
-```
-
----
-
-## PrestaShop Configuration
-
-### Enable Debug Mode
-
-```php
-// config/defines.inc.php
-define('_PS_MODE_DEV_', true);
-```
-
-Or in Back Office: **Advanced Parameters → Performance → Debug mode**.
-
-### Increase Log Detail
-
-```php
-// In custom module
-PrestaShopLogger::addLog('Message', 1, null, 'Object', $id);
-```
-
-Log severities:
-- 1 = Informative only
-- 2 = Warning
-- 3 = Error
-- 4 = Major issue (crash)
-
----
-
-## See Also
-
-- [Log Formats Overview](README.md)
-- [Alert Rules Reference](../alerts.md)
-- [Troubleshooting Guide](../../TROUBLESHOOTING.md)
+Letters written for HTML (`&oacute;`) are put back in `message` and `stack_trace`.

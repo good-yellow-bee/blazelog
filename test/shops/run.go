@@ -1,0 +1,401 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/good-yellow-bee/blazelog/test/bench/ledger"
+)
+
+// driver runs cases against one shop and one install.
+type driver struct {
+	platform *platform
+	blazelog *blazelog
+	shop     *shop
+	work     string
+	tag      string           // tells the IDs of this run from others
+	missing  map[string]bool  // sources without a file when the agent started
+	before   map[string]int   // entries each source had then
+	runs     []*run           // compared so far
+	skip     map[string]int64 // bytes at the begin of a file that hold no entry of a case
+	results  []*result
+}
+
+// result is one line of the report.
+type result struct {
+	Case, Source string // without a source: notes of the whole case
+	ledger.Result
+	Notes  []string
+	Failed bool // the case did not do what it is there for
+}
+
+func (r *result) ok() bool {
+	return !r.Failed && (r.Source == "" || r.Lost+r.Doubled+r.Damaged+r.Silent == 0 && r.Caused > 0)
+}
+
+// request is one error the driver asked for.
+type request struct {
+	kind, to string
+	status   int // of the answer; 0: not caused by a request
+	fact     fact
+}
+
+// run is one case while it runs.
+type run struct {
+	*driver
+	name     string
+	patience time.Duration // how long a missing entry is waited for
+	windows  []window      // times the errors may have; empty: now
+	notes    []string
+	failed   bool
+	after    func()          // runs when the entries were compared
+	omit     map[string]bool // sources this case says nothing about
+
+	expect   map[string]map[string]string // source: ID: level
+	written  map[string]map[string]ledger.Written
+	triggers sync.WaitGroup // errors caused in the background
+
+	mu       sync.Mutex
+	number   int
+	requests map[string]*request
+}
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func must[T any](value T, err error) T {
+	check(err)
+	return value
+}
+
+func (c *run) note(format string, args ...any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.notes = append(c.notes, fmt.Sprintf(format, args...))
+}
+
+// fail notes why the case did not do what it is there for.
+func (c *run) fail(format string, args ...any) {
+	c.note(format, args...)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failed = true
+}
+
+// add registers one error under a new ID.
+func (c *run) add(kind, to string) (string, *request) {
+	if _, ok := c.platform.Outputs[to]; !ok || c.platform.Kinds[kind] == nil {
+		panic(fmt.Sprintf("platform.yaml has no kind %q or no output %q", kind, to))
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.number++
+	id := ledger.ID(c.tag+strings.ToLower(strings.ReplaceAll(c.name, "-", "")), c.number)
+	req := &request{kind: kind, to: to}
+	c.requests[id] = req
+	return id, req
+}
+
+// cause makes the shop fail once. An answer that does not come is noted: what counts is the log.
+func (c *run) cause(kind, to string) {
+	id, req := c.add(kind, to)
+	switch kind {
+	case "cli":
+		if _, err := c.shop.compose("run", "--rm", "-T", "cli", "wp", "eval", `do_action("blz_job", "`+id+`");`); err == nil {
+			c.fail("%s: the command did not fail", id)
+		}
+		return
+	case "plain":
+		c.request(req, "/blz-plain.php/"+id)
+		return
+	}
+	c.request(req, "/index.php/"+id+"?blz="+kind+"&to="+to)
+	if kind == "cron" {
+		for range 20 { // WP-Cron waits up to a minute after a job that crashed
+			must(c.shop.get("/wp-cron.php?to=" + to))
+			if _, ran := must(c.shop.facts())[id]; ran {
+				return
+			}
+			time.Sleep(5 * time.Second)
+		}
+		c.fail("%s: the job did not run", id)
+	}
+}
+
+func (c *run) request(req *request, path string) {
+	status, err := c.shop.get(path)
+	if err != nil {
+		c.fail("no answer: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	req.status = status
+}
+
+// many causes n errors, at most parallel at once.
+func (c *run) many(n, parallel int, kind, to string) { c.steady(n, parallel, 0, kind, to) }
+
+// steady causes n errors spread over a time.
+func (c *run) steady(n, parallel int, over time.Duration, kind, to string) {
+	slots, failed := make(chan struct{}, parallel), make(chan any, n)
+	var wg sync.WaitGroup
+	begin := time.Now()
+	for i := range n {
+		time.Sleep(time.Until(begin.Add(over * time.Duration(i) / time.Duration(n))))
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					failed <- p
+				}
+				<-slots
+			}()
+			c.cause(kind, to)
+		})
+	}
+	wg.Wait()
+	if len(failed) > 0 {
+		panic(<-failed)
+	}
+}
+
+// meanwhile causes errors in the background; the returned function waits for the last one.
+func (c *run) meanwhile(n, parallel int, over time.Duration, kind, to string) (wait func()) {
+	done := make(chan any, 1)
+	c.triggers.Go(func() {
+		defer func() { done <- recover() }()
+		c.steady(n, parallel, over, kind, to)
+	})
+	return func() {
+		if p := <-done; p != nil {
+			panic(p)
+		}
+	}
+}
+
+// at moves the clock of the shop for the errors that follow.
+func (c *run) at(t time.Time, length time.Duration) {
+	check(c.shop.setClock(t))
+	c.windows = append(c.windows, window{t.Add(-time.Minute), t.Add(length)})
+}
+
+func (c *run) readFiles() map[string]map[string]ledger.Written {
+	out := map[string]map[string]ledger.Written{}
+	for name, src := range c.platform.Sources {
+		out[name] = map[string]ledger.Written{}
+		folder := filepath.Join(c.work, "written", c.name, name)
+		check(os.MkdirAll(folder, 0o755))
+		for i, path := range must(c.shop.files(src)) {
+			local := filepath.Join(folder, fmt.Sprintf("%d-%s", i, filepath.Base(path)))
+			check(c.shop.copyOut("shop", path, c.skip[path], local))
+			check(ledger.ScanFile(local, src.start, out[name]))
+		}
+	}
+	return out
+}
+
+// compare waits until the count of stored entries rests and compares the three sides.
+func (c *run) compare() []*result {
+	facts := must(c.shop.facts())
+	c.expect = map[string]map[string]string{}
+	access := c.platform.access()
+	for id, req := range c.requests {
+		if f, ok := facts[id]; ok {
+			req.fact = f
+		} else if req.fact.ID == "" {
+			c.fail("%s: the trigger did not note %s", id, req.kind)
+		}
+		levels := c.platform.levels(req.kind, req.to)
+		if access != "" && req.status != 0 {
+			levels[access] = "info"
+			if req.status >= http.StatusInternalServerError {
+				levels[access] = "error"
+			}
+		}
+		for name, level := range levels {
+			if c.omit[name] {
+				continue
+			}
+			if c.expect[name] == nil {
+				c.expect[name] = map[string]string{}
+			}
+			c.expect[name][id] = level
+		}
+	}
+
+	if len(c.expect) == 0 {
+		c.fail("nothing was compared")
+	}
+	c.written = c.readFiles()
+	if len(c.windows) == 0 {
+		begin := time.Now()
+		for _, req := range c.requests {
+			if t := time.Unix(req.fact.Time, 0); req.fact.Time > 0 && t.Before(begin) {
+				begin = t
+			}
+		}
+		c.windows = []window{{begin.Add(-5 * time.Minute), time.Now().Add(time.Hour)}}
+	}
+
+	const step, quiet = 5 * time.Second, 15 * time.Second
+	last, resting := -1, time.Now()
+	for begin := time.Now(); ; time.Sleep(step) {
+		rows := must(c.blazelog.rows(c.windows))
+		results := c.judge(rows)
+		if len(rows) != last {
+			last, resting = len(rows), time.Now()
+		}
+		missing := slices.ContainsFunc(results, func(r *result) bool { return r.Lost > 0 })
+		rest := time.Since(resting)
+		if late := time.Since(begin) > 15*time.Minute; rest >= quiet && !missing || rest >= c.patience || late {
+			if late {
+				c.fail("the count of stored entries did not come to rest")
+			}
+			c.save("rows.json", rows)
+			c.save("expected.json", c.expect)
+			c.runs = append(c.runs, c)
+			return results
+		}
+	}
+}
+
+// save keeps one side of the comparison beside the copied log files.
+func (c *run) save(name string, data any) {
+	check(os.WriteFile(filepath.Join(c.work, "written", c.name, name), must(json.MarshalIndent(data, "", " ")), 0o600))
+}
+
+func (c *run) judge(rows []shownRow) []*result {
+	bySource := map[string][]ledger.Row{}
+	for i := range rows {
+		row := &rows[i]
+		bySource[row.Source] = append(bySource[row.Source], row.Row)
+	}
+	out := make([]*result, 0, len(c.expect))
+	for _, name := range slices.Sorted(maps.Keys(c.expect)) {
+		src, levels := c.platform.Sources[name], c.expect[name]
+		var caused []ledger.Caused
+		for _, id := range slices.Sorted(maps.Keys(levels)) {
+			caused = append(caused, ledger.Caused{ID: id})
+		}
+		problems := map[string]string{}
+		res := ledger.Compare(caused, c.written[name], bySource[name], ledger.Options{
+			Background: true,
+			Same: func(id, text string, row *ledger.Row) bool {
+				problem := c.problem(src, levels[id], c.requests[id], text, row)
+				if problem != "" && problems[problem] == "" {
+					problems[problem] = id
+				}
+				return problem == ""
+			},
+		})
+		r := &result{Case: c.name, Source: name, Result: res}
+		for _, problem := range slices.Sorted(maps.Keys(problems)) {
+			r.Notes = append(r.Notes, problems[problem]+": "+problem)
+		}
+		if r.Written > r.Caused {
+			r.Notes = append(r.Notes, fmt.Sprintf("%d entries stand more than once in the log, their text was not compared", r.Written-r.Caused))
+			r.Failed = true
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// problem says what is wrong with a stored row, if anything.
+func (c *run) problem(src *source, level string, req *request, text string, row *ledger.Row) string {
+	known := src.head.MatchString(text)
+	head := src.head
+	if !known && level == "unknown" { // a line in no known format is stored as it stands
+		head = anything
+	}
+	if problem := ledger.SameShown(text, head, row, ledger.PersonalData(c.platform.Personal...)); problem != "" {
+		return problem
+	}
+	for _, personal := range c.platform.Personal {
+		if strings.Contains(strings.Join(append(row.Extra, row.Message), "\n"), personal) {
+			return fmt.Sprintf("personal data is not masked: %q", personal)
+		}
+	}
+	if row.Level != level {
+		return fmt.Sprintf("level %s instead of %s", row.Level, level)
+	}
+	if row.Type != src.storedType() {
+		return fmt.Sprintf("type %s instead of %s", row.Type, src.storedType())
+	}
+	if known {
+		at, err := src.writtenTime(text)
+		if err != nil {
+			return err.Error()
+		}
+		if off := at.Truncate(time.Second).Sub(row.Time).Abs(); off > 0 { // the API shows whole seconds
+			return fmt.Sprintf("time %s off", off)
+		}
+	}
+	f := req.fact
+	if off := row.Time.Sub(time.Unix(f.Time, 0)); f.Time > 0 && off.Abs() > 2*time.Minute {
+		return fmt.Sprintf("time %s from when it happened", off.Round(time.Minute))
+	}
+	if !src.Place || f.File == "" {
+		return ""
+	}
+	if f.Class != "" && !strings.Contains(row.Message, f.Class) {
+		return "the class is not in the message"
+	}
+	if row.Fields["php_file"] != f.File || row.Fields["php_line"] != fmt.Sprint(f.Line) {
+		return fmt.Sprintf("place %v:%v instead of %s:%d", row.Fields["php_file"], row.Fields["php_line"], f.File, f.Line)
+	}
+	return ""
+}
+
+// runCase runs a case and adds its results. A case that could not run counts as failed.
+func (d *driver) runCase(tc testCase) {
+	log.Printf("%s: %s", tc.name, tc.what)
+	begin := time.Now()
+	c := &run{driver: d, name: tc.name, patience: time.Minute, requests: map[string]*request{}, omit: map[string]bool{}}
+	var results []*result
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				c.fail("the case broke: %v", p)
+				c.triggers.Wait()
+				if err := d.blazelog.startAgent(); err != nil { // the case may have stopped it
+					c.note("%v", err)
+				}
+			}
+		}()
+		tc.run(c)
+		results = c.compare()
+		if c.after != nil {
+			c.after()
+		}
+	}()
+	if len(results) == 0 || len(c.notes) > 0 {
+		results = append(results, &result{Case: tc.name, Notes: c.notes, Failed: c.failed})
+	}
+	d.add(results)
+	log.Printf("  %s took %s", tc.name, time.Since(begin).Round(time.Second))
+}
+
+func (d *driver) add(results []*result) {
+	for _, r := range results {
+		if r.Source != "" {
+			log.Printf("  %-14s caused %d written %d read %d lost %d doubled %d damaged %d %s", r.Source, r.Caused, r.Written, r.Read, r.Lost, r.Doubled, r.Damaged, r.Example)
+		}
+		for _, note := range r.Notes {
+			log.Printf("    %.400s", note)
+		}
+	}
+	d.results = append(d.results, results...)
+}

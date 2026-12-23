@@ -1,689 +1,217 @@
 # Troubleshooting Guide
 
-This guide covers common issues and their solutions for BlazeLog.
+Commands run in `deployments/docker`, unless noted. Problems of the first installation are in [First Run](guides/first-run.md#if-something-goes-wrong).
+
+- [Where to look first](#where-to-look-first)
+- [The server does not start](#the-server-does-not-start)
+- [Agents](#agents)
+- [Entries are missing or wrong](#entries-are-missing-or-wrong)
+- [Web UI and API](#web-ui-and-api)
+- [Getting help](#getting-help)
 
 ---
 
-## Quick Diagnostics
+## Where to look first
 
-### Check Service Status
-
-```bash
-# Systemd
-sudo systemctl status blazelog-server
-sudo systemctl status blazelog-agent
-
-# Docker
-docker ps | grep blazelog
-docker logs blazelog-server
-docker logs blazelog-agent
+```sh
+docker compose --profile agent ps
+docker compose --profile agent logs --tail 100 server agent
+curl --cacert certs/ca/ca.crt https://localhost:8080/health/ready
 ```
 
-### Check Logs
+The last command names the part that does not work, such as `clickhouse`. With a certificate of a public CA, leave out `--cacert` and use the server's name.
 
-```bash
-# Systemd
-journalctl -u blazelog-server -f
-journalctl -u blazelog-agent -f
-
-# Docker
-docker logs -f blazelog-server
-docker logs -f blazelog-agent
-```
-
-### Health Checks
-
-```bash
-# Server health
-curl http://localhost:8080/health
-curl http://localhost:8080/health/live
-curl http://localhost:8080/health/ready
-
-# Check specific components
-curl http://localhost:8080/health | jq .
-```
+Without Docker: `journalctl -u blazelog-server` and `journalctl -u blazelog-agent`.
 
 ---
 
-## Server Issues
+## The server does not start
 
-### Server Won't Start
+The last line of its log says why.
 
-**Symptom:** Server fails to start, exits immediately
+| Message | What to do |
+|---------|------------|
+| `check secrets:` and a list | Correct each named variable, see [Secrets](DEPLOYMENT.md#secrets) |
+| `server.tls.enabled must be true unless ...`, `server.http_tls.enabled must be true unless ...` | Set up [certificates](DEPLOYMENT.md#certificates), or see [Trial without encryption](DEPLOYMENT.md#trial-without-encryption) |
+| `parse config` | The YAML is not valid; the message has the line |
+| `validate config` | A setting is missing or wrong; the message names it |
+| `ping clickhouse` | ClickHouse does not run, or address, user or password are wrong |
+| `address already in use`, or `port is already allocated` from Docker | Another program uses the port. Change it in [`.env`](DEPLOYMENT.md#settings-and-data) or, without Docker, in `server.yaml` |
+| `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD environment variable is required` | Set it for the first start |
 
-**Check 1: Missing environment variables**
-```bash
-# Required variables
-echo $BLAZELOG_MASTER_KEY
-echo $BLAZELOG_DB_KEY
-echo $BLAZELOG_JWT_SECRET
-
-# Set if missing
-export BLAZELOG_MASTER_KEY=$(openssl rand -hex 32)
-export BLAZELOG_DB_KEY=$(openssl rand -hex 32)
-export BLAZELOG_JWT_SECRET=$(openssl rand -hex 32)
-```
-
-**Check 2: Port already in use**
-```bash
-# Check what's using the ports
-lsof -i :8080  # HTTP
-lsof -i :9443  # gRPC
-
-# Kill conflicting process or change ports in config
-```
-
-**Check 3: Configuration errors**
-```bash
-# Validate config by running with the config file
-blazelog-server --config server.yaml
-
-# Common errors:
-# - Invalid YAML syntax
-# - Missing required fields
-# - Invalid paths
-```
-
-**Check 4: Permission issues**
-```bash
-# Check data directory permissions
-ls -la /var/lib/blazelog/
-# Should be owned by blazelog user
-
-# Fix permissions
-sudo chown -R blazelog:blazelog /var/lib/blazelog/
-```
-
-### Database Errors
-
-**Symptom:** "database is locked" or connection errors
-
-**SQLite locked:**
-```bash
-# Check for multiple processes
-ps aux | grep blazelog
-
-# Only one server should access SQLite
-# Kill duplicate processes
-```
-
-**ClickHouse connection failed:**
-```bash
-# Test ClickHouse connectivity
-curl http://localhost:8123/
-
-# Check ClickHouse is running
-docker ps | grep clickhouse
-# or
-systemctl status clickhouse-server
-
-# Verify connection string in config
-# clickhouse://user:password@host:9000/database
-```
-
-### High Memory Usage
-
-**Symptom:** Server using excessive memory
-
-**Causes and solutions:**
-
-1. **Too many buffered logs:**
-   ```yaml
-   # Reduce buffer sizes in server.yaml
-   buffer:
-     max_size: "50MB"  # Reduce from default
-   ```
-
-2. **Too many concurrent connections:**
-   ```yaml
-   # Limit gRPC connections
-   grpc:
-     max_concurrent_streams: 100
-   ```
-
-3. **Memory leak (rare):**
-   ```bash
-   # Monitor memory growth
-   watch -n 5 'ps aux | grep blazelog'
-
-   # Restart as temporary fix
-   sudo systemctl restart blazelog-server
-   ```
-
-### High CPU Usage
-
-**Symptom:** Server CPU at 100%
-
-**Causes and solutions:**
-
-1. **Too many alert rules:**
-   - Review and consolidate rules
-   - Increase cooldown periods
-
-2. **Complex regex patterns:**
-   - Simplify regex in alert rules
-   - Use log_type filters to reduce scope
-
-3. **Too many agents:**
-   - Scale horizontally (multiple servers)
-   - Increase server resources
+`CONFIG WARNING` at start names keys in the file that have no effect, for example a misspelled one.
 
 ---
 
-## Agent Issues
+## Agents
+
+While an agent can't deliver, its entries wait in its disk buffer and are sent later.
 
 ### Agent Can't Connect to Server
 
-**Symptom:** "connection refused" or timeout errors
+**Message:** `cannot connect to ..., trying again:` and the reason.
 
-**Check 1: Server is running**
-```bash
-# From agent host
-curl http://server-host:8080/health
-```
+| Reason | What to do |
+|--------|------------|
+| `connection refused`, `i/o timeout` | Check `server.address` in agent.yaml (host and port 9443), the firewall, and that the server runs. From the agent's machine: `nc -vz logs.example.com 9443` |
+| `no such host` | The name in `server.address` is not known on this machine |
+| `certificate signed by unknown authority` | `ca_file` is not the CA that signed the server's certificate. Copy `ca.crt` from the server again |
+| `certificate is valid for ..., not ...` | The server's certificate lacks the name the agent uses. [Make a new one](DEPLOYMENT.md#certificates) with that name |
+| `certificate has expired` | [Renew it](DEPLOYMENT.md#certificates) |
+| `certificate required`, `bad certificate` | The server wants a certificate from your CA: set `cert_file` and `key_file` under `server.tls` |
+| Anything about a key | See the next section |
 
-**Check 2: Network connectivity**
-```bash
-# Test TCP connection
-nc -zv server-host 9443
+### Agent Key Refused
 
-# Check firewall
-sudo iptables -L | grep 9443
-```
+**Messages:** `unknown agent key` in both logs; `the agent has no key` or `read agent key` in the agent's; `the agent sent no key` in the server's, from an agent of an older version.
 
-**Check 3: TLS/mTLS configuration**
-```bash
-# Verify certificates exist
-ls -la /etc/blazelog/agent.crt
-ls -la /etc/blazelog/agent.key
-ls -la /etc/blazelog/ca.crt
+1. Check that `agent.key_file` in agent.yaml names the file with the key and that the agent's user can read it (user 1000 in Docker). Without `key_file` the agent takes the variable `BLAZELOG_AGENT_KEY`.
+2. Check that the agent is still registered:
 
-# Test TLS connection
-openssl s_client -connect server-host:9443 \
-  -cert /etc/blazelog/agent.crt \
-  -key /etc/blazelog/agent.key \
-  -CAfile /etc/blazelog/ca.crt
-```
+   ```sh
+   docker compose exec server /blazelog agent list
+   ```
 
-**Check 4: Agent configuration**
-```yaml
-# agent.yaml - verify server address
-server:
-  address: "server-host:9443"  # Correct host and port
-  tls:
-    enabled: true
-    cert_file: "/etc/blazelog/agent.crt"
-    key_file: "/etc/blazelog/agent.key"
-    ca_file: "/etc/blazelog/ca.crt"
-```
+3. If it is, make a new key. A key is shown only once and can't be looked up:
 
-### Certificate Errors
+   ```sh
+   docker compose exec -T server /blazelog agent renew-key --name shop1
+   ```
 
-**Symptom:** "x509: certificate signed by unknown authority"
+4. If it was removed, register it again with its old ID, so that entries sent again are recognized. The web UI shows the ID in the details of an entry the agent sent, as **Agent ID**:
 
-**Solution 1: Verify CA certificate**
-```bash
-# Ensure agent has correct CA
-openssl verify -CAfile /etc/blazelog/ca.crt /etc/blazelog/agent.crt
-```
+   ```sh
+   docker compose exec -T server /blazelog agent create --id <old ID> --name shop1 --project my-shop
+   ```
 
-**Solution 2: Regenerate certificates**
-```bash
-# On server
-blazectl ca init
-blazectl cert server --dns server-host
-blazectl cert agent --name agent1
+Put the key into the key file. The agent reads it at the next attempt, without a restart. With `BLAZELOG_AGENT_KEY`, restart the agent.
 
-# Copy to agent
-scp /etc/blazelog/ca.crt agent-host:/etc/blazelog/
-scp /etc/blazelog/agents/agent1.crt agent-host:/etc/blazelog/agent.crt
-scp /etc/blazelog/agents/agent1.key agent-host:/etc/blazelog/agent.key
-```
+### Entries of a Project Are Not Stored
 
-**Symptom:** "certificate has expired"
+**Messages:** `is not one of the projects of agent`, `has no project` or `project_id is required for each source` in both logs.
 
-**Solution:** Regenerate certificates (default validity: 1 year)
-```bash
-blazectl cert agent --name agent1 --days 365
-# Distribute new certificates
-```
+The agent's other projects go on.
 
-### Log File Permission Denied
+- `project_id` in agent.yaml must be the project's ID, not its name. `agent list` shows both. Restart the agent after correcting it.
+- If the project is right but not one of the agent's, give the agent **all** its projects. No restart needed:
 
-**Symptom:** Agent can't read log files
+  ```sh
+  docker compose exec server /blazelog agent set-projects --name shop1 --project shop-a --project shop-b
+  ```
 
-**Check permissions:**
-```bash
-# Check agent user
-ps aux | grep blazelog-agent
+**Message:** `one agent can serve 90` when the agent starts. Split the sources between two agents, each with its own key and `buffer_dir`.
 
-# Check log file permissions
-ls -la /var/log/nginx/access.log
+### The Server Can't Store Now
 
-# Add agent user to appropriate group
-sudo usermod -a -G adm blazelog
-# or
-sudo usermod -a -G nginx blazelog
+**Message:** `the server does not store entries of ... now` in the agent's log, with the server's reason.
 
-# Restart agent
-sudo systemctl restart blazelog-agent
-```
+ClickHouse is away or does not keep up. The server's log says more (`log buffer flush error`). The agent tries again by itself.
 
 ### Agent Buffer Full
 
-**Symptom:** "buffer full, dropping logs"
+**Message:** `disk buffer of ... is full (... entries), reading waits for room` in the agent's log, `disk buffer was full ... times, reading waited` in the server's.
 
-**Causes and solutions:**
+Nothing is dropped: the agent stops reading its files and goes on from the same place when there is room. Entries are lost only if a log file is deleted or compressed meanwhile, so keep at least one rotated file uncompressed.
 
-1. **Network issues:**
-   - Check connectivity to server
-   - Review agent logs for errors
+Find out why the server did not take the entries, see above. If the buffer is too small for the outages you expect, raise [`reliability.buffer_max_size`](PERFORMANCE.md#disk-buffer).
 
-2. **Server overloaded:**
-   - Check server health
-   - Scale server resources
+### Entries Refused for Good
 
-3. **Increase buffer:**
-   ```yaml
-   # agent.yaml
-   buffer:
-     max_size: "200MB"  # Increase from default
-     path: "/var/lib/blazelog/buffer"
-   ```
+**Message:** `the server refused ... entries for good`
 
----
+The batch was larger than the server takes, which points to a server and an agent of different versions. Update both. These entries are not sent again.
 
-## SSH Collection Issues
+### Buffer Directory in Use
 
-### SSH Authentication Failed
+**Message:** `lock buffer directory ..., is another agent using it?` when the agent starts. The end of the message says why:
 
-**Symptom:** "authentication failed" when connecting via SSH
+- `resource temporarily unavailable`: another agent uses it. Each agent needs its own `reliability.buffer_dir`. If only one should run, the other is still stopping or was started by hand.
+- `permission denied`: the folder or `buffer.lock` in it belongs to another user.
 
-**Check 1: Key file permissions**
-```bash
-# Key must be readable only by owner
-chmod 600 /etc/blazelog/ssh/server.key
-ls -la /etc/blazelog/ssh/server.key
-# Should show -rw-------
-```
+### Damaged Records in the Buffer
 
-**Check 2: Key format**
-```bash
-# Verify key type (Ed25519 recommended)
-ssh-keygen -l -f /etc/blazelog/ssh/server.key
+**Message:** `skipped ... damaged records` or `skipped a damaged record`
 
-# Test manually
-ssh -i /etc/blazelog/ssh/server.key user@host "echo ok"
-```
-
-**Check 3: Target server authorized_keys**
-```bash
-# On target server
-cat ~/.ssh/authorized_keys
-# Should contain the public key
-```
-
-### Host Key Verification Failed
-
-**Symptom:** "host key verification failed"
-
-**Solution 1: Add host key**
-```bash
-# Get host key fingerprint
-ssh-keyscan -H target-host >> /etc/blazelog/known_hosts
-```
-
-**Solution 2: Use TOFU mode (development only)**
-```yaml
-# server.yaml
-ssh:
-  host_key_policy: "tofu"  # Trust on first use
-```
-
-**Solution 3: Disable verification (NOT recommended)**
-```yaml
-# server.yaml
-ssh:
-  host_key_policy: "warn"  # Log warning but continue
-```
-
-### SSH Connection Timeout
-
-**Symptom:** "connection timed out"
-
-**Check 1: Network connectivity**
-```bash
-# Test basic connectivity
-ping target-host
-nc -zv target-host 22
-```
-
-**Check 2: SSH service on target**
-```bash
-# On target server
-systemctl status sshd
-```
-
-**Check 3: Firewall rules**
-```bash
-# Check target firewall allows SSH from server
-sudo iptables -L | grep ssh
-```
-
-**Check 4: Jump host configuration**
-```yaml
-# If using bastion, verify jump host config
-ssh:
-  connections:
-    - name: "internal-server"
-      host: "internal:22"
-      user: "blazelog"
-      key_file: "/etc/blazelog/ssh/key"
-      jump_host: "bastion.example.com:22"
-      jump_user: "jump"
-      jump_key_file: "/etc/blazelog/ssh/bastion.key"
-```
+The machine lost power or the disk failed while the agent wrote. The damaged entries are left out. If the crash came before their read position was saved, the agent reads them from the log file again.
 
 ---
 
-## Web UI Issues
+## Entries are missing or wrong
 
-### Can't Log In
+### Missing Entries
 
-**Symptom:** Login fails with valid credentials
+1. Is the **time range** in the web UI long enough? Is the project the right one?
+2. Look at the agent's log. It names each file it waits for or can't read:
 
-**Check 1: User exists**
-```bash
-# Via API
-curl -X POST http://localhost:8080/api/v1/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"password"}'
-```
+   | Message | What to do |
+   |---------|------------|
+   | `no such file yet, waiting for it` | Correct `path`, or wait until the program writes the file. In Docker the path is the one inside the container |
+   | `permission denied` | Let the agent's user read the file. With systemd on Debian and Ubuntu for example `sudo usermod -aG adm blazelog`, then restart the agent |
+   | `the file read before is gone` | The file was rotated away while the agent was off |
 
-**Check 2: Account locked**
-- After 5 failed attempts, account locks for 30 minutes
-- Wait for lockout to expire or restart server
+3. Lines from **before the agent's first start** are not read, unless the source has `start_at: "beginning"`.
+4. Error logs of nginx, Apache and some shops hold local time without a zone. With a wrong `timezone` their entries appear hours off, see [Time Zones](CONFIGURATION.md#time-zones).
+5. Entries older than the [retention](CONFIGURATION.md#log-retention) are deleted.
 
-**Check 3: JWT secret configured**
-```bash
-echo $BLAZELOG_JWT_SECRET
-# Must be set and consistent across restarts
-```
+How rotated, compressed and copied files are read: [How Files Are Read](CONFIGURATION.md#how-files-are-read).
 
-### SSE Streaming Not Working
+### Level Is Unknown
 
-**Symptom:** Real-time log view doesn't update
+**Message:** `entries not understood (kept with level unknown)` in the agent's log.
 
-**Check 1: Browser support**
-- SSE requires EventSource support
-- Check browser console for errors
+The text does not fit the `type` of the source. Nothing is lost: message and raw text are kept. Check the [type](CONFIGURATION.md#source-types), and describe a format of your own as a [custom parser](guides/log-formats/custom.md).
 
-**Check 2: Proxy configuration**
-```nginx
-# Nginx proxy must allow SSE
-location /api/v1/logs/stream {
-    proxy_pass http://localhost:8080;
-    proxy_http_version 1.1;
-    proxy_set_header Connection "";
-    proxy_buffering off;
-    proxy_cache off;
-}
-```
+### Text Is Replaced or Cut
 
-**Check 3: Firewall/load balancer**
-- Long-lived connections may be terminated
-- Increase timeout settings
+- `[email]`, `[ip]`, `[name]` and the like: [masking](SECURITY.md#masking). It can't be undone.
+- `[cut by blazelog: ... bytes left out]`: the text was longer than 64 KiB.
+- `�`: the log is not in UTF-8.
 
-### Session Expired
+### Entries Stored Twice
 
-**Symptom:** Logged out unexpectedly
-
-**Causes:**
-- JWT token expired (default: 24h)
-- Server restarted with different JWT secret
-- Clock skew between client and server
-
-**Solution:** Re-login or increase session duration:
-```yaml
-# server.yaml
-auth:
-  session_duration: "72h"  # Increase from default 24h
-```
+- Two servers write to the same table, see [One server per table](DEPLOYMENT.md#one-server-per-table).
+- `cannot see running inserts` in the server's log: give its ClickHouse user the right named there.
+- The agent was registered again without its old ID, see [Agent Key Refused](#agent-key-refused).
+- Two agents read the same file.
 
 ---
 
-## Alert Issues
+## Web UI and API
 
-### Alerts Not Triggering
+### Can't Sign In
 
-**Symptom:** Expected alerts don't fire
+| What you see | What to do |
+|--------------|------------|
+| `Invalid credentials` | Set a new password: `docker compose exec server /blazelog user passwd --username admin` |
+| `Account temporarily locked` | Wait 15 minutes or restart the server, see [Accounts](SECURITY.md#accounts) |
+| `The form has expired` | Reload the page. If it stays, open the page over `https://` and allow cookies |
+| 404 on every page | The web UI is off: `BLAZELOG_WEB_UI_ENABLED=false` |
 
-**Check 1: Rule is enabled**
-```yaml
-# alerts.yaml - ensure enabled is true or absent
-- name: "My Rule"
-  enabled: true  # or remove this line (defaults to true)
-```
+### Signed Out
 
-**Check 2: Pattern matches**
-```bash
-# Test regex pattern manually
-echo "test log line" | grep -P "your-pattern"
-```
+A web session ends after 24 hours (30 days with "Remember me"), when the server restarts and when the user's password changes. An API client gets 401 when its access token has expired and needs a [new one](api/API_GUIDE.md).
 
-**Check 3: Log type filter**
-```yaml
-# Ensure log_type matches
-condition:
-  log_type: "nginx"  # Must match actual log type
-```
+### No Entries for a User
 
-**Check 4: Label filter**
-```yaml
-# Ensure labels match agent labels
-labels:
-  project: "myapp"  # Agent must have this label
-```
+An account sees the logs of its projects. An admin adds it to them under Settings, Projects, see [Roles](SECURITY.md#roles).
 
-### Too Many Alerts
+### Searches Fail or Are Slow
 
-**Symptom:** Alert spam
+- **`The server could not complete the request` after you typed a search:** the search modes Token and Phrase take only whole words, see [Filters](guides/web-ui.md#filters). For anything else use Substring.
+- **`query needs too much memory, choose a shorter time range`:** shorten the range, or filter by project, level or source.
+- **`Log storage cannot be reached`:** ClickHouse is away, see [Where to look first](#where-to-look-first).
 
-**Solution 1: Add cooldown**
-```yaml
-- name: "My Rule"
-  cooldown: "15m"  # Minimum time between alerts
-```
+### Live Stream Through a Proxy
 
-**Solution 2: Increase threshold**
-```yaml
-condition:
-  threshold: 100  # Raise the bar
-  window: "10m"   # Or increase window
-```
-
-**Solution 3: Use rate limiting**
-```yaml
-# server.yaml
-notifications:
-  rate_limit:
-    max_per_window: 10
-    window: "1m"
-```
-
-### Notifications Not Sent
-
-**Symptom:** Alert triggers but no notification
-
-**Check 1: Notify channels configured**
-```yaml
-# alerts.yaml
-- name: "My Rule"
-  notify:
-    - "slack"  # Must be configured in server.yaml
-```
-
-**Check 2: Channel configuration**
-```yaml
-# server.yaml - verify credentials
-notifications:
-  slack:
-    webhook_url_env: "SLACK_WEBHOOK_URL"
-```
-
-**Check 3: Rate limiting**
-```bash
-# Check if notifications are being dropped
-curl http://localhost:8080/metrics | grep rate_limit
-```
-
-See [Notifications Guide](guides/notifications.md) for channel-specific troubleshooting.
+If a client gets nothing from `/api/v1/logs/stream`, the proxy probably collects the answer before passing it on. Turn that off for this path. nginx does so by itself.
 
 ---
 
-## Log Collection Issues
+## Getting help
 
-### Missing Logs
+Search the [issues](https://github.com/good-yellow-bee/blazelog/issues) or open one with:
 
-**Symptom:** Some log entries not appearing
-
-**Check 1: File path correct**
-```yaml
-# agent.yaml
-sources:
-  - path: "/var/log/nginx/access.log"  # Verify path exists
-```
-
-**Check 2: Glob pattern works**
-```bash
-# Test glob pattern
-ls /var/log/nginx/*.log
-```
-
-**Check 3: Log rotation**
-- BlazeLog handles rotation automatically
-- Check agent logs for rotation events
-
-**Check 4: File encoding**
-- Logs must be UTF-8 encoded
-- Binary files are not supported
-
-### Parser Errors
-
-**Symptom:** "failed to parse log line"
-
-**Check 1: Correct parser type**
-```yaml
-# agent.yaml
-sources:
-  - path: "/var/log/nginx/access.log"
-    type: "nginx"  # Must match actual log format
-```
-
-**Check 2: Custom log format**
-- If using custom Nginx/Apache format, try `type: "auto"`
-- Consider custom regex parser
-
-**Check 3: Log file content**
-```bash
-# Check first few lines
-head -5 /var/log/nginx/access.log
-# Should match expected format
-```
-
-### Log Rotation Issues
-
-**Symptom:** Logs stop after rotation
-
-**Check 1: Agent detects rotation**
-- Agent watches for file changes via fsnotify
-- Check agent logs for rotation events
-
-**Check 2: File path changed**
-```yaml
-# Use glob pattern for rotated files
-sources:
-  - path: "/var/log/nginx/*.log"  # Catches rotated files
-```
-
-**Check 3: Inode reuse (rare)**
-- Restart agent if rotation detection fails
-- This is usually a filesystem edge case
-
----
-
-## Performance Issues
-
-### Slow Log Queries
-
-**Symptom:** Web UI searches take too long
-
-**SQLite (development):**
-- Consider migrating to ClickHouse
-- Reduce retention period
-- Add indexes (advanced)
-
-**ClickHouse:**
-```sql
--- Check table sizes
-SELECT
-    table,
-    formatReadableSize(sum(bytes)) as size
-FROM system.parts
-WHERE database = 'blazelog'
-GROUP BY table;
-
--- Check query performance
-SELECT *
-FROM system.query_log
-WHERE query_duration_ms > 1000
-ORDER BY event_time DESC
-LIMIT 10;
-```
-
-### High Network Usage
-
-**Symptom:** Excessive bandwidth between agent and server
-
-**Solution 1: Increase batch size**
-```yaml
-# agent.yaml
-batch:
-  max_size: 1000  # Fewer, larger batches
-  max_wait: "5s"
-```
-
-**Solution 2: Filter at source**
-- Only collect necessary log files
-- Use log_type filters in alert rules
-
----
-
-## Getting Help
-
-If this guide doesn't resolve your issue:
-
-1. **Check GitHub Issues:** https://github.com/good-yellow-bee/blazelog/issues
-2. **Gather diagnostics:**
-   ```bash
-   blazelog-server --version
-   blazelog-agent --version
-   cat /etc/blazelog/server.yaml
-   journalctl -u blazelog-server --since "1 hour ago"
-   ```
-3. **Open an issue** with:
-   - BlazeLog version
-   - OS and Go version
-   - Configuration (redact secrets)
-   - Error messages
-   - Steps to reproduce
-
----
-
-## See Also
-
-- [Deployment Guide](DEPLOYMENT.md) - Installation and setup
-- [Configuration Reference](CONFIGURATION.md) - All configuration options
-- [Security Guide](SECURITY.md) - Security hardening
-- [mTLS Guide](guides/mtls.md) - Certificate management
-- [SSH Collection Guide](guides/ssh-collection.md) - SSH setup
+- the versions: `docker compose exec server /blazelog-server version`, `docker compose exec agent blazelog-agent version`
+- the messages from both logs
+- your configuration, without secrets, names and addresses
+- the steps that lead to the problem

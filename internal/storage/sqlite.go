@@ -36,6 +36,7 @@ type SQLiteStorage struct {
 	connections  *sqliteConnectionRepo
 	tokens       *sqliteTokenRepo
 	alertHistory *sqliteAlertHistoryRepo
+	agents       *sqliteAgentRepo
 }
 
 // NewSQLiteStorage creates a new SQLite storage.
@@ -97,6 +98,7 @@ func (s *SQLiteStorage) Open() error {
 	s.connections = &sqliteConnectionRepo{db: db, masterKey: s.masterKey}
 	s.tokens = &sqliteTokenRepo{db: db}
 	s.alertHistory = &sqliteAlertHistoryRepo{db: db}
+	s.agents = &sqliteAgentRepo{db: db}
 
 	return nil
 }
@@ -190,4 +192,9 @@ func (s *SQLiteStorage) Tokens() TokenRepository {
 // AlertHistory returns the alert history repository.
 func (s *SQLiteStorage) AlertHistory() AlertHistoryRepository {
 	return s.alertHistory
+}
+
+// Agents returns the agent repository.
+func (s *SQLiteStorage) Agents() AgentRepository {
+	return s.agents
 }

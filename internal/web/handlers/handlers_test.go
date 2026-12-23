@@ -26,6 +26,7 @@ func (m *mockStorage) Alerts() storage.AlertRepository { return nil }
 func (m *mockStorage) Connections() storage.ConnectionRepository { return nil }
 func (m *mockStorage) Tokens() storage.TokenRepository { return nil }
 func (m *mockStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
+func (m *mockStorage) Agents() storage.AgentRepository { return nil }
 
 type mockUserRepo struct {
 	user *models.User
@@ -78,7 +79,6 @@ func TestHandleLogin_NonHTMX_InvalidCredentials_ReturnsFullPage(t *testing.T) {
 
 	req := httptest.NewRequest("POST", "/login", strings.NewReader("username=test&password=wrong"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	// No HX-Request header = non-HTMX request
 	rec := httptest.NewRecorder()
 
 	h.HandleLogin(rec, req)
@@ -95,31 +95,5 @@ func TestHandleLogin_NonHTMX_InvalidCredentials_ReturnsFullPage(t *testing.T) {
 	// Should contain error message
 	if !strings.Contains(body, "Invalid credentials") {
 		t.Error("response missing error message")
-	}
-}
-
-func TestHandleLogin_HTMX_InvalidCredentials_ReturnsAlertOnly(t *testing.T) {
-	mock := &mockStorage{users: &mockUserRepo{user: nil}} // nil user = not found
-	h := NewHandler(mock, nil, nil, "test-csrf-key")
-
-	req := httptest.NewRequest("POST", "/login", strings.NewReader("username=test&password=wrong"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("HX-Request", "true") // HTMX request
-	rec := httptest.NewRecorder()
-
-	h.HandleLogin(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
-	}
-
-	body := rec.Body.String()
-	// Should contain alert with error
-	if !strings.Contains(body, "Invalid credentials") {
-		t.Error("HTMX response missing error message")
-	}
-	// Should NOT contain full page markers
-	if strings.Contains(body, "Sign in to BlazeLog") {
-		t.Error("HTMX response should not contain full page content")
 	}
 }

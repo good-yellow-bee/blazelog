@@ -91,7 +91,7 @@ func (e *usersTestEnv) seedUser(t *testing.T, id, username, email, password stri
 }
 
 func (e *usersTestEnv) do(method, path, callerID, callerUsername string, callerRole models.Role, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req := httptest.NewRequestWithContext(context.Background(), method, path, bytes.NewBufferString(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}

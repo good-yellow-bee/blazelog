@@ -1,0 +1,102 @@
+package parser
+
+import (
+	"context"
+
+	"github.com/good-yellow-bee/blazelog/internal/models"
+)
+
+// autoParser picks the parser for each entry by its first line.
+type autoParser struct {
+	parsers []Parser
+}
+
+func newAutoParser(opts *Options) Parser {
+	p := &autoParser{}
+	for _, registered := range DefaultRegistry.All() {
+		if member, ok := New(registered.Name(), opts); ok {
+			if magento, isMagento := member.(*MagentoParser); isMagento {
+				magento.utc = false // it also reads the lines of other shops
+			}
+			p.parsers = append(p.parsers, member)
+		}
+	}
+	return p
+}
+
+// Parse parses a single line.
+func (p *autoParser) Parse(line string) (*models.LogEntry, error) {
+	return p.ParseWithContext(context.Background(), line)
+}
+
+// ParseWithContext parses a single line with context support.
+func (p *autoParser) ParseWithContext(ctx context.Context, line string) (*models.LogEntry, error) {
+	for _, member := range p.parsers {
+		if member.CanParse(line) {
+			if entry, err := member.ParseWithContext(ctx, line); err == nil {
+				return entry, nil
+			}
+		}
+	}
+	return nil, ErrInvalidFormat
+}
+
+// Name returns the parser name.
+func (p *autoParser) Name() string { return "auto" }
+
+// Type returns the type of lines no parser knows.
+func (p *autoParser) Type() models.LogType { return models.LogTypeUnknown }
+
+// CanParse returns true if any parser knows the line.
+func (p *autoParser) CanParse(line string) bool {
+	for _, member := range p.parsers {
+		if member.CanParse(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsStartOfEntry returns true if the line begins an entry of any format.
+func (p *autoParser) IsStartOfEntry(line string) bool {
+	for _, member := range p.parsers {
+		if multi, ok := member.(MultiLineParser); ok {
+			// A start pattern of the user may fit the lines of other formats.
+			if multi.IsStartOfEntry(line) && (member.Type() != models.LogTypeCustom || member.CanParse(line)) {
+				return true
+			}
+		} else if member.CanParse(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// startsAfter asks the parser of the open entry.
+func (p *autoParser) startsAfter(first, line string, starts bool) bool {
+	for _, member := range p.parsers {
+		if member.CanParse(first) {
+			if c, ok := member.(contextual); ok {
+				return c.startsAfter(first, line, starts)
+			}
+			return starts
+		}
+	}
+	return starts || !p.IsStartOfEntry(first) || accessStart.MatchString(first)
+}
+
+// ParseMultiLine parses the lines of one entry.
+func (p *autoParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
+	if len(lines) == 0 {
+		return nil, ErrEmptyLine
+	}
+	for _, member := range p.parsers {
+		multi, ok := member.(MultiLineParser)
+		if ok && multi.CanParse(lines[0]) {
+			if entry, err := multi.ParseMultiLine(lines); err == nil {
+				return entry, nil
+			}
+		}
+	}
+	return nil, ErrInvalidFormat
+}

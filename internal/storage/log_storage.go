@@ -3,6 +3,8 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"log"
 	"time"
 )
 
@@ -35,6 +37,18 @@ type LogStorage interface {
 	Logs() LogRepository
 }
 
+// Reachable reports whether the log storage answers, to tell a storage that is
+// down from a failed query.
+func Reachable(ctx context.Context, s LogStorage) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	err := s.Ping(ctx)
+	if err != nil {
+		log.Printf("log storage ping: %v", err)
+	}
+	return err == nil
+}
+
 // LogRepository defines log CRUD operations.
 type LogRepository interface {
 	// InsertBatch inserts multiple log entries in a single batch.
@@ -54,6 +68,18 @@ type LogRepository interface {
 
 	// DeleteBefore removes logs older than the specified time.
 	DeleteBefore(ctx context.Context, before time.Time) (int64, error)
+
+	// CountByProject returns the number of logs belonging to a project.
+	CountByProject(ctx context.Context, projectID string) (int64, error)
+
+	// DeleteByProject removes all logs belonging to a project and updates summary tables.
+	DeleteByProject(ctx context.Context, projectID string) (int64, error)
+
+	// CountByProjectText returns the number of logs in a project matching text.
+	CountByProjectText(ctx context.Context, projectID, text string) (int64, error)
+
+	// DeleteByProjectText removes logs in a project matching text and updates summary tables.
+	DeleteByProjectText(ctx context.Context, projectID, text string) (int64, error)
 
 	// GetErrorRates returns error statistics for the given filter.
 	GetErrorRates(ctx context.Context, filter *AggregationFilter) (*ErrorRateResult, error)
@@ -89,7 +115,8 @@ type LogRecord struct {
 	// Source identifies where the log came from.
 	Source string
 
-	// Type is the log format type (nginx, apache, magento, prestashop, wordpress, unknown).
+	// Type is the log format type (nginx, apache, magento, prestashop, shopware, wordpress,
+	// woocommerce, php, unknown).
 	Type string
 
 	// Raw is the original unparsed log line.
@@ -116,6 +143,16 @@ type LogRecord struct {
 	URI        string
 }
 
+// ErrQueryTooLarge means a query hit its memory cap; a narrower time range or filter can help.
+var ErrQueryTooLarge = errors.New("query needs too much memory")
+
+// LogPosition is a place in the (timestamp, id) order of entries.
+// An empty ID stands before all entries of that timestamp.
+type LogPosition struct {
+	Timestamp time.Time
+	ID        string
+}
+
 // LogFilter defines query parameters for log retrieval.
 type LogFilter struct {
 	// Project filter.
@@ -139,6 +176,9 @@ type LogFilter struct {
 	// Full-text search.
 	MessageContains string
 	SearchMode      SearchMode // Token (default), Substring, or Phrase
+
+	// After keeps only entries that follow this position in (timestamp, id) order.
+	After *LogPosition
 
 	// Pagination.
 	Limit  int

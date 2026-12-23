@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -14,17 +15,22 @@ import (
 	"google.golang.org/grpc/keepalive"
 )
 
+// shutdownTimeout is how long running calls may take to end at shutdown.
+const shutdownTimeout = 3 * time.Second
+
 // Config holds server configuration.
 type Config struct {
 	GRPCAddress string
 	Verbose     bool
 	TLS         *TLSConfig // nil = insecure mode
 	LogBuffer   LogBuffer  // nil = no ClickHouse storage
+	Agents      AgentStore // the agents that may connect
 }
 
 // LogBuffer interface for log buffering (implemented by storage.LogBuffer).
 type LogBuffer interface {
-	AddBatch(entries []*LogRecord) error
+	// AddBatch takes entries for storing; the channel gets the one result.
+	AddBatch(entries []*LogRecord) <-chan error
 	Close() error
 }
 
@@ -52,7 +58,7 @@ type LogRecord struct {
 type TLSConfig struct {
 	CertFile     string
 	KeyFile      string
-	ClientCAFile string
+	ClientCAFile string // empty: agents need no certificate, only their key
 }
 
 // Server is the BlazeLog gRPC server.
@@ -65,8 +71,9 @@ type Server struct {
 
 // New creates a new BlazeLog server.
 func New(cfg *Config) (*Server, error) {
-	processor := NewProcessor(cfg.Verbose, cfg.LogBuffer)
-	handler := NewHandler(processor, cfg.Verbose)
+	if cfg.Agents == nil {
+		return nil, errors.New("an agent store is required")
+	}
 
 	// Message size limits to prevent DoS via memory exhaustion
 	const (
@@ -98,12 +105,18 @@ func New(cfg *Config) (*Server, error) {
 			return nil, fmt.Errorf("load server TLS: %w", err)
 		}
 		opts = append(opts, grpc.Creds(creds))
-		log.Printf("mTLS enabled for gRPC server")
+		if cfg.TLS.ClientCAFile != "" {
+			log.Printf("TLS enabled for gRPC server, agents need a certificate and a key")
+		} else {
+			log.Printf("TLS enabled for gRPC server, agents need a key")
+		}
 	} else {
 		opts = append(opts, grpc.Creds(insecure.NewCredentials()))
 		log.Printf("WARNING: gRPC server running in insecure mode (no TLS)")
 	}
 
+	processor := NewProcessor(cfg.Verbose, cfg.LogBuffer)
+	handler := NewHandler(processor, cfg.Agents, cfg.Verbose)
 	grpcServer := grpc.NewServer(opts...)
 	blazelogv1.RegisterLogServiceServer(grpcServer, handler)
 
@@ -129,9 +142,10 @@ func (s *Server) Run(ctx context.Context) error {
 	go func() {
 		<-ctx.Done()
 		log.Printf("shutting down gRPC server...")
-		s.grpcServer.GracefulStop()
+		s.Shutdown()
 	}()
 
+	// After Shutdown, Serve returns only when every stream has ended.
 	if err := s.grpcServer.Serve(listener); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
@@ -139,9 +153,11 @@ func (s *Server) Run(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown gracefully stops the server and cleans up resources.
+// Shutdown ends the open streams and stops the server, by force after shutdownTimeout.
 func (s *Server) Shutdown() {
 	s.handler.Stop()
+	force := time.AfterFunc(shutdownTimeout, s.grpcServer.Stop)
+	defer force.Stop()
 	s.grpcServer.GracefulStop()
 }
 

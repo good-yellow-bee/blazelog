@@ -63,6 +63,8 @@ temp/
 # Security - certificates and keys (never commit!)
 *.pem
 *.key
+blazelog-key
+agent-key
 *.crt
 *.p12
 *.pfx
@@ -84,7 +86,8 @@ data/*.db-journal
 .history
 
 # Local/machine-specific configs
-configs/agent-inpost.yaml
+configs/agent-*.yaml
+!configs/agent-local.yaml
 configs/server-dev.yaml
 
 # Built binaries (root level only)
@@ -94,3 +97,11 @@ configs/server-dev.yaml
 
 # Generated Tailwind CSS
 web/static/css/output.css
+
+# Pinned build tools installed by make
+/.tools/
+
+# Node packages and Playwright output of the browser tests
+/e2e/node_modules/
+/e2e/playwright-report/
+/e2e/test-results/

@@ -1,0 +1,6 @@
+{
+  "type": "shopware",
+  "entries": [
+    {"lines": [1, 1], "time": "2026-12-22T19:50:37.084Z", "level": "fatal", "class": "RuntimeException", "file": "/w/a.php", "line": 4}
+  ]
+}

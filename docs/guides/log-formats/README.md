@@ -1,227 +1,148 @@
-# Log Formats Guide
+# Log Formats
 
-BlazeLog supports multiple log formats with automatic detection and intelligent parsing.
+What each format becomes in BlazeLog. Settings of a source, such as `timezone`, and how files are
+read: [Configuration](../../CONFIGURATION.md#agent).
 
----
+| `type` | Reads |
+|--------|-------|
+| [`nginx`](nginx.md) | nginx access and error logs |
+| [`apache`](apache.md) | Apache access and error logs |
+| [`magento`](magento.md) | Magento 2 `var/log` |
+| [`prestashop`](prestashop.md) | PrestaShop `var/logs` |
+| [`shopware`](shopware.md) | Shopware 6 `var/log` |
+| [`wordpress`](wordpress.md) | WordPress `debug.log` |
+| [`woocommerce`](woocommerce.md) | WooCommerce `wc-logs` |
+| [`php`](php.md) | PHP error log, PHP-FPM log and output |
+| `auto` | any of these, see [below](#auto-detection) |
+| [your own name](custom.md) | a format you describe |
 
-## Supported Formats
-
-| Type | Description | Auto-Detect |
-|------|-------------|-------------|
-| [`nginx`](nginx.md) | Nginx access and error logs | Yes |
-| [`apache`](apache.md) | Apache access and error logs | Yes |
-| [`magento`](magento.md) | Magento 2 system/exception logs | Yes |
-| [`prestashop`](prestashop.md) | PrestaShop application logs | Yes |
-| [`wordpress`](wordpress.md) | WordPress debug.log | Yes |
-| [`auto`](custom.md) | Automatic detection | - |
-
----
-
-## Auto-Detection
-
-BlazeLog can automatically detect log formats using the `type: "auto"` setting:
-
-```yaml
-# agent.yaml
-sources:
-  - name: "auto-detect"
-    path: "/var/log/app/*.log"
-    type: "auto"  # Detect format from content
-```
-
-### How It Works
-
-1. Agent reads the first few lines of the log file
-2. Each parser's `CanParse()` method is tested against the lines
-3. First matching parser is selected
-4. If no parser matches, raw lines are forwarded
-
-### Detection Priority
-
-Parsers are tested in order of specificity:
-1. Magento (Monolog format with brackets)
-2. PrestaShop (PrestaShop-specific patterns)
-3. WordPress (PHP error format)
-4. Nginx Access (combined/common format)
-5. Nginx Error (error format)
-6. Apache Access (CLF/combined)
-7. Apache Error (Apache error format)
-
----
+`nginx-access`, `nginx-error`, `apache-access` and `apache-error` read only that log.
 
 ## Agent Configuration
 
-### Basic Configuration
-
 ```yaml
 # agent.yaml
 sources:
-  - name: "nginx-access"
-    path: "/var/log/nginx/access.log"
-    type: "nginx"
-    follow: true  # Tail mode
-
-  - name: "magento-logs"
-    path: "/var/www/magento/var/log/*.log"
+  - name: "magento"
     type: "magento"
-    follow: true
-```
-
-### Multiple Sources
-
-```yaml
-sources:
-  # Web server logs
-  - name: "nginx-access"
-    path: "/var/log/nginx/access.log"
-    type: "nginx"
+    path: "/var/www/html/var/log/*.log"  # new files are picked up
 
   - name: "nginx-error"
+    type: "nginx-error"
     path: "/var/log/nginx/error.log"
-    type: "nginx"
-
-  # Application logs
-  - name: "magento-system"
-    path: "/var/www/magento/var/log/system.log"
-    type: "magento"
-
-  - name: "magento-exception"
-    path: "/var/www/magento/var/log/exception.log"
-    type: "magento"
+    timezone: "Europe/Warsaw"  # this log names no zone; default: UTC
 ```
 
-### Glob Patterns
+`*` stands for one part of a path. `**` does not search deeper folders: it works like `*`.
 
-```yaml
-sources:
-  # All log files in directory
-  - name: "all-logs"
-    path: "/var/log/app/*.log"
-    type: "auto"
+[Time Zones](../../CONFIGURATION.md#time-zones) lists the logs that need `timezone`.
 
-  # Recursive
-  - name: "nested-logs"
-    path: "/var/www/**/var/log/*.log"
-    type: "auto"
+## Try It on a File
+
+```bash
+blazelog parse nginx /var/log/nginx/access.log
+blazelog parse magento /var/www/html/var/log/system.log -o json --limit 5
 ```
 
----
+`-o json` shows every field. Unlike the agent, `parse` masks nothing, reads times without a zone
+as UTC, does not know your own formats, leaves out text it does not understand (`-v` names those
+lines) and stops with an error at a line of 64 KB or more.
 
-## Parsed Fields
+## Fields of Every Entry
 
-All log entries include common fields:
+| Field | Description |
+|-------|-------------|
+| `timestamp` | Time in the log; the time of reading if the text has none or was not understood |
+| `level` | `debug`, `info`, `warning`, `error`, `fatal`, or `unknown` if the log names none |
+| `message` | The message, without time and level |
+| `source` | `name` of the source |
+| `type` | The format; `unknown` for your own formats and for text that `auto` does not know |
+| `raw` | The entry as written |
+| `file_path` | The file it came from |
+| `labels` | `labels` of the agent, and `source` |
+| `fields` | What the format adds, see its page |
+
+An entry with several lines, such as an error with its trace, stays one entry. These `fields` hold
+the rest of it:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `timestamp` | time | When the event occurred |
-| `level` | string | Log level (debug, info, warning, error, fatal) |
-| `message` | string | Main message content |
-| `source` | string | Source identifier |
-| `type` | string | Log type (nginx, magento, etc.) |
-| `raw` | string | Original unparsed line (optional) |
-| `file_path` | string | Source file path |
-| `line_number` | int | Line number in source file |
-| `labels` | map | Custom key-value labels |
-| `fields` | map | Format-specific parsed fields |
+| `stack_trace` | string | Lines after the message |
+| `stack_frame_count` | int | Number of frames, if there are any |
+| `multiline` | bool | `true` if there is a `stack_trace` |
 
-### Log Levels
+- **Masking**: the agent replaces personal data in all of these, so an address in `remote_addr`
+  arrives as `[ip]`. See [Security](../../SECURITY.md#masking).
+- **Not understood**: text that does not fit the type is kept with level `unknown`.
+- **Long entries** are cut to 64 KB and end with `[cut by blazelog: N bytes left out]`.
 
-| Level | Description |
-|-------|-------------|
-| `debug` | Debugging information |
-| `info` | Informational messages |
-| `warning` | Warning conditions |
-| `error` | Error conditions |
-| `fatal` | Critical/fatal errors |
-| `unknown` | Level could not be determined |
+### Levels by HTTP Status
 
----
+Access logs have no level, so it comes from the status:
 
-## CLI Commands
+| Status | Level |
+|--------|-------|
+| below 400 | `info` |
+| 400-499 | `warning` |
+| 500 and above | `error` |
 
-### Parse Single File
+### Levels of the Shops
 
-```bash
-# Auto-detect format
-blazectl parse auto /var/log/nginx/access.log
+For Magento, PrestaShop, Shopware and WooCommerce:
 
-# Explicit format
-blazectl parse nginx /var/log/nginx/access.log
-blazectl parse magento /var/www/magento/var/log/system.log
+| In the log | Level |
+|------------|-------|
+| DEBUG | `debug` |
+| INFO, NOTICE | `info` |
+| WARNING | `warning` |
+| ERROR | `error` |
+| CRITICAL, ALERT, EMERGENCY | `fatal` |
+
+## Monolog
+
+Magento, PrestaShop and Shopware write their logs with the Monolog library:
+
+```
+[2026-01-15 10:30:00] main.ERROR: message {context} [extra]
+[2026-01-15T10:30:00.123456+00:00] main.ERROR: message {context} [extra]
 ```
 
-### Output Formats
+JSON lines, one object per entry as Monolog writes them, are read too.
 
-```bash
-# JSON output
-blazectl parse nginx access.log --format json
+| Field | Type | Description |
+|-------|------|-------------|
+| `channel` | string | Log channel (`main`, `request`, `app`, ...) |
+| `magento_level`, `prestashop_level`, `shopware_level` | string | Level as written |
+| `context` | object | Structured context |
+| `extra` | object or array | Extra data |
+| `is_exception` | bool | The context holds an exception |
+| `exception_class` | string | Class of the outer exception |
+| `exception_file`, `exception_line` | string, int | Where it was thrown |
 
-# Pretty JSON
-blazectl parse nginx access.log --format json-pretty
+For an exception, `message` holds its whole text, which can have several lines. The trace and
+previous exceptions are in `stack_trace`.
 
-# Table format
-blazectl parse nginx access.log --format table
+Limits:
 
-# Plain text
-blazectl parse nginx access.log --format plain
-```
+- Class, file and line are read only from an exception in the context, not from one written as text.
+- They stay empty if the path of the file contains a space.
+- If the message has a trace of its own, the trace in the context stays only in `context`.
+- A lone array at the end of a line stays in `message`.
+- A JSON line over 64 KB is cut and therefore kept with level `unknown`.
 
-### Tail Mode
+## Auto-Detection
 
-```bash
-# Follow log file
-blazectl tail /var/log/nginx/access.log
+With `type: "auto"` the agent looks at the first line of each entry and takes the first format that
+fits: Magento, PrestaShop, Shopware, WordPress, PHP, WooCommerce, nginx, Apache, then your own.
+Other lines join the `stack_trace` of the entry before them; if there is none, or it is an access
+log line, they become entries with level `unknown`.
 
-# With alerts
-blazectl tail /var/log/nginx/access.log --alerts alerts.yaml
-```
+Name the type where you know it, because some formats look the same:
 
----
+| Log | `auto` takes it for |
+|-----|---------------------|
+| PrestaShop (except its exception file), Shopware | `magento` |
+| Apache access log, except with the host in front | `nginx` |
+| PHP errors in the PHP error log | `wordpress` |
 
-## Labels
-
-Labels are key-value pairs attached to log entries for filtering:
-
-```yaml
-# agent.yaml
-labels:
-  environment: "production"
-  project: "ecommerce"
-  server: "web01"
-
-sources:
-  - name: "nginx"
-    path: "/var/log/nginx/access.log"
-    type: "nginx"
-```
-
-Use labels in alert rules:
-
-```yaml
-# alerts.yaml
-rules:
-  - name: "Production Errors"
-    type: "pattern"
-    condition:
-      pattern: "error"
-    labels:
-      environment: "production"  # Only match production logs
-```
-
----
-
-## Format-Specific Guides
-
-- [Nginx Logs](nginx.md) - Access and error log formats
-- [Apache Logs](apache.md) - Common and combined formats
-- [Magento Logs](magento.md) - Monolog format with multiline support
-- [PrestaShop Logs](prestashop.md) - PrestaShop application logs
-- [WordPress Logs](wordpress.md) - debug.log and PHP errors
-- [Custom Patterns](custom.md) - Auto-detection and custom formats
-
----
-
-## See Also
-
-- [Alert Rules Reference](../alerts.md) - Create alerts based on parsed fields
-- [Configuration Reference](../../CONFIGURATION.md) - Full agent configuration
+`blazelog parse auto` looks only at the first line of the file and reads all of it as that format.

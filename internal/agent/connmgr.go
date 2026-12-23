@@ -11,6 +11,12 @@ import (
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 )
 
+// registerTimeout ends a registration on a connection that has gone silent.
+const registerTimeout = 15 * time.Second
+
+// repeatLogAfter is how often a failure that lasts is logged again.
+const repeatLogAfter = time.Minute
+
 // ConnState represents the connection state.
 type ConnState int32
 
@@ -43,6 +49,7 @@ func (s ConnState) String() string {
 type ConnManagerConfig struct {
 	ServerAddress string
 	TLS           *TLSConfig
+	Key           Key
 	AgentInfo     *blazelogv1.AgentInfo
 
 	// Retry settings
@@ -77,21 +84,21 @@ type ConnManager struct {
 
 	// Internal
 	mu          sync.Mutex
-	reconnectCh chan struct{}
+	reconnectCh chan *Client // the client to replace
 	stopCh      chan struct{}
 }
 
 // NewConnManager creates a new connection manager.
-func NewConnManager(config ConnManagerConfig) *ConnManager {
+func NewConnManager(config *ConnManagerConfig) *ConnManager {
 	cm := &ConnManager{
-		config: config,
+		config: *config,
 		backoff: NewBackoffWithConfig(
 			config.InitialBackoff,
 			config.MaxBackoff,
 			2.0,
 			0.1,
 		),
-		reconnectCh: make(chan struct{}, 1),
+		reconnectCh: make(chan *Client, 1),
 		stopCh:      make(chan struct{}),
 	}
 	cm.state.Store(int32(ConnStateDisconnected))
@@ -142,6 +149,8 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	cm.setState(ConnStateConnecting)
 
 	attempts := 0
+	lastFailure := ""
+	var logged time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -155,6 +164,9 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 			cm.backoff.Reset()
 			cm.setState(ConnStateConnected)
 			cm.logf("connected successfully, agent_id=%s", cm.agentID)
+			if attempts > 0 {
+				log.Printf("[agent] connected to %s after %d failed attempts", cm.config.ServerAddress, attempts)
+			}
 			if cm.onConnected != nil {
 				cm.onConnected()
 			}
@@ -167,6 +179,10 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 			return fmt.Errorf("max retries (%d) exceeded: %w", cm.config.MaxRetries, err)
 		}
 
+		if (err.Error() != lastFailure || time.Since(logged) >= repeatLogAfter) && ctx.Err() == nil {
+			lastFailure, logged = err.Error(), time.Now()
+			log.Printf("[agent] cannot connect to %s, trying again: %v", cm.config.ServerAddress, err)
+		}
 		delay := cm.backoff.Next()
 		cm.logf("connect failed (attempt %d): %v, retrying in %v", attempts, err, delay)
 
@@ -179,13 +195,22 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	}
 }
 
-// TriggerReconnect signals that a reconnection is needed.
-func (cm *ConnManager) TriggerReconnect() {
+// TriggerReconnect signals that the connection of the broken client has to be
+// replaced. It does nothing if that has happened already.
+func (cm *ConnManager) TriggerReconnect(broken *Client) {
 	select {
-	case cm.reconnectCh <- struct{}{}:
+	case cm.reconnectCh <- broken:
 	default:
 		// Already pending
 	}
+}
+
+// Run keeps a connection open until ctx ends or Close is called.
+func (cm *ConnManager) Run(ctx context.Context) {
+	if err := cm.Connect(ctx); err != nil {
+		cm.logf("connect: %v", err)
+	}
+	cm.RunReconnectLoop(ctx)
 }
 
 // RunReconnectLoop runs the reconnection loop until context is canceled.
@@ -196,8 +221,10 @@ func (cm *ConnManager) RunReconnectLoop(ctx context.Context) {
 			return
 		case <-cm.stopCh:
 			return
-		case <-cm.reconnectCh:
-			cm.handleReconnect(ctx)
+		case broken := <-cm.reconnectCh:
+			if broken == cm.Client() { // else it was replaced meanwhile
+				cm.handleReconnect(ctx)
+			}
 		}
 	}
 }
@@ -237,7 +264,7 @@ func (cm *ConnManager) doConnect(ctx context.Context) error {
 	}
 
 	// Create new client
-	client, err := NewClient(cm.config.ServerAddress, cm.config.TLS)
+	client, err := NewClient(cm.config.ServerAddress, cm.config.TLS, cm.config.Key)
 	if err != nil {
 		return fmt.Errorf("create client: %w", err)
 	}
@@ -259,21 +286,15 @@ func (cm *ConnManager) doConnect(ctx context.Context) error {
 
 	// Register
 	cm.setState(ConnStateRegistering)
-	resp, err := client.Register(ctx, cm.config.AgentInfo)
+	registerCtx, cancel := context.WithTimeout(ctx, registerTimeout)
+	defer cancel()
+	resp, err := client.Register(registerCtx, cm.config.AgentInfo)
 	if err != nil {
 		return fmt.Errorf("register: %w", err)
 	}
 
-	// Check context again before starting stream
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-
-	// Start stream
-	if err := client.StartStream(ctx); err != nil {
-		return fmt.Errorf("start stream: %w", err)
+	for _, refused := range resp.RefusedSources {
+		log.Printf("[agent] ERROR: %s; its entries wait on disk", refused)
 	}
 
 	cm.mu.Lock()

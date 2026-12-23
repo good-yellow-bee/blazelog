@@ -1,343 +1,191 @@
-# BlazeLog CLI Reference
+# Command line
 
-## Overview
+| Program | What it does |
+|---------|--------------|
+| `blazelog` | Reads log files on this machine; manages users, projects and agents of a server |
+| `blazelog-server` | The server, see [Server](#server) |
+| `blazelog-agent` | Sends log files to the server, see [Agent](#agent) |
 
-BlazeLog provides two CLI tools:
+`make build` puts all three in `build/`. The source of `blazelog` is in `cmd/blazectl`, so older texts call it `blazectl`. The server image contains `blazelog` too.
 
-- **`blazectl`** — Administrative CLI for managing users, projects, and parsing logs
-- **`blazelog-server`** — Server daemon
+`--help` after any command lists all its flags.
 
-All management commands use the default database at `./data/blazelog.db`. Use `--db <path>` to override.
-`blazectl` requires `BLAZELOG_DB_KEY` to open the encrypted database. Set `BLAZELOG_MASTER_KEY` when managing encrypted SSH credentials.
+## Commands that need the database
 
----
+`user`, `project` and `agent` work directly on the server's database file, so run them on the server's machine. The server creates the file at its first start.
 
-## User Management
-
-### List users
-
-```bash
-blazectl user list
-```
-
-Displays all users with their ID, username, email, role, and creation date.
-
-### Create user
+- `BLAZELOG_DB_KEY` must be set, to the same value as for the server.
+- `--db <path>` or `BLAZELOG_DB_PATH` names the file. Default: `/data/blazelog.db`, the path in the server image. A server started without Docker uses `./data/blazelog.db` unless its configuration says otherwise.
 
 ```bash
-blazectl user create --username <name> --email <email> [--role <role>]
+export BLAZELOG_DB_PATH=./data/blazelog.db
+blazelog user list
 ```
 
-**Flags:**
-- `--username` (required) — Username (3-50 chars, alphanumeric/underscore/dash)
-- `--email` (required) — Email address
-- `--role` — Role: `admin`, `operator`, or `viewer` (default: `viewer`)
-
-Password is prompted interactively.
-
-**Password requirements:**
-- Minimum 12 characters
-- At least 1 uppercase letter (A-Z)
-- At least 1 lowercase letter (a-z)
-- At least 1 digit (0-9)
-- At least 1 special character (!@#$%^&*...)
-
-**Example:**
+## Users
 
 ```bash
-blazectl user create --username alice --email alice@example.com --role operator
+blazelog user list
+blazelog user create --username alice --email alice@example.com --role operator
+blazelog user passwd --username alice
 ```
 
-### Change password
+- `--username`: 3 to 32 characters, starts with a letter, then letters, digits, `_` or `-`
+- `--role`: `admin`, `operator` or `viewer` (default)
+
+Both commands ask for the password twice. It needs at least 12 characters, with an uppercase letter, a lowercase letter, a digit and a special character.
+
+After `user passwd`, restart the server to end web sessions that are still open.
+
+## Projects
 
 ```bash
-blazectl user passwd --username <name>
+blazelog project list
+blazelog project create --name shop-a --description "Shop A"
+blazelog project show --name shop-a
+blazelog project update --name shop-a --new-name shop-b --description "Shop B"
 ```
 
-Prompts for new password. All existing sessions are revoked.
+`show`, `update`, `delete` and the member commands take `--id <project ID>` instead of `--name`.
 
----
-
-## Project Management
-
-### List projects
+### Members
 
 ```bash
-blazectl project list
+blazelog project members --name shop-a
+blazelog project add-member --name shop-a --username alice --role operator
+blazelog project remove-member --name shop-a --username alice
 ```
 
-Displays all projects with ID, name, description, member count, and creation date.
+`--user-id` can replace `--username`. `add-member` for an existing member changes the role. What a user may do depends on the role of the account; the role in the project is only shown in the list of members.
 
-### Create project
+## Agents
+
+An agent authenticates with its key and stores entries only in its projects. Projects are given by name or ID. Changes work at once, also for connected agents.
 
 ```bash
-blazectl project create --name <name> [--description <desc>]
+umask 077   # nobody else can read the key file
+blazelog agent create --name shop1 --project shop-a --project shop-b > blazelog-key
+blazelog agent list
+blazelog agent set-projects --name shop1 --project shop-b
+blazelog agent renew-key --name shop1 > blazelog-key
+blazelog agent remove --name shop1
 ```
 
-**Flags:**
-- `--name` (required) — Project name (unique)
-- `--description` — Optional description
+- The key is printed once, to standard output. Put it in the file that `agent.key_file` names.
+- `create --id <agent ID>` keeps the ID of an agent that already sends logs. In the other commands `--id` can replace `--name`.
+- `set-projects` replaces the whole list.
+- `remove` asks for confirmation unless `--force` is given. Entries that the agent stored stay.
 
-**Example:**
+## Deleting logs
+
+The running server deletes the logs, so these commands use its API and an admin account.
 
 ```bash
-blazectl project create --name ecommerce-prod --description "Production e-commerce platform"
+blazelog logs erase --project shop-a --text "user@example.com" --server https://logs.example.com --admin-user admin
+blazelog project delete --name shop-a --server https://logs.example.com --admin-user admin
 ```
 
-### Show project details
+`logs erase` deletes the entries of a project that contain the text in `message`, `raw`, `uri`, `fields` or `labels`; upper and lower case are the same. `project delete` deletes the project and all its entries. Both first show the number of entries and ask for confirmation.
+
+| Flag | Meaning |
+|------|---------|
+| `--server` or `BLAZELOG_SERVER` | URL of the server; `http://` only for this machine |
+| `--admin-user` or `BLAZELOG_USERNAME` | Admin account; the password is asked for, or read from `BLAZELOG_PASSWORD` |
+| `--ca-file` | CA certificate, when the server's certificate is not from a public CA |
+| `--force` | No confirmation |
+| `--project-id` (`logs erase`), `--id` (`project delete`) | Project ID instead of the name |
+| `--skip-logs` (`project delete`) | Deletes only the project's record, directly in the database file. Its logs can then no longer be erased before their retention ends |
+
+Entries that an agent or the server still holds and stores later are not covered: run `logs erase` again after a minute, or once an agent that was offline is connected again.
+
+## Reading log files
+
+These commands need no server.
+
+### parse
 
 ```bash
-blazectl project show --name <name>
-blazectl project show --id <uuid>
+blazelog parse auto /var/log/nginx/access.log
+blazelog parse magento /var/www/magento/var/log/system.log --limit 10 -o json
 ```
 
-Displays project ID, name, description, member count, and timestamps.
+`parse <format> <file>` reads one file. Formats: `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, or `auto` to detect it from the first line.
 
-### Update project
+| Flag | Meaning |
+|------|---------|
+| `--limit`, `-n` | Stop after this many entries (default 0: no limit) |
+| `--line-numbers=false` | No line numbers in the table |
+
+### tail
 
 ```bash
-blazectl project update --name <name> [--new-name <new>] [--description <desc>]
-blazectl project update --id <uuid> [--new-name <new>] [--description <desc>]
+blazelog tail /var/log/nginx/access.log
+blazelog tail '/var/log/nginx/*.log' --parser auto
 ```
 
-**Flags:**
-- `--name` or `--id` — Identify the project
-- `--new-name` — New project name
-- `--description` — New description
+Prints new lines until Ctrl+C.
 
-### Delete project
+| Flag | Meaning |
+|------|---------|
+| `--follow=false` | Print what the files contain and exit |
+| `--parser`, `-p` | Parse the lines, with a format from the list above; without it they are printed as they are |
+| `--show-file=false` | With several files: no file name before each line |
+
+### analyze
 
 ```bash
-blazectl project delete --name <name>
-blazectl project delete --id <uuid> --force
+blazelog analyze '/var/log/nginx/*.log' --from 2026-01-01 --to 2026-01-31
+blazelog analyze '/var/log/nginx/*.log' --export csv --export-to report.csv
 ```
 
-**Flags:**
-- `--force` — Skip confirmation prompt
+Counts entries by level and type.
 
-Deleting a project removes all memberships. Alerts and other resources have their project association cleared.
+| Flag | Meaning |
+|------|---------|
+| `--from`, `--to` | Date (`YYYY-MM-DD`, the last day included) or RFC 3339 time |
+| `--parser`, `-p` | Format (default `auto`) |
+| `--export` | `json` or `csv`, to standard output or to the file in `--export-to` |
+| `--limit`, `-n` | Entries per file (default 0: no limit) |
+| `--workers` | Files read at the same time (default 0: chosen automatically) |
 
----
+`-o table|json|plain` sets the output of `parse`, `tail` and `analyze`; the other commands ignore it.
 
-## Project Member Management
-
-### List members
+## Certificates
 
 ```bash
-blazectl project members --name <name>
-blazectl project members --id <uuid>
+blazelog ca init --output-dir ca
+blazelog cert server --ca-dir ca --name server --out server --hosts logs.example.com,10.0.0.1
+blazelog cert agent --ca-dir ca --name agent1 --out agent
 ```
 
-Displays user ID, username, email, and role for each member.
+`ca init` overwrites a CA that is already in the directory; certificates signed by the old one do not work with the new one. `--valid-days` sets the validity: 3650 days for the CA and 365 for certificates by default. `localhost` is always included in a server certificate. See [the mTLS guide](guides/mtls.md).
 
-### Add or update member
+## Server
 
 ```bash
-blazectl project add-member --name <project> --username <user> --role <role>
-blazectl project add-member --id <project-id> --user-id <user-id> --role <role>
+blazelog-server -c server.yaml
+blazelog-server health -c server.yaml
 ```
 
-**Flags:**
-- `--name` or `--id` — Identify the project
-- `--username` or `--user-id` — Identify the user
-- `--role` — Role: `admin`, `operator`, or `viewer` (default: `viewer`)
+| Flag | Meaning |
+|------|---------|
+| `--config`, `-c` | Configuration file; without it the defaults apply |
+| `--profile`, `-p` | Loads `configs/server-<profile>.yaml` instead; not together with `--config` |
+| `--address`, `-a` | gRPC address for agents, overrides the configuration (default `:9443`) |
+| `--verbose`, `-v` | More output |
 
-If the user is already a member, their role is updated (upsert behavior).
+`health` prints `healthy` and exits with 0 when the server on this machine is ready, otherwise with 1. `--url` checks another address. Settings and environment variables: [CONFIGURATION.md](CONFIGURATION.md).
 
-**Example:**
+## Agent
 
 ```bash
-blazectl project add-member --name ecommerce-prod --username alice --role admin
+blazelog-agent -c agent.yaml
 ```
 
-### Remove member
+| Flag | Meaning |
+|------|---------|
+| `--config`, `-c` | Configuration file (default `agent.yaml`) |
+| `--server`, `-s` | Server address, overrides the configuration |
+| `--verbose`, `-v` | More output |
 
-```bash
-blazectl project remove-member --name <project> --username <user>
-blazectl project remove-member --id <project-id> --user-id <user-id>
-```
-
----
-
-## SSH Connection Management
-
-SSH connections allow the server to pull logs from remote servers.
-
-### List connections
-
-```bash
-blazectl ssh list
-blazectl ssh list --project <name>
-```
-
-Displays all SSH connections with ID, name, host, port, status, and project.
-
-### Create connection
-
-```bash
-blazectl ssh create --name <name> --host <host> --user <user> --project <project> [flags]
-```
-
-**Flags:**
-- `--name` (required) — Connection name (unique)
-- `--host` (required) — SSH host address
-- `--port` — SSH port (default: 22)
-- `--user` (required) — SSH username
-- `--key-file` — Path to private key file
-- `--project` (required) — Project name
-
-If `--key-file` is provided, prompts for passphrase. Otherwise prompts for password.
-
-**Example:**
-
-```bash
-blazectl ssh create --name prod-web --host web.example.com --user loguser --project myapp
-blazectl ssh create --name prod-web --host web.example.com:2222 --user loguser --project myapp --key-file ~/.ssh/id_ed25519
-```
-
-### Show connection details
-
-```bash
-blazectl ssh show --name <name>
-blazectl ssh show --id <uuid>
-```
-
-Displays connection ID, name, type, host, port, user, status, project, and timestamps.
-
-### Test connection
-
-```bash
-blazectl ssh test --name <name>
-blazectl ssh test --id <uuid>
-```
-
-Attempts to connect via SSH and updates the connection status.
-
-### Delete connection
-
-```bash
-blazectl ssh delete --name <name>
-blazectl ssh delete --id <uuid> --force
-```
-
-**Flags:**
-- `--force` — Skip confirmation prompt
-
----
-
-## Log Parsing
-
-### Parse log files
-
-```bash
-blazectl parse <format> <file> [flags]
-```
-
-**Formats:** `nginx`, `apache`, `magento`, `prestashop`, `wordpress`, `syslog`, `json`, `auto`
-
-**Flags:**
-- `--output`, `-o` — Output format: `table`, `json`, `plain`
-- `--verbose`, `-v` — Verbose output
-
-**Examples:**
-
-```bash
-# Auto-detect format
-blazectl parse auto /var/log/nginx/access.log
-
-# Specific parser with JSON output
-blazectl parse nginx /var/log/nginx/access.log -o json
-
-# Parse multiple files
-blazectl parse magento /var/www/magento/var/log/*.log
-```
-
-### Tail log files
-
-```bash
-blazectl tail <file> [flags]
-```
-
-**Flags:**
-- `--follow`, `-f` — Follow file for new entries
-- `--lines`, `-n` — Number of lines to show (default: 10)
-- `--format` — Parser type (default: auto)
-
----
-
-## Certificate Management
-
-### Initialize CA
-
-```bash
-blazectl ca init
-```
-
-Creates a new Certificate Authority for mTLS.
-
-### Generate server certificate
-
-```bash
-blazectl cert server --output <dir> --cn <common-name> [--san <SANs>]
-```
-
-### Generate agent certificate
-
-```bash
-blazectl cert agent --name <agent-name> --output <dir>
-```
-
----
-
-## Global Options
-
-All commands support:
-
-| Flag | Short | Description |
-|------|-------|-------------|
-| `--verbose` | `-v` | Enable verbose output |
-| `--output` | `-o` | Output format: `table`, `json`, `plain` |
-| `--db` | | Database path (default: `./data/blazelog.db`) |
-
----
-
-## Environment Variables
-
-| Variable | Description | Required |
-|----------|-------------|----------|
-| `BLAZELOG_MASTER_KEY` | Encryption key for server | Server only |
-| `BLAZELOG_JWT_SECRET` | JWT signing secret | Server only |
-| `BLAZELOG_CSRF_SECRET` | CSRF protection (enables Web UI) | Optional |
-| `BLAZELOG_WEB_UI_ENABLED` | Set to `false` to disable Web UI | Optional (default: `true`) |
-
----
-
-## Examples
-
-### Initial setup
-
-```bash
-# Start server
-export BLAZELOG_MASTER_KEY=$(openssl rand -base64 32)
-export BLAZELOG_JWT_SECRET=$(openssl rand -base64 32)
-export BLAZELOG_CSRF_SECRET=$(openssl rand -base64 32)
-./blazelog-server
-
-# Create admin user
-blazectl user create --username admin --email admin@example.com --role admin
-
-# Create project and add members
-blazectl project create --name myapp --description "My Application"
-blazectl project add-member --name myapp --username admin --role admin
-```
-
-### API-only mode (no Web UI)
-
-```bash
-export BLAZELOG_WEB_UI_ENABLED=false
-./blazelog-server
-
-# Manage via CLI only
-blazectl user list
-blazectl project list
-```
+All three programs have the command `version`.

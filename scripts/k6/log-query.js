@@ -42,7 +42,7 @@ export const options = {
     },
   },
   thresholds: {
-    'query_latency': ['p(95)<100'],      // 95% under 100ms (target from PLAN.md)
+    'query_latency': ['p(95)<100'],      // 95% under 100ms (goal)
     'export_latency': ['p(95)<500'],     // Export under 500ms
     http_req_failed: ['rate<0.01'],      // Error rate under 1%
   },
@@ -135,7 +135,7 @@ function testTimeRangeQueries(data) {
     ? { 'Authorization': `Bearer ${data.token}` }
     : {};
 
-  // Query last 24 hours (target metric from PLAN.md)
+  // Query last 24 hours
   const now = new Date();
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
@@ -150,7 +150,7 @@ function testTimeRangeQueries(data) {
   const latency = Date.now() - start;
   queryLatency.add(latency);
 
-  // Check against PLAN.md target: <100ms for last 24h queries
+  // Goal: under 100ms for last 24h queries
   check(res, {
     'time range query status 200': (r) => r.status === 200,
     'time range query under 100ms': () => latency < 100,

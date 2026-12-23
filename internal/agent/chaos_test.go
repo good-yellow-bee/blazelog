@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"google.golang.org/grpc"
 )
@@ -176,12 +175,13 @@ func TestConnManagerReconnect(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     500 * time.Millisecond,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 	cm.SetVerbose(true)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -219,13 +219,14 @@ func TestConnManagerRetry(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 50 * time.Millisecond,
 		MaxBackoff:     200 * time.Millisecond,
 		MaxRetries:     3,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -268,97 +269,6 @@ func TestBackoffProgression(t *testing.T) {
 	}
 }
 
-// TestBufferOnDisconnect tests that entries are buffered when disconnected.
-func TestBufferOnDisconnect(t *testing.T) {
-	dir := t.TempDir()
-
-	cfg := buffer.Config{
-		Dir:       dir,
-		MaxSize:   10 * 1024 * 1024,
-		SyncEvery: 1,
-	}
-
-	buf, err := buffer.NewDiskBuffer(cfg)
-	if err != nil {
-		t.Fatalf("NewDiskBuffer: %v", err)
-	}
-	defer buf.Close()
-
-	// Write entries while "disconnected"
-	entries := []*blazelogv1.LogEntry{
-		{Message: "entry 1"},
-		{Message: "entry 2"},
-		{Message: "entry 3"},
-	}
-
-	if err := buf.Write(entries); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-
-	// Verify buffered
-	if buf.Len() != 3 {
-		t.Errorf("expected 3 buffered entries, got %d", buf.Len())
-	}
-
-	// Simulate reconnect and replay
-	read, err := buf.Read(10)
-	if err != nil {
-		t.Fatalf("Read: %v", err)
-	}
-
-	if len(read) != 3 {
-		t.Errorf("expected 3 entries on replay, got %d", len(read))
-	}
-
-	// Buffer should be empty after replay
-	if buf.Len() != 0 {
-		t.Errorf("expected 0 buffered entries after replay, got %d", buf.Len())
-	}
-}
-
-// TestBufferPersistence tests that buffer survives restart.
-func TestBufferPersistence(t *testing.T) {
-	dir := t.TempDir()
-
-	cfg := buffer.Config{
-		Dir:       dir,
-		MaxSize:   10 * 1024 * 1024,
-		SyncEvery: 1,
-	}
-
-	// Write entries
-	buf1, err := buffer.NewDiskBuffer(cfg)
-	if err != nil {
-		t.Fatalf("NewDiskBuffer: %v", err)
-	}
-
-	entries := []*blazelogv1.LogEntry{
-		{Message: "persistent 1"},
-		{Message: "persistent 2"},
-	}
-	if err := buf1.Write(entries); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-	buf1.Close()
-
-	// "Restart" - reopen buffer
-	buf2, err := buffer.NewDiskBuffer(cfg)
-	if err != nil {
-		t.Fatalf("NewDiskBuffer reopen: %v", err)
-	}
-	defer buf2.Close()
-
-	// Verify entries persisted
-	if buf2.Len() != 2 {
-		t.Errorf("expected 2 entries after restart, got %d", buf2.Len())
-	}
-
-	read, _ := buf2.Read(2)
-	if len(read) != 2 || read[0].Message != "persistent 1" {
-		t.Error("entries not persisted correctly")
-	}
-}
-
 // TestHeartbeatMissedCount tests heartbeat failure tracking.
 func TestHeartbeatMissedCount(t *testing.T) {
 	server := newChaosServer(t)
@@ -371,12 +281,13 @@ func TestHeartbeatMissedCount(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     500 * time.Millisecond,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -418,46 +329,6 @@ func TestHeartbeatMissedCount(t *testing.T) {
 	}
 }
 
-// TestGracefulShutdown tests clean shutdown with buffered entries.
-func TestGracefulShutdown(t *testing.T) {
-	dir := t.TempDir()
-
-	cfg := buffer.Config{
-		Dir:       dir,
-		MaxSize:   10 * 1024 * 1024,
-		SyncEvery: 1,
-	}
-
-	buf, err := buffer.NewDiskBuffer(cfg)
-	if err != nil {
-		t.Fatalf("NewDiskBuffer: %v", err)
-	}
-
-	// Write entries
-	entries := []*blazelogv1.LogEntry{
-		{Message: "shutdown test"},
-	}
-	if err := buf.Write(entries); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-
-	// Close buffer
-	if err := buf.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	// Reopen and verify
-	buf2, err := buffer.NewDiskBuffer(cfg)
-	if err != nil {
-		t.Fatalf("Reopen: %v", err)
-	}
-	defer buf2.Close()
-
-	if buf2.Len() != 1 {
-		t.Errorf("expected 1 entry after restart, got %d", buf2.Len())
-	}
-}
-
 // TestStreamDisconnectTriggersBuffer tests that stream disconnect triggers buffering.
 func TestStreamDisconnectTriggersBuffer(t *testing.T) {
 	server := newChaosServer(t)
@@ -470,12 +341,13 @@ func TestStreamDisconnectTriggersBuffer(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     500 * time.Millisecond,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -490,11 +362,14 @@ func TestStreamDisconnectTriggersBuffer(t *testing.T) {
 		t.Fatal("no client")
 	}
 
-	// Send a batch - should succeed
-	batch := []*blazelogv1.LogEntry{
-		{Message: "test entry 1"},
+	stream, err := client.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := client.SendBatch(ctx, batch); err != nil {
+
+	// Send a batch - should succeed
+	batch := marshalEntries(t, &blazelogv1.LogEntry{Message: "test entry 1"})
+	if _, err := stream.Send("", batch); err != nil {
 		t.Errorf("first batch should succeed, got %v", err)
 	}
 

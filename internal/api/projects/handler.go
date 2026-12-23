@@ -1,7 +1,9 @@
 package projects
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -34,6 +36,15 @@ const (
 	errCodeConflict         = "CONFLICT"
 	errCodeForbidden        = "FORBIDDEN"
 	errCodeInternalError    = "INTERNAL_ERROR"
+)
+
+// countTimeout keeps a storage that stopped answering from holding the delete window.
+const countTimeout = 30 * time.Second
+
+// Error codes of LogCount when log storage is missing or down.
+const (
+	ErrCodeLogStorageNotConfigured = "LOG_STORAGE_NOT_CONFIGURED"
+	ErrCodeLogStorageUnavailable   = "LOG_STORAGE_UNAVAILABLE"
 )
 
 func jsonError(w http.ResponseWriter, status int, code, message string) {
@@ -81,11 +92,16 @@ type ProjectUserResponse struct {
 }
 
 type Handler struct {
-	storage storage.Storage
+	storage    storage.Storage
+	logStorage storage.LogStorage
 }
 
 func NewHandler(store storage.Storage) *Handler {
 	return &Handler{storage: store}
+}
+
+func NewHandlerWithLogStorage(store storage.Storage, logStore storage.LogStorage) *Handler {
+	return &Handler{storage: store, logStorage: logStore}
 }
 
 // Request types
@@ -295,6 +311,16 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.logStorage != nil {
+		deleted, err := h.logStorage.Logs().DeleteByProject(ctx, id)
+		if err != nil {
+			log.Printf("delete project logs error after %d deleted: %v", deleted, err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, deleteLogsFailure(deleted))
+			return
+		}
+		log.Printf("deleted %d logs for project %s (%s)", deleted, project.Name, project.ID)
+	}
+
 	if err := h.storage.Projects().Delete(ctx, id); err != nil {
 		log.Printf("delete project error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
@@ -303,6 +329,142 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("project deleted: %s (%s)", project.Name, project.ID)
 	jsonNoContent(w)
+}
+
+// deleteLogsFailure tells an admin what is known to be gone although the request failed.
+func deleteLogsFailure(deleted int64) string {
+	if deleted == 0 {
+		return "failed to delete project logs, some may be deleted already; see the server log"
+	}
+	return fmt.Sprintf("%d log entries deleted, but the summary tables were not corrected, and repeating this does not correct them; see the server log", deleted)
+}
+
+// LogCountResponse reports how many logs belong to a project.
+type LogCountResponse struct {
+	ProjectID string `json:"project_id"`
+	Count     int64  `json:"count"`
+}
+
+// EraseLogsRequest requests counting or deleting logs matching text within a project.
+type EraseLogsRequest struct {
+	Text    string `json:"text"`
+	Confirm bool   `json:"confirm"`
+}
+
+// EraseLogsResponse reports the preview or result of erasing matching logs.
+type EraseLogsResponse struct {
+	ProjectID string `json:"project_id"`
+	Text      string `json:"text"`
+	Matching  int64  `json:"matching"`
+	Deleted   int64  `json:"deleted"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+// LogCount returns the number of logs stored for a project (admin only).
+func (h *Handler) LogCount(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if id == "" {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "project id required")
+		return
+	}
+
+	ctx := r.Context()
+	project, err := h.storage.Projects().GetByID(ctx, id)
+	if err != nil {
+		log.Printf("project log count error: get: %v", err)
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
+	}
+	if project == nil {
+		jsonError(w, http.StatusNotFound, errCodeNotFound, "project not found")
+		return
+	}
+
+	if h.logStorage == nil {
+		jsonError(w, http.StatusServiceUnavailable, ErrCodeLogStorageNotConfigured, "log storage is not configured")
+		return
+	}
+	countCtx, cancel := context.WithTimeout(ctx, countTimeout)
+	defer cancel()
+	count, err := h.logStorage.Logs().CountByProject(countCtx, id)
+	if err != nil {
+		log.Printf("project log count error: %v", err)
+		if !storage.Reachable(ctx, h.logStorage) {
+			jsonError(w, http.StatusServiceUnavailable, ErrCodeLogStorageUnavailable, "log storage cannot be reached, try again later")
+			return
+		}
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
+	}
+
+	jsonOK(w, &LogCountResponse{ProjectID: id, Count: count})
+}
+
+// EraseLogs previews or deletes logs matching a searched text within a project (admin only).
+func (h *Handler) EraseLogs(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if id == "" {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "project id required")
+		return
+	}
+
+	var req EraseLogsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "invalid request body")
+		return
+	}
+	req.Text = strings.TrimSpace(req.Text)
+	if req.Text == "" {
+		jsonError(w, http.StatusBadRequest, errCodeValidationFailed, "text is required")
+		return
+	}
+
+	ctx := r.Context()
+	project, err := h.storage.Projects().GetByID(ctx, id)
+	if err != nil {
+		log.Printf("erase project logs error: get: %v", err)
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
+	}
+	if project == nil {
+		jsonError(w, http.StatusNotFound, errCodeNotFound, "project not found")
+		return
+	}
+	if h.logStorage == nil {
+		jsonError(w, http.StatusServiceUnavailable, errCodeInternalError, "log storage is not configured")
+		return
+	}
+
+	if !req.Confirm {
+		count, err := h.logStorage.Logs().CountByProjectText(ctx, id, req.Text)
+		if err != nil {
+			log.Printf("erase project logs preview error: %v", err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+			return
+		}
+		jsonOK(w, &EraseLogsResponse{
+			ProjectID: id,
+			Text:      req.Text,
+			Matching:  count,
+			Confirmed: false,
+		})
+		return
+	}
+
+	deleted, err := h.logStorage.Logs().DeleteByProjectText(ctx, id, req.Text)
+	if err != nil {
+		log.Printf("erase project logs delete error after %d deleted: %v", deleted, err)
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, deleteLogsFailure(deleted))
+		return
+	}
+	log.Printf("erased %d matching logs in project %s (%s)", deleted, project.Name, project.ID)
+	jsonOK(w, &EraseLogsResponse{
+		ProjectID: id,
+		Text:      req.Text,
+		Matching:  deleted,
+		Deleted:   deleted,
+		Confirmed: true,
+	})
 }
 
 // GetUsers returns users in a project.

@@ -753,12 +753,12 @@ func TestWordPressPHPLevelParsing(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			level, msg := parseWordPressPHPLevel(tt.input)
+			level, msg := parsePHPLevel(tt.input)
 			if level != tt.level {
-				t.Errorf("parseWordPressPHPLevel(%q) level = %v, want %v", tt.input, level, tt.level)
+				t.Errorf("parsePHPLevel(%q) level = %v, want %v", tt.input, level, tt.level)
 			}
 			if msg != tt.cleanedMsg {
-				t.Errorf("parseWordPressPHPLevel(%q) msg = %q, want %q", tt.input, msg, tt.cleanedMsg)
+				t.Errorf("parsePHPLevel(%q) msg = %q, want %q", tt.input, msg, tt.cleanedMsg)
 			}
 		})
 	}
@@ -829,5 +829,48 @@ func TestWordPressParser_MonthParsing(t *testing.T) {
 				t.Errorf("month = %v, want %v", entry.Timestamp.Month(), m.expected)
 			}
 		})
+	}
+}
+
+func TestPHPLocation(t *testing.T) {
+	tests := []struct{ message, file, line string }{
+		{"Uncaught Exception: x in /srv/a.php:3", "/srv/a.php", "3"},
+		{"Undefined variable $x in /srv/a.php on line 7", "/srv/a.php", "7"},
+		{"Uncaught Exception: x in /srv/zażółć gęślą/jaźń.php:3", "/srv/zażółć gęślą/jaźń.php", "3"},
+		{"Undefined variable $x in /srv/my shop/a.php on line 7", "/srv/my shop/a.php", "7"},
+		{`Uncaught Exception: x in C:\my shop\a.php:3`, `C:\my shop\a.php`, "3"},
+		{"cannot read in /srv/a.txt, failed in /srv/my shop/b.php:4", "/srv/my shop/b.php", "4"},
+		{"no place in this text.php", "", ""},
+		{"disk full in /srv/data, reported by /srv/b.php:3", "", ""},
+		{"failed in /srv/a.php:3, retry of /srv/b.php:9", "/srv/a.php", "3"},
+		{"failed in /srv/a.php on line 3, retry of /srv/b.php:9", "/srv/a.php", "3"},
+		{"no stock in /srv/data for the item, see b.php:3", "", ""},
+		{"Uncaught Exception: cannot read in /srv/old.php:8 in /srv/my shop/a.php:3", "/srv/my shop/a.php", "3"},
+		{"Too few arguments to function f(), 0 passed in /srv/b.php on line 5 and exactly 1 expected in /srv/a.php:9", "/srv/a.php", "9"},
+		{"Undefined variable $x in /srv/a.php on line 7, referer: http://localhost/", "/srv/a.php", "7"},
+		{"stock in the shop index.php:3", "", ""},
+	}
+	for _, tt := range tests {
+		entry, err := NewWordPressParser(nil).Parse("[23-Dec-2026 10:00:00 UTC] PHP Fatal error:  " + tt.message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file, line := entry.GetFieldString("php_file"), entry.GetFieldString("php_line"); file != tt.file || line != tt.line {
+			t.Errorf("%s: got %q:%q", tt.message, file, line)
+		}
+	}
+}
+
+// Without WP_DEBUG_LOG the errors of WordPress are in the log of PHP.
+func TestPHPLogWithWordPressDatabaseError(t *testing.T) {
+	const text = "WordPress database error Unknown column 'a' in 'SELECT' for query SELECT a"
+	for _, line := range []string{"[23-Dec-2026 10:00:00 UTC] " + text, "NOTICE: PHP message: " + text} {
+		entry, err := NewPHPParser(nil).Parse(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entry.Level != models.LevelError || entry.Message != text {
+			t.Errorf("got %s %q", entry.Level, entry.Message)
+		}
 	}
 }

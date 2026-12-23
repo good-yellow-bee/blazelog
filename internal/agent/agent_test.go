@@ -12,6 +12,7 @@ import (
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestToProtoLogLevel(t *testing.T) {
@@ -43,6 +44,9 @@ func TestToProtoLogType(t *testing.T) {
 		want  blazelogv1.LogType
 	}{
 		{models.LogTypeNginx, blazelogv1.LogType_LOG_TYPE_NGINX},
+		{models.LogTypeShopware, blazelogv1.LogType_LOG_TYPE_SHOPWARE},
+		{models.LogTypePHP, blazelogv1.LogType_LOG_TYPE_PHP},
+		{models.LogTypeWooCommerce, blazelogv1.LogType_LOG_TYPE_WOOCOMMERCE},
 		{models.LogTypeApache, blazelogv1.LogType_LOG_TYPE_APACHE},
 		{models.LogTypeMagento, blazelogv1.LogType_LOG_TYPE_MAGENTO},
 		{models.LogTypePrestaShop, blazelogv1.LogType_LOG_TYPE_PRESTASHOP},
@@ -107,31 +111,6 @@ func TestToProtoLogEntryNil(t *testing.T) {
 	}
 }
 
-func TestStringToLogType(t *testing.T) {
-	tests := []struct {
-		input string
-		want  models.LogType
-	}{
-		{"nginx", models.LogTypeNginx},
-		{"nginx-access", models.LogTypeNginx},
-		{"nginx-error", models.LogTypeNginx},
-		{"apache", models.LogTypeApache},
-		{"magento", models.LogTypeMagento},
-		{"prestashop", models.LogTypePrestaShop},
-		{"wordpress", models.LogTypeWordPress},
-		{"unknown", models.LogTypeUnknown},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := stringToLogType(tt.input)
-			if got != tt.want {
-				t.Errorf("stringToLogType(%v) = %v, want %v", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestCollector(t *testing.T) {
 	// Create temp directory and log file
 	tmpDir := t.TempDir()
@@ -150,7 +129,7 @@ func TestCollector(t *testing.T) {
 		Path:   logFile,
 		Follow: false,
 	}
-	collector, err := NewCollector(src, map[string]string{"test": "true"})
+	collector, err := NewCollector(&src, map[string]string{"test": "true"}, nil)
 	if err != nil {
 		t.Fatalf("NewCollector: %v", err)
 	}
@@ -187,7 +166,7 @@ func TestCollectorUnknownParser(t *testing.T) {
 		Type: "nonexistent-parser-type",
 		Path: "/tmp/test.log",
 	}
-	_, err := NewCollector(src, nil)
+	_, err := NewCollector(&src, nil, nil)
 	if err == nil {
 		t.Fatal("expected error for unknown parser type")
 	}
@@ -250,7 +229,7 @@ func TestClientRegister(t *testing.T) {
 	defer server.Stop()
 
 	// Create client
-	client, err := NewClient(lis.Addr().String(), nil)
+	client, err := NewClient(lis.Addr().String(), nil, Key{Value: "k"})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -283,6 +262,19 @@ func TestClientRegister(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timeout waiting for registration")
 	}
+}
+
+func marshalEntries(t *testing.T, entries ...*blazelogv1.LogEntry) [][]byte {
+	t.Helper()
+	var out [][]byte
+	for _, entry := range entries {
+		data, err := proto.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, data)
+	}
+	return out
 }
 
 func TestClientSendBatch(t *testing.T) {
@@ -320,24 +312,28 @@ func TestClientSendBatch(t *testing.T) {
 	}
 
 	// Start stream
-	if err := client.StartStream(ctx); err != nil {
-		t.Fatalf("StartStream: %v", err)
+	stream, err := client.OpenStream(ctx)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
 	}
 
 	// Send batch
-	entries := []*blazelogv1.LogEntry{
-		{Message: "test log 1"},
-		{Message: "test log 2"},
-	}
-	if err := client.SendBatch(ctx, entries); err != nil {
-		t.Fatalf("SendBatch: %v", err)
+	entries := marshalEntries(t, &blazelogv1.LogEntry{Message: "test log 1"}, &blazelogv1.LogEntry{Message: "test log 2"})
+	if _, err := stream.Send("shop-a", entries); err != nil {
+		t.Fatalf("Send: %v", err)
 	}
 
 	// Verify batch was received
 	select {
 	case batch := <-mockServer.batches:
+		if batch.ProjectId != "shop-a" {
+			t.Errorf("project = %q, want shop-a", batch.ProjectId)
+		}
 		if len(batch.Entries) != 2 {
 			t.Errorf("batch size = %d, want 2", len(batch.Entries))
+		}
+		if batch.AgentId != "test-agent" || batch.Sequence != 1 {
+			t.Errorf("agent %q, sequence %d, want test-agent and 1", batch.AgentId, batch.Sequence)
 		}
 		if batch.Entries[0].Message != "test log 1" {
 			t.Errorf("entry 0 message = %v, want 'test log 1'", batch.Entries[0].Message)
@@ -352,6 +348,7 @@ func TestAgentConfig(t *testing.T) {
 		ID:            "test-id",
 		Name:          "test-agent",
 		ServerAddress: "localhost:9443",
+		BufferDir:     t.TempDir(),
 		Sources: []SourceConfig{
 			{Name: "test", Type: "nginx", Path: "/var/log/test.log"},
 		},
@@ -361,6 +358,7 @@ func TestAgentConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	defer closeLanes(agent.lanes)
 
 	// Check defaults
 	if agent.config.BatchSize != 100 {
