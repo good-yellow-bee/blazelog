@@ -175,8 +175,8 @@ var (
 )
 
 func sameMonologContextOnly(rest string, size int, row *Row, personal func(Masked) bool) string {
-	rest = strings.TrimLeft(rest, " \t")
-	if strings.TrimSpace(rest) == "" {
+	rest = strings.TrimLeft(rest, " \t\r\n")
+	if rest == "" {
 		if row.Fields["context"] != nil || row.Fields["extra"] != nil {
 			return "a context that is not in the log"
 		}
@@ -190,8 +190,8 @@ func sameMonologContextOnly(rest string, size int, row *Row, personal func(Maske
 }
 
 func sameMonologRest(text string, from, size int, row *Row, personal func(Masked) bool) (string, bool) {
-	rest := strings.TrimLeft(text[from:], " \t")
-	if strings.TrimSpace(rest) == "" {
+	rest := strings.TrimLeft(text[from:], " \t\r\n")
+	if rest == "" {
 		if row.Trace != "" {
 			return "a trace that is not in the log", true
 		}
@@ -207,11 +207,11 @@ func sameMonologRest(text string, from, size int, row *Row, personal func(Masked
 	if !ok {
 		return fmt.Sprintf("left out: %.120q", rest), true
 	}
+	wantTrace := monologExpectedTrace(wantCtx, after)
 	// Oversized entry cut inside context/extra: parser drops context/extra and keeps is_exception.
 	cutInContext := size > maxText && row.Fields["context"] == nil && row.Fields["extra"] == nil
 	if cutInContext {
 		if trace, cut := cutMark(row.Trace); cut {
-			wantTrace := monologExpectedTrace(wantCtx, after)
 			if wantTrace == "" {
 				return "the trace differs from the log", true
 			}
@@ -222,14 +222,18 @@ func sameMonologRest(text string, from, size int, row *Row, personal func(Masked
 			})
 			return problem, true
 		}
-		if row.Trace == "" && row.Fields["is_exception"] == true {
+		if row.Trace != "" && wantTrace != "" &&
+			match(wantTrace, 0, row.Trace, personal, func(end int) bool { return end == len(wantTrace) }) {
+			return "", true
+		}
+		if row.Trace == "" && row.Fields["is_exception"] == true &&
+			(wantTrace == "" || monologTraceAfterCut(text, wantTrace)) {
 			return "", true
 		}
 	}
 	if problem := checkMonologFields(wantCtx, wantExtra, size, row, personal); problem != "" {
 		return problem, true
 	}
-	wantTrace := monologExpectedTrace(wantCtx, after)
 	if wantTrace == "" {
 		if row.Trace != "" {
 			return "a trace that is not in the log", true
@@ -250,6 +254,15 @@ func sameMonologRest(text string, from, size int, row *Row, personal func(Masked
 		return problem == ""
 	})
 	return problem, true
+}
+
+func monologTraceAfterCut(text, wantTrace string) bool {
+	head, _, _ := strings.Cut(wantTrace, "\n")
+	if head == "" {
+		return true
+	}
+	at := strings.Index(text, head)
+	return at < 0 || at > maxText/2
 }
 
 func checkMonologFields(wantCtx, wantExtra any, _ int, row *Row, personal func(Masked) bool) string {
@@ -351,7 +364,7 @@ func notEmptyJSON(v any) bool {
 
 func monologExpectedTrace(ctx any, after []string) string {
 	if len(after) > 0 && monologTraceStart.MatchString(strings.Join(after, "\n")) {
-		return strings.TrimSpace(strings.Join(after, "\n"))
+		return strings.TrimRight(strings.Join(after, "\n"), "\r\n")
 	}
 	var lines []string
 	if m, ok := ctx.(map[string]any); ok {
@@ -370,7 +383,7 @@ func monologExpectedTrace(ctx any, after []string) string {
 	if len(after) > 0 {
 		lines = append(lines, after...)
 	}
-	return strings.TrimSpace(strings.Join(lines, "\n"))
+	return strings.TrimRight(strings.Join(lines, "\n"), "\r\n")
 }
 
 func checkMonologCut(stored string, size, unescapedMissing, rawRestLen int) string {

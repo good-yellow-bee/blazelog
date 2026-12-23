@@ -198,6 +198,36 @@ func TestSameShownMonolog(t *testing.T) {
 				Fields:  map[string]any{"context": map[string]any{"exception": excMasked}},
 			},
 		},
+		{
+			name:    "shopware lost early trace in oversized entry",
+			written: prefix + message + ` {"exception":"[object] (RuntimeException(code: 0): x at /srv/a.php:10)\n[stacktrace]\n#0 /srv/a.php(10): f()\n` + strings.Repeat("a", 70000) + `"} []`,
+			row: Row{
+				Type:    "shopware",
+				Message: masked,
+				Fields:  map[string]any{"is_exception": true},
+			},
+			want: "context differs",
+		},
+		{
+			name:    "shopware cut behind exception keeps full trace",
+			written: prefix + message + ` {"exception":"` + strings.ReplaceAll(excVal, "\n", `\n`) + `","extra_pad":"` + strings.Repeat("x", 70000) + `"} []`,
+			row: Row{
+				Type:    "shopware",
+				Message: masked,
+				Trace:   prevTrace,
+				Fields:  map[string]any{"is_exception": true},
+			},
+		},
+		{
+			name:    "shopware context on next line and indented trace",
+			written: prefix + "BLZ-a-0000005 one\n {\"id\":7} []\n  #0 /srv/c.php(1): f()",
+			row: Row{
+				Type:    "shopware",
+				Message: "BLZ-a-0000005 one",
+				Trace:   "  #0 /srv/c.php(1): f()",
+				Fields:  map[string]any{"context": map[string]any{"id": 7.0}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
