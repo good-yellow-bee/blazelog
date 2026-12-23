@@ -27,9 +27,6 @@ sources:
     # project_id: ""  # needed for each source when the agent has several projects
 
   # More examples. A missing file is waited for.
-  # - name: "nginx-error"
-  #   type: "nginx-error"
-  #   path: "/var/log/app/error.log"
   # - name: "magento-system"
   #   type: "magento"
   #   path: "/var/log/app/system.log"
@@ -42,6 +39,10 @@ sources:
   # - name: "apache-access"
   #   type: "apache"
   #   path: "/var/log/app/apache-access.log"
+  # - name: "nginx-error"
+  #   type: "nginx-error"
+  #   path: "/var/log/app/error.log"
+  #   timezone: "Europe/Warsaw"  # zone of times that do not name one (default: UTC)
 
 labels:
   environment: "production"

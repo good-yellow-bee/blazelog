@@ -34,11 +34,6 @@ sources:
     path: "/var/log/nginx/access.log"
     # start_at: "beginning"
 
-  - name: "nginx-error"
-    type: "nginx-error"
-    path: "/var/log/nginx/error.log"
-    # timezone: "Europe/Warsaw"
-
   # More examples. A missing file is waited for.
   # - name: "magento-system"
   #   type: "magento"
@@ -52,6 +47,10 @@ sources:
   # - name: "apache-access"
   #   type: "apache"
   #   path: "/var/log/apache2/access.log"
+  # - name: "nginx-error"
+  #   type: "nginx-error"
+  #   path: "/var/log/nginx/error.log"
+  #   timezone: "Europe/Warsaw"
   # - name: "apache-error"
   #   type: "apache-error"
   #   path: "/var/log/apache2/error.log"
