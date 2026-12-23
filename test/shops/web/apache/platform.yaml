@@ -39,7 +39,6 @@ kinds:
   polish:     {output: fatal}
   latin2:     {output: fatal}
   warning:    {output: warning}
-  deprecated: {output: warning}
   info:       {output: info}
   database:   {output: fatal}
   payment:    {output: unknown}
@@ -57,7 +56,7 @@ trigger:
   static: "/static.txt"
 
 cases:
-  t1: [warning, deprecated, database, payment, plain]
+  t1: [warning, database, payment, plain] # Apache at its LogLevel warn drops deprecations of mod_php
   t12_per_output: [database]
   t12_extra: [payment]
   t15: [info, text, exception, payment]

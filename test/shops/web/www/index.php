@@ -41,8 +41,8 @@ switch ($_GET['blz'] ?? '') {
         break;
     case 'database':
         blz_note($id, 'PDOException', __FILE__, __LINE__ + 2);
-        $db = new PDO('sqlite::memory:');
-        $db->query("SELECT blz_missing, '$id Zażółć'\nFROM orders");
+        $db = new PDO('sqlite::memory:'); // its message names the table, so the ID
+        $db->query("SELECT 1 FROM \"$id Zażółć\norders\"");
         break;
     case 'payment':
         blz_note($id, '', '', 0);

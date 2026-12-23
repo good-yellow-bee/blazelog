@@ -31,6 +31,8 @@ fpm)
             seen=$now
         done
     ) &
+    # PHP-FPM makes its log for root alone; the administrator lets the agent read it.
+    [ -f /logs/fpm/php-fpm.log ] || install -m 644 /dev/null /logs/fpm/php-fpm.log
     /blz/fpm.sh start
     exec sleep infinity # PHP-FPM can be stopped without the container
     ;;
