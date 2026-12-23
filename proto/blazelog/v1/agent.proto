@@ -104,7 +104,7 @@ message HeartbeatRequest {
 
 // AgentStatus contains runtime status of an agent.
 message AgentStatus {
-  // Number of log entries processed since last heartbeat.
+  // Number of log entries processed since the agent started.
   uint64 entries_processed = 1;
 
   // Number of entries currently buffered.

@@ -371,7 +371,7 @@ sudo sh -c 'set -a; . /etc/blazelog/server.env
 | `blazelog_grpc_batch_process_errors_total` | Batches not stored |
 | `blazelog_grpc_key_refusals_total` | Calls refused because of the agent's key |
 | `blazelog_grpc_project_refusals_total` | Batches not stored because of their project |
-| `blazelog_grpc_agents_registered` | Registrations of agents since the start, also repeated ones |
+| `blazelog_grpc_agents_registered` | Agents that registered and are still active |
 | `blazelog_buffer_pending_entries` | Entries waiting in memory for the log database |
 | `blazelog_buffer_inserted_total`, `blazelog_buffer_flushes_total` | Entries inserted, and inserts |
 | `blazelog_buffer_flush_errors_total` | Failed inserts |
