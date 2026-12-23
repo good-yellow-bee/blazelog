@@ -1,0 +1,34 @@
+# A throwaway Apache with mod_php. Started by the driver in test/shops, which sets the variables.
+services:
+  shop:
+    image: ${SHOP_IMAGE:?} # the WordPress images, only for their Apache and PHP
+    pull_policy: never
+    entrypoint: ["/blz/start.sh", "apache"]
+    ports: ["127.0.0.1:${SHOP_PORT:?}:80"]
+    mem_limit: 700m
+    environment:
+      TZ: Europe/Warsaw # of the error log of Apache, which names no zone
+    volumes: &files
+      - logs:/logs
+      - state:/state
+      - ../www:/var/www/html:ro
+      - ../www:/www:ro
+      - ..:/blz:ro
+      - ../../woocommerce/clock.c:/blz-clock.c:ro
+      - ../php.ini:/usr/local/etc/php/conf.d/zz-blz.ini:ro
+
+  cli:
+    profiles: [cli]
+    image: ${SHOP_IMAGE:?}
+    pull_policy: never
+    user: "33:33"
+    working_dir: /www
+    volumes: *files
+
+volumes:
+  logs:
+  state:
+
+networks:
+  default:
+    ipam: {config: [{subnet: "${SHOP_SUBNET:?}"}]}

@@ -26,7 +26,12 @@ Needs Docker, Go and about 4 GB of memory. Not part of CI: a run takes up to 30 
 go run ./test/shops woocommerce 7.2                       # all cases
 go run ./test/shops -only 'T1|T5' woocommerce 6.4         # some cases
 go run ./test/shops -keep -only T2 woocommerce 7.2        # leaves everything running
+go run ./test/shops web/nginx main                        # nginx with PHP-FPM, also: combined
+go run ./test/shops web/apache 2.4.72                     # Apache with mod_php, also: 2.4.57
 ```
+
+The `web` servers never pull an image: `docker pull` the ones named under `versions` in
+`web/*/platform.yaml` first.
 
 The report, the copied log files and the logs of agent, server and shop are in
 `build/shops/<time>-<platform>-<version>/`. Every port is on 127.0.0.1 (`-port`), the networks have
@@ -65,7 +70,8 @@ Make a folder with:
 - `platform.yaml`: versions, sources, kinds of errors with the level each log must show, `trigger`
   paths/CLI command, `cases` mapping (extra kinds, secondary output, daily log and optional size
   limit), and optional `skip` reasons for cases that do not apply (shown as `n/a` in the report). The
-  [one of WooCommerce](woocommerce/platform.yaml) explains the keys.
+  [one of WooCommerce](woocommerce/platform.yaml) explains the keys, the
+  [one of nginx](web/nginx/platform.yaml) `levels`, `wrapped` and `trigger.outage`.
 - `compose.yml`: a service `shop` on `127.0.0.1:${SHOP_PORT}` in the network `${SHOP_SUBNET}`, with
   memory limits, its logs in volumes, and a service `cli` with the profile `cli`. All variables come
   from the driver and from `versions`.

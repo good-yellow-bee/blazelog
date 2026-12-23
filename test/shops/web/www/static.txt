@@ -1,0 +1,1 @@
+A static file, for lines in the access log without an error.

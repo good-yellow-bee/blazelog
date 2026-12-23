@@ -13,6 +13,10 @@ sources:
     timezone: "Europe/Warsaw"  # the PHP-FPM log names no zone
 ```
 
+PHP-FPM creates its own log for root alone (mode `0600`). Give the agent's user read access, also
+in logrotate (`create 0640 root <group>`), or the agent reports `permission denied` in its log and
+reads nothing from it.
+
 Without `error_log`, PHP writes to the log of the web server: use [`nginx-error`](nginx.md) or
 [`apache-error`](apache.md).
 
