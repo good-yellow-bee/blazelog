@@ -48,6 +48,8 @@ func RequireSession(store *session.Store, db storage.Storage) func(http.Handler)
 						Path:     "/",
 						MaxAge:   -1,
 						HttpOnly: true,
+						Secure:   true,
+						SameSite: http.SameSiteLaxMode,
 					})
 					http.Redirect(w, r, "/login", http.StatusFound)
 					return

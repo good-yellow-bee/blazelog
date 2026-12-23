@@ -330,7 +330,7 @@ func TestCreate_Success(t *testing.T) {
 		"enabled": true
 	}`
 
-	req := withAdminContext(httptest.NewRequest("POST", "/api/v1/alerts", strings.NewReader(body)))
+	req := withAdminContext(httptest.NewRequestWithContext(context.Background(), "POST", "/api/v1/alerts", strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 
 	handler.Create(rec, req)
@@ -366,7 +366,7 @@ func TestCreate_MissingName(t *testing.T) {
 		"cooldown": "10m"
 	}`
 
-	req := withAdminContext(httptest.NewRequest("POST", "/api/v1/alerts", strings.NewReader(body)))
+	req := withAdminContext(httptest.NewRequestWithContext(context.Background(), "POST", "/api/v1/alerts", strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 
 	handler.Create(rec, req)
@@ -389,7 +389,7 @@ func TestCreate_InvalidType(t *testing.T) {
 		"cooldown": "10m"
 	}`
 
-	req := withAdminContext(httptest.NewRequest("POST", "/api/v1/alerts", strings.NewReader(body)))
+	req := withAdminContext(httptest.NewRequestWithContext(context.Background(), "POST", "/api/v1/alerts", strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 
 	handler.Create(rec, req)
@@ -412,7 +412,7 @@ func TestCreate_InvalidWindow(t *testing.T) {
 		"cooldown": "10m"
 	}`
 
-	req := withAdminContext(httptest.NewRequest("POST", "/api/v1/alerts", strings.NewReader(body)))
+	req := withAdminContext(httptest.NewRequestWithContext(context.Background(), "POST", "/api/v1/alerts", strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 
 	handler.Create(rec, req)

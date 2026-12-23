@@ -219,7 +219,7 @@ func TestRequireSession_AccountValidation(t *testing.T) {
 	t.Run("storage error returns 500", func(t *testing.T) {
 		sess, _ := store.Create("u-1", "alice", "admin")
 		db := &mockSessionStorage{users: &mockSessionUserRepo{err: errors.New("db down")}}
-		req := httptest.NewRequest("GET", "/dashboard", nil)
+		req := httptest.NewRequestWithContext(context.Background(), "GET", "/dashboard", nil)
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
 		rec := httptest.NewRecorder()
 		RequireSession(store, db)(okHandler).ServeHTTP(rec, req)
@@ -231,7 +231,7 @@ func TestRequireSession_AccountValidation(t *testing.T) {
 	t.Run("deleted account redirects to login and removes session", func(t *testing.T) {
 		sess, _ := store.Create("u-del", "alice", "admin")
 		db := &mockSessionStorage{users: &mockSessionUserRepo{users: map[string]*models.User{}}}
-		req := httptest.NewRequest("GET", "/dashboard", nil)
+		req := httptest.NewRequestWithContext(context.Background(), "GET", "/dashboard", nil)
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
 		rec := httptest.NewRecorder()
 		RequireSession(store, db)(okHandler).ServeHTTP(rec, req)
@@ -248,7 +248,7 @@ func TestRequireSession_AccountValidation(t *testing.T) {
 		db := &mockSessionStorage{users: &mockSessionUserRepo{users: map[string]*models.User{
 			"u-role": {ID: "u-role", Username: "alice", Role: models.RoleViewer},
 		}}}
-		req := httptest.NewRequest("GET", "/dashboard", nil)
+		req := httptest.NewRequestWithContext(context.Background(), "GET", "/dashboard", nil)
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
 		rec := httptest.NewRecorder()
 		RequireSession(store, db)(okHandler).ServeHTTP(rec, req)

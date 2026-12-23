@@ -94,7 +94,7 @@ func newRevocationFixture(t *testing.T) *revocationFixture {
 }
 
 func (f *revocationFixture) doBearer(method, path, token, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req := httptest.NewRequestWithContext(context.Background(), method, path, bytes.NewBufferString(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -107,7 +107,7 @@ func (f *revocationFixture) doBearer(method, path, token, body string) *httptest
 }
 
 func (f *revocationFixture) doSession(method, path, sessionID, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req := httptest.NewRequestWithContext(context.Background(), method, path, bytes.NewBufferString(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -410,7 +410,7 @@ func TestOpenLogStream_ClosesOnProjectRemoval(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/logs/stream?project_id=proj-a", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/logs/stream?project_id=proj-a", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 
 	rec := &midStreamRecorder{
@@ -515,7 +515,7 @@ func TestPasswordChange_EndsSessionsAccessAndRefreshTokens(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/logs/stream?project_id=proj-a", nil).WithContext(ctx)
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/logs/stream?project_id=proj-a", nil)
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
 
 		rec := &midStreamRecorder{

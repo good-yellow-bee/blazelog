@@ -232,7 +232,7 @@ func TestJWTOrSessionAuth_AccountLookup(t *testing.T) {
 	t.Run("JWT storage error returns 500 without falling back to session", func(t *testing.T) {
 		store := &mockAuthStorage{users: &mockAuthUserRepo{err: errors.New("db down")}}
 		wrapped := JWTOrSessionAuth(jwtService, sessions, store)(okHandler)
-		req := httptest.NewRequest("GET", "/api/v1/logs", nil)
+		req := httptest.NewRequestWithContext(context.Background(), "GET", "/api/v1/logs", nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
 		rec := httptest.NewRecorder()
@@ -245,7 +245,7 @@ func TestJWTOrSessionAuth_AccountLookup(t *testing.T) {
 	t.Run("JWT deleted user returns 401 without falling back to session", func(t *testing.T) {
 		store := &mockAuthStorage{users: &mockAuthUserRepo{users: map[string]*models.User{}}}
 		wrapped := JWTOrSessionAuth(jwtService, sessions, store)(okHandler)
-		req := httptest.NewRequest("GET", "/api/v1/logs", nil)
+		req := httptest.NewRequestWithContext(context.Background(), "GET", "/api/v1/logs", nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
 		rec := httptest.NewRecorder()
@@ -260,7 +260,7 @@ func TestJWTOrSessionAuth_AccountLookup(t *testing.T) {
 			"u-1": {ID: "u-1", Username: "alice", Role: models.RoleViewer},
 		}}}
 		wrapped := JWTOrSessionAuth(jwtService, sessions, store)(okHandler)
-		req := httptest.NewRequest("GET", "/api/v1/logs", nil)
+		req := httptest.NewRequestWithContext(context.Background(), "GET", "/api/v1/logs", nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
 		rec := httptest.NewRecorder()
 		wrapped.ServeHTTP(rec, req)
@@ -275,7 +275,7 @@ func TestJWTOrSessionAuth_AccountLookup(t *testing.T) {
 	t.Run("Session storage error returns 500", func(t *testing.T) {
 		store := &mockAuthStorage{users: &mockAuthUserRepo{err: errors.New("db down")}}
 		wrapped := JWTOrSessionAuth(jwtService, sessions, store)(okHandler)
-		req := httptest.NewRequest("GET", "/api/v1/logs", nil)
+		req := httptest.NewRequestWithContext(context.Background(), "GET", "/api/v1/logs", nil)
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
 		rec := httptest.NewRecorder()
 		wrapped.ServeHTTP(rec, req)
@@ -289,7 +289,7 @@ func TestJWTOrSessionAuth_AccountLookup(t *testing.T) {
 			"u-1": {ID: "u-1", Username: "alice", Role: models.RoleViewer},
 		}}}
 		wrapped := JWTOrSessionAuth(jwtService, sessions, store)(okHandler)
-		req := httptest.NewRequest("GET", "/api/v1/logs", nil)
+		req := httptest.NewRequestWithContext(context.Background(), "GET", "/api/v1/logs", nil)
 		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
 		rec := httptest.NewRecorder()
 		wrapped.ServeHTTP(rec, req)
