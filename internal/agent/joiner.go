@@ -9,6 +9,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 	"github.com/good-yellow-bee/blazelog/internal/position"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 	"github.com/good-yellow-bee/blazelog/internal/tailer"
 )
 
@@ -21,12 +22,18 @@ const (
 	entryQuiet = time.Second
 
 	cutMarkBytes = 64 // room for cutMark
+
+	// The reader keeps cutMargin more than an entry does, so that a value of up to that
+	// length at the cut is seen whole and masked.
+	cutMargin    = 1024
+	maxLineBytes = MaxEntryBytes + cutMargin
 )
 
 // joiner turns the lines of one source into entries. Lines of different files never mix.
 type joiner struct {
 	parser parser.Parser
 	multi  parser.MultiLineParser // nil when each line is an entry
+	masker *privacy.Masker        // nil when masking is disabled for this source
 	open   map[position.FileID]*openEntry
 }
 
@@ -43,9 +50,9 @@ type joined struct {
 	cut      bool
 }
 
-func newJoiner(p parser.Parser) *joiner {
+func newJoiner(p parser.Parser, m *privacy.Masker) *joiner {
 	multi, _ := p.(parser.MultiLineParser)
-	return &joiner{parser: p, multi: multi, open: make(map[position.FileID]*openEntry)}
+	return &joiner{parser: p, multi: multi, masker: m, open: make(map[position.FileID]*openEntry)}
 }
 
 // add takes the next line and returns the entry it completes, if any.
@@ -57,13 +64,21 @@ func (j *joiner) add(line *tailer.Line) []joined {
 
 	open := j.open[id] // always nil when each line is an entry
 	text := validText(line.Text)
+	if line.Cut > 0 && j.masker != nil {
+		// Counted in the bytes that were read: invalid ones can shrink to a single character.
+		limit := len(validText(line.Text[:max(0, len(line.Text)-cutMargin)]))
+		kept := j.masker.SafeCut(text, limit)
+		shorter := *line
+		shorter.Cut += int64(len(text) - len(kept))
+		text, line = kept, &shorter
+	}
 	first := ""
 	if open != nil {
 		first = open.lines[0]
 	}
 	starts := text != "" && j.multi != nil && parser.StartsEntry(j.multi, first, text)
 	if open == nil && !starts {
-		if text == "" {
+		if text == "" && line.Cut == 0 {
 			return nil
 		}
 		single := &openEntry{}
@@ -111,7 +126,14 @@ func (j *joiner) closeAll() []joined {
 }
 
 func (j *joiner) entry(open *openEntry) joined {
-	raw, wasCut := limitText(strings.TrimRight(strings.Join(open.lines, "\n"), "\n"), open.cut)
+	text := strings.TrimRight(strings.Join(open.lines, "\n"), "\n")
+	left := open.cut
+	if j.masker != nil && (left > 0 || len(text) > MaxEntryBytes) {
+		kept := j.masker.SafeCut(text, MaxEntryBytes-cutMarkBytes)
+		left += int64(len(text) - len(kept))
+		text = kept
+	}
+	raw, wasCut := limitText(text, left)
 	lines := strings.Split(raw, "\n")
 
 	var entry *models.LogEntry
@@ -132,10 +154,55 @@ func (j *joiner) entry(open *openEntry) joined {
 		}
 	}
 	entry.Raw = raw
+	if j.masker != nil {
+		wasCut = maskEntry(j.masker, entry, left) || wasCut
+	}
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
 	entry.Position = &pos
 	return joined{entry: entry, unparsed: err != nil, cut: wasCut}
+}
+
+// maskEntry masks every text that came from the log, but not the mark on cut text.
+// left is the number of bytes cut before. It reports whether it had to cut text itself.
+func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) bool {
+	cut := false
+	mask := func(text string) string {
+		body := text
+		if left > 0 {
+			body = strings.TrimSuffix(text, cutMark(left))
+		}
+		before := left
+		marked := len(body) < len(text)
+		if !marked {
+			before = 0
+		}
+		body = m.MaskText(body)
+		if !marked && len(body) <= MaxEntryBytes {
+			return body
+		}
+		cut = cut || len(body) > MaxEntryBytes // a placeholder can be longer than what it replaces
+		body, _ = limitText(body, before)
+		return body
+	}
+
+	raw := entry.Raw
+	entry.Raw = mask(raw)
+	if entry.Message == raw {
+		entry.Message = entry.Raw
+	} else {
+		entry.Message = mask(entry.Message)
+	}
+	trace, hasTrace := entry.Fields["stack_trace"].(string)
+	if hasTrace {
+		delete(entry.Fields, "stack_trace")
+	}
+	entry.Fields = m.MaskFields(entry.Fields)
+	if hasTrace {
+		entry.SetField("stack_trace", mask(trace))
+	}
+	entry.Labels = m.MaskLabels(entry.Labels)
+	return cut
 }
 
 // validText replaces bytes that are not UTF-8, which cannot be sent.

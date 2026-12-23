@@ -188,6 +188,8 @@ docker compose up -d --build --wait
 
 Add `--profile agent` if you use the agent on this machine. Make a [backup](#backup) first.
 
+**Retention:** the server applies `clickhouse.retention_days` (default 30) to the stored logs at every start and deletes older ones. Earlier production settings kept 90 days: to keep them, set `retention_days: 90` in `config/server.yaml` **before** the first start of the new version.
+
 ### Order
 
 Upgrade the server first, then the agents. Older agents work with a new server; a new agent

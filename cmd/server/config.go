@@ -65,18 +65,17 @@ type AuthConfig struct {
 
 // ClickHouseConfig contains ClickHouse settings.
 type ClickHouseConfig struct {
-	Enabled          bool           `yaml:"enabled"`            // Enable ClickHouse log storage
-	Addresses        []string       `yaml:"addresses"`          // ClickHouse server addresses (host:port)
-	Database         string         `yaml:"database"`           // Database name (default: blazelog)
-	Username         string         `yaml:"username"`           // Username for authentication
-	Password         string         `yaml:"password"`           // Password (use password_env for security)
-	PasswordEnv      string         `yaml:"password_env"`       // Environment variable name for password
-	MaxOpenConns     int            `yaml:"max_open_conns"`     // Max open connections (default: 5)
-	BatchSize        int            `yaml:"batch_size"`         // Batch size for inserts (default: 1000)
-	FlushInterval    string         `yaml:"flush_interval"`     // Flush interval (default: 5s)
-	MaxBufferSize    int            `yaml:"max_buffer_size"`    // Entries waiting in memory; at the limit agents send again later (default: 100000)
-	RetentionDays    int            `yaml:"retention_days"`     // Log retention in days (default: 30)
-	RetentionByLevel map[string]int `yaml:"retention_by_level"` // No effect, kept so that old config files are reported
+	Enabled       bool     `yaml:"enabled"`         // Enable ClickHouse log storage
+	Addresses     []string `yaml:"addresses"`       // ClickHouse server addresses (host:port)
+	Database      string   `yaml:"database"`        // Database name (default: blazelog)
+	Username      string   `yaml:"username"`        // Username for authentication
+	Password      string   `yaml:"password"`        // Password (use password_env for security)
+	PasswordEnv   string   `yaml:"password_env"`    // Environment variable name for password
+	MaxOpenConns  int      `yaml:"max_open_conns"`  // Max open connections (default: 5)
+	BatchSize     int      `yaml:"batch_size"`      // Batch size for inserts (default: 1000)
+	FlushInterval string   `yaml:"flush_interval"`  // Flush interval (default: 5s)
+	MaxBufferSize int      `yaml:"max_buffer_size"` // Entries waiting in memory; at the limit agents send again later (default: 100000)
+	RetentionDays int      `yaml:"retention_days"`  // Log retention in days (default: 30)
 }
 
 // DatabaseConfig contains database settings.
@@ -319,6 +318,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("api.stream_poll_interval must be <= api.stream_max_duration")
 	}
 
+	if c.ClickHouse.Enabled && c.ClickHouse.RetentionDays < 1 {
+		return fmt.Errorf("clickhouse.retention_days must be >= 1")
+	}
+
 	// Validate SSH connections
 	names := make(map[string]bool)
 	for i, conn := range c.SSHConnections {
@@ -365,9 +368,6 @@ func (c *Config) WarnIgnoredSettings(logger func(format string, args ...any)) {
 	}
 	if len(c.Auth.TrustedOrigins) > 0 {
 		logger("CONFIG WARNING: auth.trusted_origins is ignored: the web UI accepts only its own origin")
-	}
-	if len(c.ClickHouse.RetentionByLevel) > 0 {
-		logger("CONFIG WARNING: clickhouse.retention_by_level is ignored: retention_days applies to every level")
 	}
 	if c.ClickHouse.Password != "" && c.ClickHouse.PasswordEnv != "" {
 		logger("CONFIG WARNING: clickhouse.password is ignored: clickhouse.password_env is set")

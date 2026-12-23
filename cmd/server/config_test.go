@@ -72,8 +72,8 @@ ssh:
 	cfg.WarnIgnoredSettings(func(format string, args ...any) { got = append(got, fmt.Sprintf(format, args...)) })
 
 	want := []string{
-		"server.grpc_listen (line 4)", "metrics.port (line 7)", "ssh (line 16)", "ssh_connections",
-		"auth.trusted_origins", "clickhouse.retention_by_level", "clickhouse.password is ignored",
+		"server.grpc_listen (line 4)", "metrics.port (line 7)", "clickhouse.retention_by_level (line 13)", "ssh (line 16)",
+		"ssh_connections", "auth.trusted_origins", "clickhouse.password is ignored",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("warnings = %q, want %d", got, len(want))

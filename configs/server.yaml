@@ -62,4 +62,4 @@ clickhouse:
   flush_interval: "5s"
   max_buffer_size: 100000
   max_open_conns: 10
-  retention_days: 90
+  retention_days: 30
