@@ -86,7 +86,12 @@ func newAPIClient(server, caFile string) (*apiClient, error) {
 	}
 	return &apiClient{
 		base: strings.TrimRight(server, "/") + "/api/v1",
-		http: &http.Client{Transport: transport, Timeout: apiTimeout},
+		http: &http.Client{
+			Transport: transport,
+			Timeout:   apiTimeout,
+			// A redirect could lead the password elsewhere, and turns a DELETE into a GET.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}, nil
 }
 
@@ -111,9 +116,6 @@ func (c *apiClient) logout(ctx context.Context) {
 
 // project finds a project by name or ID (ID takes precedence).
 func (c *apiClient) project(ctx context.Context, name, id string) (*projects.ProjectResponse, error) {
-	if id == "" && name == "" {
-		return nil, errors.New("specify the project's name or ID")
-	}
 	var all []projects.ProjectResponse
 	if err := c.do(ctx, http.MethodGet, "/projects", nil, &all); err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)

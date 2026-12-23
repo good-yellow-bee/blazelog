@@ -109,14 +109,20 @@ func (m *Masker) SafeCut(text string, limit int) string {
 		return text
 	}
 	masked := m.MaskText(text)
-	for step := 16; limit > 0; step *= 2 {
+	for least := 1; limit > 0; least *= 2 {
 		for limit > 0 && !utf8.RuneStart(text[limit]) {
 			limit--
 		}
-		if strings.HasPrefix(masked, m.MaskText(text[:limit])) {
+		// Some rules match at the end of the text only, and more may follow the cut.
+		start := strings.TrimSuffix(m.MaskText(text[:limit]+"\n"), "\n")
+		same := 0
+		for same < min(len(start), len(masked)) && start[same] == masked[same] {
+			same++
+		}
+		if same == len(start) {
 			return text[:limit]
 		}
-		limit -= step
+		limit -= max(len(start)-same, least)
 	}
 	return ""
 }

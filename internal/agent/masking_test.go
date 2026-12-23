@@ -196,6 +196,7 @@ var boundaryCanaries = map[string]string{
 	"token":    "Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD",
 	"password": "password=hunter2-canary-secret",
 	"card":     "4111 1111 1111 1111",
+	"postcode": "00-950 Warszawa",
 	"long":     strings.Repeat("a.very.long.name.", 6) + "x@example.com",
 }
 
@@ -297,14 +298,69 @@ func TestMaskedTextStaysInItsLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := "[2026-12-22T10:00:00+00:00] main.ERROR: " + strings.Repeat("x ", 20000)
-	entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento", Masker: m}, text+"\n#0 "+strings.Repeat("x ", 5000)+"\n")
+	entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento", Masker: m}, text+"\n#0 "+strings.Repeat("x ", 10000)+"\n")
 	if len(entries) != 1 {
 		t.Fatalf("got %d entries, want 1", len(entries))
 	}
 	e := entries[0]
-	for name, got := range map[string]string{"raw": e.Raw, "message": e.Message} {
+	for name, got := range map[string]string{"raw": e.Raw, "message": e.Message, "trace": e.GetFieldString("stack_trace")} {
 		if len(got) > MaxEntryBytes || !strings.HasSuffix(got, "bytes left out]") {
 			t.Errorf("%s has %d bytes", name, len(got))
 		}
+	}
+}
+
+func TestMaskingAtTheCutOfALineThatShrinks(t *testing.T) {
+	t.Parallel()
+	const head = "[2026-12-22T10:00:00+00:00] main.ERROR: "
+	for _, junk := range []int{200, 1100, 5000} { // a run of invalid bytes becomes one character
+		for kind, value := range boundaryCanaries {
+			pad := maxLineBytes - len(head) - junk - len(value)/2 - 1
+			line := head + strings.Repeat("\xff", junk) + strings.Repeat("p", pad) + " " + value + strings.Repeat(" more", 500) + "\n"
+			for name, content := range map[string]string{"alone": line, "with a trace": line + "#0 second line\n"} {
+				entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento"}, content)
+				if len(entries) != 1 {
+					t.Fatalf("got %d entries, want 1", len(entries))
+				}
+				where := kind + " " + name + " after " + strconv.Itoa(junk)
+				assertNoPart(t, where, value, entries[0].Raw)
+				assertNoPart(t, where, value, entries[0].Message)
+			}
+		}
+	}
+}
+
+func TestMarkOnCutTextIsNotMasked(t *testing.T) {
+	t.Parallel()
+	const head = "[2026-12-22T10:00:00+00:00] main.ERROR: "
+	long := strings.Repeat("a b ", 25000)
+	for _, open := range []string{"Cookie: a=b; ", `{"password":"`, `{"token":{"x":"`, "address: "} {
+		for name, start := range map[string]string{"message": head + "x ", "trace": head + "boom\n#0 "} {
+			entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento"}, start+open+long+"\n")
+			if len(entries) != 1 {
+				t.Fatalf("got %d entries, want 1", len(entries))
+			}
+			text := entries[0].Message
+			if name == "trace" {
+				text = entries[0].GetFieldString("stack_trace")
+			}
+			for _, got := range []string{entries[0].Raw, text} {
+				if !strings.HasSuffix(got, " bytes left out]") || strings.Count(got, "[cut by blazelog: ") != 1 || strings.Contains(got, "a b a b") {
+					t.Errorf("%s in %s: ends with %q", open, name, got[max(0, len(got)-80):])
+				}
+			}
+		}
+	}
+}
+
+func TestCutLineFullOfValuesKeepsItsText(t *testing.T) {
+	t.Parallel()
+	entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento"},
+		"[2026-12-22T10:00:00+00:00] main.ERROR: "+strings.Repeat("jan@example.com,", 5000)+"\n")
+	if len(entries) != 1 {
+		t.Fatalf("got %d entries, want 1", len(entries))
+	}
+	if e := entries[0]; e.Level != models.LevelError || strings.Count(e.Message, privacy.Email) < 4000 || strings.Contains(e.Raw, "jan@") {
+		t.Errorf("level %q, %d addresses left", e.Level, strings.Count(e.Message, privacy.Email))
 	}
 }

@@ -272,8 +272,8 @@ var projectDeleteCmd = &cobra.Command{
 	Long: `Delete a project and its stored logs through the API of the running server.
 
 Shows how many log entries will be deleted and asks for confirmation. With --skip-logs
-only the project's record is deleted, directly in the database file, and its logs stay
-until their retention ends.
+only the project's record is deleted, directly in the database file. Its logs stay until
+their retention ends and can no longer be erased before that.
 
 Examples:
   blazectl project delete --name my-project --server https://logs.example.com --admin-user admin
@@ -284,6 +284,9 @@ Examples:
 			return deleteProjectRecord(ctx)
 		}
 
+		if projectName == "" && projectID == "" {
+			return fmt.Errorf("specify --name or --id")
+		}
 		client, err := loginFromFlags(ctx)
 		if err != nil {
 			return fmt.Errorf("%w (pass --skip-logs to delete only the project's record)", err)
@@ -298,14 +301,14 @@ Examples:
 		if err != nil {
 			return fmt.Errorf("count project logs: %w", err)
 		}
-		if !projectForce && !confirmPrompt(fmt.Sprintf("Delete project '%s' and its %d log entries? [y/N]: ", project.Name, count)) {
-			fmt.Println("Canceled.")
-			return nil
+		prompt := fmt.Sprintf("Delete project '%s' and its %d log entries? [y/N]: ", project.Name, count)
+		if ok, err := confirmed(projectForce, prompt); !ok {
+			return err
 		}
 		if err := client.deleteProject(ctx, project.ID); err != nil {
 			return fmt.Errorf("delete project: %w", err)
 		}
-		fmt.Printf("Project deleted: %s (%d log entries)\n", project.Name, count)
+		fmt.Printf("Project and its logs deleted: %s\n", project.Name)
 		return nil
 	},
 }
@@ -321,9 +324,9 @@ func deleteProjectRecord(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !projectForce && !confirmPrompt(fmt.Sprintf("Delete project '%s' and keep its logs? [y/N]: ", project.Name)) {
-		fmt.Println("Canceled.")
-		return nil
+	prompt := fmt.Sprintf("Delete project '%s' and keep its logs? Without the project they cannot be erased before their retention ends. [y/N]: ", project.Name)
+	if ok, err := confirmed(projectForce, prompt); !ok {
+		return err
 	}
 	if err := store.Projects().Delete(ctx, project.ID); err != nil {
 		return fmt.Errorf("delete project: %w", err)

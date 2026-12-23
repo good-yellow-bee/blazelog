@@ -247,7 +247,8 @@ blazectl project delete --name <name> --server https://logs.example.com --admin-
 ```
 
 Shows how many log entries belong to the project and asks for confirmation. `--skip-logs`
-needs no server: it deletes only the project's record in the database file.
+needs no server: it deletes only the project's record in the database file, and its logs
+can then no longer be erased before their retention ends.
 
 **Flags / environment variables:**
 - `--server` / `BLAZELOG_SERVER` — URL of the server; `http://` is accepted for this machine only

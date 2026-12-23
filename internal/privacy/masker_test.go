@@ -537,7 +537,7 @@ func TestSafeCutLeavesNoPartOfAValue(t *testing.T) {
 	}
 	for _, value := range []string{
 		"jan.kowalski@example.com", "+48 601 234 567", "203.0.113.77", "order #000000123",
-		"4111 1111 1111 1111", "Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD", "NIP-1234567890",
+		"4111 1111 1111 1111", "Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD", "NIP-1234567890", "00-950 Warszawa",
 	} {
 		before := strings.Repeat("żółw ", 50) + "x: "
 		text := before + value + " and more text"
@@ -557,5 +557,18 @@ func TestSafeCutLeavesNoPartOfAValue(t *testing.T) {
 	}
 	if got := custom.SafeCut("short", 10); got != "short" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestSafeCutLosesLittleInTextFullOfValues(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"jan@example.com,", "203.0.113.77, ", `{"email":"jan@example.com","ip":"203.0.113.7"},`} {
+		text := strings.Repeat(value, 400)
+		for limit := len(text) / 2; limit < len(text)/2+2*len(value); limit++ {
+			got := Default().SafeCut(text, limit)
+			if lost := limit - len(got); lost > 100 {
+				t.Errorf("%q cut at %d: %d bytes lost", value, limit, lost)
+			}
+		}
 	}
 }

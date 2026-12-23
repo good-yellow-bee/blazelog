@@ -113,7 +113,8 @@ clickhouse:
   max_buffer_size: 100000
   # Log retention in days (default: 30). Applied on every server start to `logs`
   # and its summary views. Lowering retention_days deletes older logs; the server
-  # logs every TTL change at startup.
+  # logs every TTL change at startup. The shipped production settings had 90 days before:
+  # set that explicitly to keep logs longer.
   retention_days: 30
 
 # Authentication settings

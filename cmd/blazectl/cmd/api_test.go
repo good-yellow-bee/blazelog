@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,12 +13,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/good-yellow-bee/blazelog/internal/api/auth"
 	"github.com/good-yellow-bee/blazelog/internal/api/projects"
 )
 
 // fakeServer answers like the API and records what was asked of it.
-func fakeServer(t *testing.T) (calls *[]string) {
+// It answers a request that starts with one of fail with an error.
+func fakeServer(t *testing.T, fail ...string) (calls *[]string) {
 	t.Helper()
 	calls = &[]string{}
 	answer := func(w http.ResponseWriter, data any) {
@@ -28,6 +33,15 @@ func fakeServer(t *testing.T) (calls *[]string) {
 			if !strings.HasPrefix(r.URL.Path, "/api/v1/auth/") && r.Header.Get("Authorization") != "Bearer access" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			for _, f := range fail {
+				if strings.HasPrefix(r.Method+" "+r.URL.Path+" "+string(body), f) {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"error":{"code":"X","message":"database is away"}}`))
+					return
+				}
 			}
 			handler(w, r)
 		})
@@ -164,5 +178,71 @@ func TestOwnCertificateAuthority(t *testing.T) {
 		if err := client.login(t.Context(), "admin", "right"); (err == nil) != ok {
 			t.Errorf("CA file %q: error %v, want accepted %v", file, err, ok)
 		}
+	}
+}
+
+func TestDeletingLogsFailsWhenTheServerDoes(t *testing.T) {
+	const erasePath = "POST /api/v1/projects/p2/logs/erase "
+	for fail, run := range map[string]*cobra.Command{
+		"GET /api/v1/projects ":                    logsEraseCmd,
+		erasePath + `{"text":"x","confirm":false}`: logsEraseCmd,
+		erasePath + `{"text":"x","confirm":true}`:  logsEraseCmd,
+		"GET /api/v1/projects/p2/logs/count":       projectDeleteCmd,
+		"DELETE /api/v1/projects/p2":               projectDeleteCmd,
+	} {
+		t.Run(fail, func(t *testing.T) {
+			calls := fakeServer(t, fail)
+			logsProjectName, logsProjectID, logsSearchText, logsForce = "", "p2", "x", true
+			projectName, projectID, projectForce, projectSkipLogs = "", "p2", true, false
+			if err := run.RunE(run, nil); err == nil || !strings.Contains(err.Error(), "database is away") {
+				t.Errorf("got %v", err)
+			}
+			if !slices.Equal(*calls, []string{"logout"}) {
+				t.Errorf("server was asked for %q", *calls)
+			}
+		})
+	}
+}
+
+func TestNoAnswerIsAnError(t *testing.T) {
+	calls := fakeServer(t)
+	path := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	old := os.Stdin
+	os.Stdin = f
+	defer func() { os.Stdin = old }()
+
+	logsProjectName, logsProjectID, logsSearchText, logsForce = "", "p2", "x", false
+	if err := logsEraseCmd.RunE(logsEraseCmd, nil); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Errorf("got %v", err)
+	}
+	if !slices.Equal(*calls, []string{"logout"}) {
+		t.Errorf("server was asked for %q", *calls)
+	}
+}
+
+func TestRedirectIsNotFollowed(t *testing.T) {
+	followed := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed = true
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	client, err := newAPIClient(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.login(t.Context(), "admin", "right"); err == nil || followed {
+		t.Errorf("error %v, followed %v", err, followed)
 	}
 }

@@ -68,9 +68,9 @@ Examples:
 		if preview.Matching == 0 {
 			return nil
 		}
-		if !logsForce && !confirmPrompt(fmt.Sprintf("Delete %d matching log entries from project '%s'? [y/N]: ", preview.Matching, project.Name)) {
-			fmt.Println("Canceled.")
-			return nil
+		prompt := fmt.Sprintf("Delete %d matching log entries from project '%s'? [y/N]: ", preview.Matching, project.Name)
+		if ok, err := confirmed(logsForce, prompt); !ok {
+			return err
 		}
 
 		result, err := client.eraseLogs(ctx, project.ID, text, true)
@@ -94,9 +94,19 @@ func init() {
 	_ = logsEraseCmd.MarkFlagRequired("text")
 }
 
-func confirmPrompt(prompt string) bool {
+// confirmed asks for a yes unless force is set. No answer at all is an error, so that a script notices.
+func confirmed(force bool, prompt string) (bool, error) {
+	if force {
+		return true, nil
+	}
 	fmt.Print(prompt)
-	reader := bufio.NewReader(os.Stdin)
-	line, _ := reader.ReadString('\n')
-	return strings.EqualFold(strings.TrimSpace(line), "y")
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		return false, fmt.Errorf("no answer, nothing was deleted (--force skips the question): %w", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(line), "y") {
+		fmt.Println("Canceled.")
+		return false, nil
+	}
+	return true, nil
 }
