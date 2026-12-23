@@ -18,12 +18,12 @@ agent:
 
 reliability:
   # Entries wait here until the server has stored them, together with the read positions.
-  # Keep the directory across restarts. When it is full, reading waits and nothing is dropped.
+  # Keep the directory across restarts. At buffer_max_size reading waits and nothing is dropped.
   buffer_dir: "/var/lib/blazelog/buffer"
   buffer_max_size: "100MB"
 
-# Personal data masking (enabled by default before entries touch disk).
-# Masked values cannot be brought back.
+# Personal data is masked before entries touch the disk, also without this section.
+# What was masked cannot be brought back. The patterns are your own, in addition to the built-in rules.
 # masking:
 #   enabled: true
 #   patterns:

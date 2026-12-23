@@ -1,379 +1,66 @@
-# mTLS Certificate Management
+# Certificates for Agents and Server (mTLS)
 
-This guide covers setting up mutual TLS (mTLS) for secure agent-server communication.
+Agents and server show each other a certificate from the same certificate authority (CA), your own. The certificates protect the connection; which agent is speaking and which projects it may write to is decided by its [key](../DEPLOYMENT.md#agents).
 
----
+With the Docker install, `setup.sh` does all of this, see [Certificates](../DEPLOYMENT.md#certificates). This guide is for making the certificates yourself with `blazelog`, for example for an install with [systemd](../DEPLOYMENT.md#systemd). `make build-cli` puts the program in `build/`.
 
-## Overview
+## Make the Certificates
 
-BlazeLog uses mutual TLS for agent-server authentication:
+In an empty folder that only you can read:
 
-```
-┌─────────────┐                    ┌─────────────┐
-│   Agent     │◄──── mTLS ────────►│   Server    │
-│             │                    │             │
-│ - Client    │                    │ - Server    │
-│   Cert      │                    │   Cert      │
-│ - CA Cert   │                    │ - CA Cert   │
-└─────────────┘                    └─────────────┘
-```
+```sh
+blazelog ca init --output-dir ca
 
-- **Server authenticates to agents** via server certificate
-- **Agents authenticate to server** via client certificates
-- **Both verify the other** using the shared CA certificate
+# Names and addresses under which agents and browsers reach the server.
+# localhost, 127.0.0.1 and ::1 are always included
+blazelog cert server --ca-dir ca --name server --out server --hosts logs.example.com,10.0.0.1
+blazelog cert server --ca-dir ca --name web --out server --hosts logs.example.com,10.0.0.1
 
-The certificate secures the connection. Which agent is speaking, and which projects it may write to, is decided by its key, see [Agents](../DEPLOYMENT.md#agents).
-
----
-
-## Certificate Hierarchy
-
-```
-CA (Certificate Authority)
-├── Server Certificate (server auth)
-└── Agent Certificates (client auth)
-    ├── agent1.crt
-    ├── agent2.crt
-    └── ...
+# One for each agent
+blazelog cert agent --ca-dir ca --name shop1 --out shop1
 ```
 
----
+| File | Goes to | Setting |
+|------|---------|---------|
+| `ca/ca.key` | nowhere: keep it private, away from the server if you can | |
+| `ca/ca.crt` | server and every agent | `server.tls.client_ca_file` on the server, `server.tls.ca_file` on the agent |
+| `server/server.crt`, `server/server.key` | server | `server.tls.cert_file`, `key_file` |
+| `server/web.crt`, `server/web.key` | server | `server.http_tls.cert_file`, `key_file` |
+| `shop1/shop1.crt`, `shop1/shop1.key` | that agent | `server.tls.cert_file`, `key_file` on the agent |
 
-## Quick Start
+The example configs expect the files in `/etc/blazelog/certs/`, those of the agent as `agent.crt` and `agent.key`. A `.key` file must be readable by the user the program runs as, and by nobody else. All settings: [Configuration Reference](../CONFIGURATION.md).
 
-### 1. Initialize CA
+The CA is valid for 10 years, the others for one year; `--valid-days` changes this. The keys are RSA with 4096 bits. TLS 1.3 is required.
 
-```bash
-# Create CA (one-time)
-blazectl ca init
+## Check
 
-# Output:
-# Created CA certificate: /etc/blazelog/ca/ca.crt
-# Created CA private key: /etc/blazelog/ca/ca.key
+```sh
+# Names and end date
+openssl x509 -in server/server.crt -noout -ext subjectAltName -enddate
+
+# From the same CA?
+openssl verify -CAfile ca/ca.crt server/server.crt shop1/shop1.crt
+
+# Does the agent trust the server? "Verify return code: 0 (ok)" says yes.
+# Does the server take the agent's certificate? A line with "alert" says no
+sleep 2 | openssl s_client -connect logs.example.com:9443 -CAfile ca/ca.crt \
+  -cert shop1/shop1.crt -key shop1/shop1.key
 ```
 
-### 2. Generate Server Certificate
+## Renew
 
-```bash
-# Generate server cert with hostname(s)
-blazectl cert server --dns server.example.com
+Nothing renews certificates by itself. Before the end date run the same `blazelog cert` command again, it overwrites the old files. Copy the new ones and restart the program that uses them. The other side needs no change as long as the CA stays the same.
 
-# For multiple hostnames
-blazectl cert server --dns server.example.com --dns server.local
+## Lock Out an Agent
 
-# Output:
-# Created server certificate: /etc/blazelog/server.crt
-# Created server private key: /etc/blazelog/server.key
-```
+[Remove the agent or give it a new key](../DEPLOYMENT.md#agents); this works at once. A single certificate cannot be revoked. If `ca.key` got into wrong hands, make a new CA in a new folder, issue all certificates again and replace `ca.crt` everywhere.
 
-### 3. Generate Agent Certificates
+## Errors
 
-```bash
-# Generate agent cert
-blazectl cert agent --name agent1
-
-# With custom validity
-blazectl cert agent --name agent1 --days 365
-
-# Output:
-# Created agent certificate: /etc/blazelog/agents/agent1.crt
-# Created agent private key: /etc/blazelog/agents/agent1.key
-```
-
-### 4. Distribute Certificates
-
-```bash
-# Copy to agent host
-scp /etc/blazelog/ca/ca.crt agent-host:/etc/blazelog/
-scp /etc/blazelog/agents/agent1.crt agent-host:/etc/blazelog/agent.crt
-scp /etc/blazelog/agents/agent1.key agent-host:/etc/blazelog/agent.key
-```
-
----
-
-## Configuration
-
-### Server Configuration
-
-```yaml
-# server.yaml
-server:
-  grpc_address: ":9443"
-  tls:
-    enabled: true
-    cert_file: "/etc/blazelog/server.crt"
-    key_file: "/etc/blazelog/server.key"
-    ca_file: "/etc/blazelog/ca/ca.crt"
-    client_auth: true  # Require client certificates
-```
-
-### Agent Configuration
-
-```yaml
-# agent.yaml
-server:
-  address: "server.example.com:9443"
-  tls:
-    enabled: true
-    cert_file: "/etc/blazelog/agent.crt"
-    key_file: "/etc/blazelog/agent.key"
-    ca_file: "/etc/blazelog/ca.crt"
-```
-
----
-
-## Certificate Details
-
-### CA Certificate
-
-| Property | Value |
-|----------|-------|
-| Validity | 10 years (default) |
-| Key Size | 4096 bits RSA |
-| Usage | Certificate signing |
-| Location | `/etc/blazelog/ca/ca.crt` |
-
-### Server Certificate
-
-| Property | Value |
-|----------|-------|
-| Validity | 1 year (default) |
-| Key Size | 4096 bits RSA |
-| Extended Key Usage | Server Auth |
-| SANs | localhost, 127.0.0.1, ::1, custom hosts |
-| Location | `/etc/blazelog/server.crt` |
-
-### Agent Certificate
-
-| Property | Value |
-|----------|-------|
-| Validity | 1 year (default) |
-| Key Size | 4096 bits RSA |
-| Extended Key Usage | Client Auth |
-| SANs | Agent hostname |
-| Location | `/etc/blazelog/agents/<name>.crt` |
-
----
-
-## Certificate Commands
-
-### View Certificate Details
-
-```bash
-# View certificate
-openssl x509 -in /etc/blazelog/server.crt -text -noout
-
-# View expiration
-openssl x509 -in /etc/blazelog/server.crt -enddate -noout
-
-# View SANs
-openssl x509 -in /etc/blazelog/server.crt -text -noout | grep -A1 "Subject Alternative Name"
-```
-
-### Verify Certificate Chain
-
-```bash
-# Verify server cert against CA
-openssl verify -CAfile /etc/blazelog/ca/ca.crt /etc/blazelog/server.crt
-
-# Verify agent cert against CA
-openssl verify -CAfile /etc/blazelog/ca/ca.crt /etc/blazelog/agents/agent1.crt
-```
-
-### Test TLS Connection
-
-```bash
-# Test server TLS (without client auth)
-openssl s_client -connect server.example.com:9443 \
-  -CAfile /etc/blazelog/ca/ca.crt
-
-# Test mTLS (with client auth)
-openssl s_client -connect server.example.com:9443 \
-  -CAfile /etc/blazelog/ca/ca.crt \
-  -cert /etc/blazelog/agent.crt \
-  -key /etc/blazelog/agent.key
-```
-
----
-
-## Certificate Rotation
-
-### Manual Rotation
-
-1. **Generate new certificate:**
-   ```bash
-   blazectl cert server --dns server.example.com
-   # or
-   blazectl cert agent --name agent1
-   ```
-
-2. **Distribute to server/agent**
-
-3. **Restart service:**
-   ```bash
-   sudo systemctl restart blazelog-server
-   # or
-   sudo systemctl restart blazelog-agent
-   ```
-
-### Automated Rotation (Future)
-
-Certificate auto-rotation is planned for a future release. Until then:
-
-- Monitor certificate expiration
-- Set calendar reminders 30 days before expiry
-- Use monitoring tools to alert on expiring certs
-
-### Check Expiration
-
-```bash
-# Check all certificates
-for cert in /etc/blazelog/*.crt /etc/blazelog/agents/*.crt; do
-  echo "=== $cert ==="
-  openssl x509 -in "$cert" -enddate -noout
-done
-```
-
----
-
-## Revoking Certificates
-
-Currently, certificate revocation is handled by:
-
-1. **Stop using the certificate** - Remove from agent
-2. **Regenerate with same name** - Overwrites old cert
-3. **Delete old certificate files**
-
-### Full Revocation (Paranoid)
-
-If you suspect a certificate is compromised:
-
-1. **Regenerate CA:**
-   ```bash
-   rm -rf /etc/blazelog/ca/
-   blazectl ca init
-   ```
-
-2. **Regenerate all certificates:**
-   ```bash
-   blazectl cert server --dns server.example.com
-   blazectl cert agent --name agent1
-   blazectl cert agent --name agent2
-   # ... for all agents
-   ```
-
-3. **Redistribute to all agents**
-
----
-
-## Security Best Practices
-
-### File Permissions
-
-```bash
-# CA private key - most sensitive
-chmod 400 /etc/blazelog/ca/ca.key
-chown root:root /etc/blazelog/ca/ca.key
-
-# Server key
-chmod 400 /etc/blazelog/server.key
-chown blazelog:blazelog /etc/blazelog/server.key
-
-# Agent key
-chmod 400 /etc/blazelog/agent.key
-chown blazelog:blazelog /etc/blazelog/agent.key
-
-# Certificates (public, but restricted)
-chmod 644 /etc/blazelog/*.crt
-chmod 644 /etc/blazelog/ca/ca.crt
-```
-
-### CA Protection
-
-- Store CA key offline or on HSM for production
-- Never expose CA key to network
-- Consider separate CA for BlazeLog only
-
-### TLS Version
-
-BlazeLog enforces TLS 1.3 minimum:
-
-```yaml
-# server.yaml (default, no config needed)
-server:
-  tls:
-    min_version: "1.3"
-```
-
----
-
-## Docker Deployment
-
-### Volume Mounts
-
-```yaml
-# docker-compose.yml
-services:
-  blazelog-server:
-    volumes:
-      - ./certs/ca.crt:/etc/blazelog/ca/ca.crt:ro
-      - ./certs/server.crt:/etc/blazelog/server.crt:ro
-      - ./certs/server.key:/etc/blazelog/server.key:ro
-
-  blazelog-agent:
-    volumes:
-      - ./certs/ca.crt:/etc/blazelog/ca.crt:ro
-      - ./certs/agent.crt:/etc/blazelog/agent.crt:ro
-      - ./certs/agent.key:/etc/blazelog/agent.key:ro
-```
-
----
-
-## Troubleshooting
-
-### "certificate signed by unknown authority"
-
-**Cause:** CA certificate not installed or wrong CA
-**Solution:**
-```bash
-# Verify CA matches
-openssl verify -CAfile /etc/blazelog/ca.crt /etc/blazelog/agent.crt
-```
-
-### "certificate has expired"
-
-**Cause:** Certificate validity period passed
-**Solution:**
-```bash
-# Check expiration
-openssl x509 -in /etc/blazelog/server.crt -enddate -noout
-
-# Regenerate
-blazectl cert server --dns server.example.com
-```
-
-### "remote error: tls: bad certificate"
-
-**Cause:** Client certificate rejected by server
-**Solutions:**
-- Verify client cert is signed by same CA
-- Check Extended Key Usage includes Client Auth
-- Verify cert hasn't expired
-
-### "certificate name does not match"
-
-**Cause:** Server hostname not in certificate SANs
-**Solution:**
-```bash
-# Regenerate with correct hostname
-blazectl cert server --dns correct-hostname.example.com
-```
-
----
-
-## See Also
-
-- [Security Guide](../SECURITY.md) - Full security architecture
-- [Deployment Guide](../DEPLOYMENT.md) - Installation and setup
-- [SSH Collection Guide](ssh-collection.md) - SSH key management
-- [Troubleshooting Guide](../TROUBLESHOOTING.md) - General troubleshooting
+| Message | Cause |
+|---------|-------|
+| `certificate signed by unknown authority` in the agent's log | `ca_file` of the agent is not from the CA that issued the server's certificate |
+| `unknown certificate authority` in the agent's log | The agent's certificate is not from the CA in the server's `client_ca_file` |
+| `certificate is valid for ..., not ...` | The name in the agent's `server.address` is missing from the server's certificate: issue it again with `--hosts` |
+| `certificate has expired or is not yet valid` | Renew it, or correct the clock of the machine |
+| `certificate required` | The server has a `client_ca_file`, but the agent has no `cert_file` and `key_file` |

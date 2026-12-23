@@ -43,7 +43,8 @@ var (
 var tailCmd = &cobra.Command{
 	Use:   "tail [file...]",
 	Short: "Tail log files in real-time",
-	Long: `Tail one or more log files and display new lines as they're written.
+	Long: `Print new lines of one or more log files as they're written. With --follow=false,
+print what the files contain and exit.
 
 Supports glob patterns for monitoring multiple files at once.
 Automatically handles log rotation scenarios.
@@ -52,35 +53,17 @@ Examples:
   # Tail a single file
   blazelog tail /var/log/nginx/access.log
 
-  # Tail with follow mode (continuous watching)
-  blazelog tail /var/log/nginx/access.log --follow
+  # Print what the file contains and exit
+  blazelog tail /var/log/nginx/access.log --follow=false
 
   # Tail multiple files using glob pattern
-  blazelog tail /var/log/nginx/*.log --follow
+  blazelog tail /var/log/nginx/*.log
 
   # Tail with auto-detection of log format
   blazelog tail /var/log/nginx/error.log --parser auto
 
   # Tail with JSON output
-  blazelog tail /var/log/nginx/access.log -o json --follow
-
-  # Tail with email notifications on alerts
-  blazelog tail /var/log/nginx/*.log \
-    --alert-rules ./alerts.yaml \
-    --notify-email admin@example.com \
-    --smtp-host smtp.gmail.com \
-    --smtp-port 587 \
-    --smtp-from "BlazeLog <alerts@example.com>"
-
-  # Tail with Slack notifications
-  blazelog tail /var/log/nginx/*.log \
-    --alert-rules ./alerts.yaml \
-    --notify-slack https://hooks.slack.com/services/T00/B00/xxx
-
-  # Tail with Teams notifications
-  blazelog tail /var/log/nginx/*.log \
-    --alert-rules ./alerts.yaml \
-    --notify-teams https://outlook.office.com/webhook/xxx`,
+  blazelog tail /var/log/nginx/access.log --parser nginx -o json`,
 	Args: cobra.MinimumNArgs(1),
 	Run:  runTail,
 }
@@ -93,13 +76,13 @@ func init() {
 	tailCmd.Flags().BoolVar(&tailShowFile, "show-file", true, "show file path for each line (useful with multiple files)")
 
 	// Alert flags
-	tailCmd.Flags().StringVar(&tailAlertRules, "alert-rules", "", "path to alert rules YAML file")
+	tailCmd.Flags().StringVar(&tailAlertRules, "alert-rules", "", "path to alert rules YAML file, used only together with --parser and a --notify flag")
 
 	// Email notification flags
 	tailCmd.Flags().StringSliceVar(&tailNotifyEmail, "notify-email", nil, "email addresses for notifications (can be specified multiple times)")
 	tailCmd.Flags().StringVar(&tailSMTPHost, "smtp-host", "", "SMTP server host")
 	tailCmd.Flags().IntVar(&tailSMTPPort, "smtp-port", 587, "SMTP server port (587 for STARTTLS, 465 for implicit TLS)")
-	tailCmd.Flags().StringVar(&tailSMTPUser, "smtp-user", "", "SMTP username (optional)")
+	tailCmd.Flags().StringVar(&tailSMTPUser, "smtp-user", "", "SMTP username (optional), its password is read from BLAZELOG_SMTP_PASS")
 	tailCmd.Flags().StringVar(&tailSMTPFrom, "smtp-from", "", "sender email address")
 
 	// Slack notification flags

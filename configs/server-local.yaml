@@ -7,7 +7,7 @@ server:
   allow_insecure: true
 
 database:
-  # SQLite: users, projects, alert rules
+  # SQLite: users, projects, agents
   path: "./data/blazelog.db"
 
 auth:
@@ -19,7 +19,7 @@ auth:
   lockout_duration: "15m"
 
 api:
-  # Safety limits for query/stream endpoints
+  # Limits for queries and live streams
   max_query_range: "168h"
   query_timeout: "10s"
   stream_max_duration: "30m"
@@ -40,4 +40,4 @@ clickhouse:
   flush_interval: "1s"
   max_buffer_size: 100000
   max_open_conns: 10
-  retention_days: 30
+  retention_days: 30  # older logs are deleted

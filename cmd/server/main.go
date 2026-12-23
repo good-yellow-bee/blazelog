@@ -56,7 +56,7 @@ var healthCmd = &cobra.Command{
 
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "config file path (optional)")
-	rootCmd.PersistentFlags().StringVarP(&profile, "profile", "p", "", "config profile (dev, prod) - loads configs/server-{profile}.yaml")
+	rootCmd.PersistentFlags().StringVarP(&profile, "profile", "p", "", "config profile, loads configs/server-{profile}.yaml")
 	rootCmd.PersistentFlags().StringVarP(&grpcAddr, "address", "a", "", "gRPC listen address (overrides config, default \":9443\")")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 

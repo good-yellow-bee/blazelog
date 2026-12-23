@@ -1,8 +1,8 @@
 # First Run
 
-From an empty folder to a log line in BlazeLog, encrypted all the way. About ten minutes, most of it the first build.
+From an empty folder to a log line in BlazeLog, encrypted all the way. Most of the time goes into the first build.
 
-You need Linux or macOS with Docker (Compose 2.20 or newer), `git`, `curl` and `openssl`, about 4 GB of free memory, and the free ports 8080 (API and web UI) and 9443 (agents).
+You need Linux or macOS with Docker (Compose 2.20 or newer), `git`, `curl` and `openssl`, and the free ports 8080 (API and web UI), 9443 (agents) and 9090 (metrics).
 
 CI runs the commands of steps 1 to 5 exactly as written here.
 
@@ -31,7 +31,7 @@ The script builds the server image and writes:
 | `certs/agent/` | Certificate of the agent on this machine |
 | `logs/` | The folder the agent on this machine reads |
 
-Keep a safe copy of `.env` and `certs/`. Without `BLAZELOG_MASTER_KEY` stored SSH credentials can't be read.
+Keep a safe copy of `.env` and `certs/`: with another `certs/ca/ca.key` you would have to give every agent a new certificate.
 
 ## 3. Start
 
@@ -85,7 +85,7 @@ docker compose exec server /blazelog user passwd --username admin
 - Logs on this machine: set `BLAZELOG_LOG_DIR=/var/log/nginx` in `.env`, list the files in `config/agent.yaml` and run the last command of step 4 again.
 - Logs on other machines: [add an agent](../DEPLOYMENT.md#agents-on-other-machines).
 
-An agent reads what is written after it starts, not the older lines. Each file must be readable by the agent, which runs as user 1000 in Docker; a missing file is waited for.
+An agent reads what is written after its first start, not the older lines, unless the source has [`start_at: "beginning"`](../CONFIGURATION.md#how-files-are-read). Personal data is [masked](../SECURITY.md#masking) before it is stored. Each file must be readable by the agent, which runs as user 1000 in Docker; a missing file is waited for.
 
 ## If something goes wrong
 
@@ -100,7 +100,7 @@ docker compose --profile agent logs server agent
 | `check secrets: BLAZELOG_... is too short` or `is a sample value` | Replace the value in `.env`, see [Secrets](../DEPLOYMENT.md#secrets) |
 | `the agent has no key` or `read agent key` from the agent | Run the first command of step 4 |
 | `unknown agent key` from the agent | Its key was renewed or the agent removed, see [Agents](../DEPLOYMENT.md#agents) |
-| `port is already allocated` | Set `BLAZELOG_HTTP_PORT` or `BLAZELOG_GRPC_PORT` in `.env` |
+| `port is already allocated` | Set another port in `.env`: `BLAZELOG_HTTP_PORT`, `BLAZELOG_GRPC_PORT` or `BLAZELOG_METRICS_PORT`, see [Settings](../DEPLOYMENT.md#settings-and-data) |
 | `file does not exist` from the agent | Create the log file or fix its path in `config/agent.yaml` |
 | `x509: certificate is valid for ..., not ...` | Delete `server.*` and `web.*` in `certs/server/`, then run `./setup.sh` with the right name and start again |
 

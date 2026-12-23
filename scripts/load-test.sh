@@ -155,7 +155,7 @@ if [ "$RUN_K6_TESTS" = true ]; then
     echo "  k6 tests:      /tmp/k6-*.txt"
 fi
 echo ""
-echo "Target metrics (from PLAN.md):"
+echo "Target metrics (goals, not measurements):"
 echo "  - Agent: <50MB memory, <5% CPU for 10k logs/sec"
 echo "  - Server: Process 100k logs/sec"
 echo "  - Query: <100ms for last 24h queries"
