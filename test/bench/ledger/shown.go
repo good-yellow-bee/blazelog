@@ -205,6 +205,9 @@ func sameMonologRest(text string, from, size int, row *Row, personal func(Masked
 	}
 	wantCtx, wantExtra, after, ok := splitMonologTail(rest)
 	if !ok {
+		if strings.HasPrefix(text[from:], "\n") {
+			return "", false
+		}
 		return fmt.Sprintf("left out: %.120q", rest), true
 	}
 	wantTrace := monologExpectedTrace(wantCtx, after)
@@ -222,7 +225,8 @@ func sameMonologRest(text string, from, size int, row *Row, personal func(Masked
 			})
 			return problem, true
 		}
-		if row.Trace != "" && wantTrace != "" &&
+		if row.Trace != "" && wantTrace != "" && row.Fields["is_exception"] == true &&
+			len(after) == 0 && len(row.Trace) <= maxText &&
 			match(wantTrace, 0, row.Trace, personal, func(end int) bool { return end == len(wantTrace) }) {
 			return "", true
 		}
@@ -261,8 +265,16 @@ func monologTraceAfterCut(text, wantTrace string) bool {
 	if head == "" {
 		return true
 	}
-	at := strings.Index(text, head)
-	return at < 0 || at > maxText/2
+	raw, err := json.Marshal(head)
+	if err != nil || len(raw) < 2 {
+		return false
+	}
+	escaped := string(raw[1 : len(raw)-1])
+	at := strings.Index(text, escaped)
+	if at < 0 {
+		at = strings.Index(text, head)
+	}
+	return at > maxText/2
 }
 
 func checkMonologFields(wantCtx, wantExtra any, _ int, row *Row, personal func(Masked) bool) string {

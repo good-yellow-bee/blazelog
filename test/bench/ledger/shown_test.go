@@ -228,6 +228,25 @@ func TestSameShownMonolog(t *testing.T) {
 				Fields:  map[string]any{"context": map[string]any{"id": 7.0}},
 			},
 		},
+		{
+			name:    "magento bracketed trace before context",
+			written: prefix + "Boom\n[stacktrace]\n#0 {main} [] []",
+			row: Row{
+				Type:    "magento",
+				Message: "Boom",
+				Trace:   "[stacktrace]\n#0 {main}",
+			},
+		},
+		{
+			name:    "shopware lost early namespaced trace in oversized entry",
+			written: prefix + message + ` {"exception":"[object] (App\\Boom(code: 0): x at /srv/a.php:10)\n[previous exception] [object] (App\\Inner(code: 0): y at /srv/b.php:5)\n` + strings.Repeat("a", 70000) + `"} []`,
+			row: Row{
+				Type:    "shopware",
+				Message: masked,
+				Fields:  map[string]any{"is_exception": true},
+			},
+			want: "context differs",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
