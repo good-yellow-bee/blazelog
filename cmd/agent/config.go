@@ -11,17 +11,32 @@ import (
 
 	"github.com/good-yellow-bee/blazelog/internal/agent"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 	"gopkg.in/yaml.v3"
 )
 
 // Config represents the agent configuration.
 type Config struct {
-	Server      ServerConfig                 `yaml:"server"`
-	Agent       AgentConfig                  `yaml:"agent"`
-	Reliability ReliabilityConfig            `yaml:"reliability"`
-	Parsers     []parser.CustomParserConfig  `yaml:"parsers"`
-	Sources     []SourceConfig               `yaml:"sources"`
-	Labels      map[string]string            `yaml:"labels"`
+	Server      ServerConfig                `yaml:"server"`
+	Agent       AgentConfig                 `yaml:"agent"`
+	Reliability ReliabilityConfig           `yaml:"reliability"`
+	Masking     MaskingConfig               `yaml:"masking"`
+	Parsers     []parser.CustomParserConfig `yaml:"parsers"`
+	Sources     []SourceConfig              `yaml:"sources"`
+	Labels      map[string]string           `yaml:"labels"`
+}
+
+// MaskingConfig configures personal data masking in the agent.
+type MaskingConfig struct {
+	Enabled  *bool                  `yaml:"enabled"`  // default: true
+	Patterns []MaskingPatternConfig `yaml:"patterns"` // custom owner patterns applied after built-in rules
+}
+
+// MaskingPatternConfig defines one custom masking regex pattern.
+type MaskingPatternConfig struct {
+	Name        string `yaml:"name"`
+	Pattern     string `yaml:"pattern"`
+	Replacement string `yaml:"replacement"` // default: [secret]
 }
 
 // ServerConfig contains server connection settings.
@@ -66,6 +81,9 @@ type SourceConfig struct {
 
 	// StartAt is where the first start of the source begins: "end" (default) or "beginning".
 	StartAt string `yaml:"start_at"`
+
+	// Masking controls personal data masking for this source (nil = inherit agent default, which is true).
+	Masking *bool `yaml:"masking"`
 
 	// Timezone is the zone of timestamps that do not name one, such as "Europe/Warsaw" (default: UTC).
 	Timezone string `yaml:"timezone"`
@@ -166,7 +184,26 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("sources[%d].timezone: %w", i, err)
 		}
 	}
+	if _, err := c.buildMasker(); err != nil {
+		return err
+	}
 	return nil
+}
+
+// buildMasker compiles the configured custom masking patterns.
+func (c *Config) buildMasker() (*privacy.Masker, error) {
+	if len(c.Masking.Patterns) == 0 {
+		return privacy.Default(), nil
+	}
+	patterns := make([]privacy.CustomPattern, len(c.Masking.Patterns))
+	for i, p := range c.Masking.Patterns {
+		patterns[i] = privacy.CustomPattern{
+			Name:        p.Name,
+			Pattern:     p.Pattern,
+			Replacement: p.Replacement,
+		}
+	}
+	return privacy.New(patterns)
 }
 
 // Hostname returns the system hostname.

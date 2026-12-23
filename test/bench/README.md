@@ -43,6 +43,7 @@ that nothing is read today; losing only a part is then accepted as progress.
 
 ## Good to know
 
+- The agent's masking is off: what is stored is compared word for word with what was written.
 - Each case has its own server, agent, database and log folder. The agent reaches the server, and
   the server reaches ClickHouse, through a small proxy that can be cut, stalled or limited.
 - Every case ends with everything running again, so a missing entry is lost, not late.

@@ -11,6 +11,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 	"github.com/good-yellow-bee/blazelog/internal/position"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 	"github.com/good-yellow-bee/blazelog/internal/tailer"
 )
 
@@ -26,7 +27,9 @@ type SourceConfig struct {
 	Type    string
 	Path    string // file path or glob pattern
 	Follow  bool
-	StartAt string // where the first start begins: StartAtBeginning, else at the end
+	StartAt string          // where the first start begins: StartAtBeginning, else at the end
+	Masking *bool           // nil or true = mask personal data (default); false = disable masking
+	Masker  *privacy.Masker // optional custom masker; defaults to privacy.Default() when masking is on
 	// Location is the zone of timestamps that do not name one; nil means UTC.
 	Location *time.Location
 }
@@ -61,7 +64,7 @@ func NewCollector(source SourceConfig, labels map[string]string, positions *posi
 	opts.Follow = source.Follow
 	opts.MustExist = false
 	opts.QuietAfter = entryQuiet
-	opts.MaxLineBytes = MaxEntryBytes
+	opts.MaxLineBytes = maxLineBytes
 	opts.Positions = positions
 	opts.Source = source.Name
 	t, err := tailer.NewMultiTailer([]string{source.Path}, opts)
@@ -79,10 +82,19 @@ func NewCollector(source SourceConfig, labels map[string]string, positions *posi
 		}
 	}
 
+	var masker *privacy.Masker
+	if source.Masking == nil || *source.Masking {
+		if source.Masker != nil {
+			masker = source.Masker
+		} else {
+			masker = privacy.Default()
+		}
+	}
+
 	return &Collector{
 		source:  source,
 		tailer:  t,
-		joiner:  newJoiner(p),
+		joiner:  newJoiner(p, masker),
 		entries: make(chan *models.LogEntry, 100),
 		labels:  labels,
 	}, nil

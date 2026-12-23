@@ -72,6 +72,22 @@ func (r *inMemoryLogRepo) DeleteBefore(ctx context.Context, before time.Time) (i
 	return 0, nil
 }
 
+func (r *inMemoryLogRepo) CountByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (r *inMemoryLogRepo) DeleteByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (r *inMemoryLogRepo) CountByProjectText(ctx context.Context, projectID, text string) (int64, error) {
+	return 0, nil
+}
+
+func (r *inMemoryLogRepo) DeleteByProjectText(ctx context.Context, projectID, text string) (int64, error) {
+	return 0, nil
+}
+
 func (r *inMemoryLogRepo) GetErrorRates(ctx context.Context, filter *storage.AggregationFilter) (*storage.ErrorRateResult, error) {
 	var total, errs int64
 	for _, rec := range r.records {
@@ -531,6 +547,14 @@ func TestAccess_APIProjects(t *testing.T) {
 
 		{"update project operator denied", http.MethodPut, "/api/v1/projects/proj-a", "op-a", `{"description":"x"}`, http.StatusForbidden, nil},
 		{"update project viewer denied", http.MethodPut, "/api/v1/projects/proj-a", "viewer-a", `{"description":"x"}`, http.StatusForbidden, nil},
+		{"count logs op-a", http.MethodGet, "/api/v1/projects/proj-a/logs/count", "op-a", "", http.StatusForbidden, nil},
+		{"erase logs op-a", http.MethodPost, "/api/v1/projects/proj-a/logs/erase", "op-a", `{"text":"x","confirm":true}`, http.StatusForbidden, nil},
+		{"count logs viewer-a", http.MethodGet, "/api/v1/projects/proj-a/logs/count", "viewer-a", "", http.StatusForbidden, nil},
+		{"erase logs viewer-a", http.MethodPost, "/api/v1/projects/proj-a/logs/erase", "viewer-a", `{"text":"x","confirm":true}`, http.StatusForbidden, nil},
+		{"count logs admin", http.MethodGet, "/api/v1/projects/proj-a/logs/count", "admin", "", http.StatusOK, nil},
+		{"erase logs admin", http.MethodPost, "/api/v1/projects/proj-a/logs/erase", "admin", `{"text":"x","confirm":true}`, http.StatusOK, nil},
+		{"count logs unauthenticated", http.MethodGet, "/api/v1/projects/proj-a/logs/count", "", "", http.StatusUnauthorized, nil},
+		{"erase logs unauthenticated", http.MethodPost, "/api/v1/projects/proj-a/logs/erase", "", `{"text":"x","confirm":true}`, http.StatusUnauthorized, nil},
 		{"delete project operator denied", http.MethodDelete, "/api/v1/projects/proj-a", "op-a", "", http.StatusForbidden, nil},
 		{"add user operator denied", http.MethodPost, "/api/v1/projects/proj-a/users", "op-a", `{"user_id":"test-viewer-none","role":"viewer"}`, http.StatusForbidden, nil},
 		{"remove user viewer denied", http.MethodDelete, "/api/v1/projects/proj-a/users/test-viewer-a", "viewer-a", "", http.StatusForbidden, nil},
