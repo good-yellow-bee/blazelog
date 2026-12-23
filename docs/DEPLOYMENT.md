@@ -139,7 +139,22 @@ done
 docker compose start
 ```
 
-The archives are in your home folder and not encrypted: store them on an encrypted disk, readable only by their owner. To restore, unpack each file into an empty volume of the same name while BlazeLog is stopped. Stored SSH credentials need the same `BLAZELOG_MASTER_KEY`.
+The archives are in your home folder and not encrypted: store them on an encrypted disk, readable only by their owner.
+
+To restore, put `.env` and `certs/` back, run `./setup.sh` (it keeps what is there and sets the owners of the keys), then replace both volumes with the archives. This deletes what the volumes hold now; a volume without its archive is left alone:
+
+```sh
+docker compose --profile agent down
+for volume in blazelog-data blazelog-clickhouse-data; do
+  [ -f "$HOME/$volume.tar.gz" ] &&
+    docker volume rm -f "$volume" &&
+    docker run --rm -v "$volume:/to" -v "$HOME:/from:ro" alpine \
+      tar -xzf "/from/$volume.tar.gz" -C /to
+done
+docker compose up -d --wait
+```
+
+Add `--profile agent` to the last command if you use the agent on this machine. Compose may warn that it did not create the volumes; they are the right ones. Stored SSH credentials need the same `BLAZELOG_MASTER_KEY`.
 
 ---
 
@@ -157,15 +172,15 @@ Add `--profile agent` if you use the agent on this machine. Make a [backup](#bac
 This version refuses weak secrets and unencrypted connections. Before you upgrade:
 
 1. **Stop the old containers**, still with the old files: `docker compose --profile dev --profile prod down`. Never add `-v`, it deletes the data.
-2. **Back up** `.env` and the volumes, with the loop from [Backup](#backup). If you used certificates, copy them out of their old volume:
+2. **Back up** `.env` and the volumes, with the loop from [Backup](#backup). The containers are gone, so its `stop` and `start` do nothing here. If you used certificates, copy them out of their old volume:
 
    ```sh
    mkdir -p certs/server certs/ca
    docker run --rm -v blazelog-certs:/from:ro -v "$PWD/certs:/to" alpine cp -r /from/. /to/server/
    ```
 
-   Move `ca.key` to `certs/ca/` and put a copy of `ca.crt` there, so that your agents stay connected. `setup.sh` refuses to run when `ca.crt` is there without `ca.key`.
-3. **Get the new version.** Copy your edited files in `config/` to another folder first, then `git checkout -- config && git pull`. `config/server.yaml` replaces `server-prod.yaml` and `server-dev.yaml`: repeat your changes there. `docker-compose.prod.yml` and `docker-compose.override.yml` are gone, no extra file is needed.
+   Put `ca.key` and `ca.crt` of your CA in `certs/ca/`, so that your agents stay connected. `ca.key` is in the folder you gave to `ca init`; it is in the volume only if you copied it there, then move it from `certs/server/`. `setup.sh` refuses to run when `ca.crt` is there without `ca.key`.
+3. **Get the new version.** `git status` lists the files you edited, `docker-compose.yml` included. Copy them to another folder, then `git checkout -- . && git pull`. Repeat your changes in the new files; secrets you had written into a compose file go into `.env`. `config/server.yaml` replaces `server-prod.yaml` and `server-dev.yaml`. `docker-compose.prod.yml` and `docker-compose.override.yml` are gone, no extra file is needed.
 4. **Check `.env`.** Look for `$(openssl`, `ChangeMe`, `devpassword` and short or empty values. Older instructions could leave the text of a command as the secret. Treat such an install as open to strangers: replace the values and change all user passwords.
 
    | Variable | What to do, and the effect |
@@ -176,7 +191,7 @@ This version refuses weak secrets and unencrypted connections. Before you upgrad
    | `BLAZELOG_MASTER_KEY` | Delete a bad line. Stored SSH credentials can't be read any more: enter them again |
    | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Delete the line, it is not used once `admin` exists. The account keeps its password: change it in step 6 |
 
-5. **Run `./setup.sh`** with the names your clients and agents use. It adds the missing secrets and certificates and keeps the existing ones.
+5. **Run `./setup.sh`** with the names your clients and agents use. It adds the missing secrets and certificates and keeps the existing ones. An old server certificate usually lacks the name `server`, which the agent on this machine connects to: if you use that agent, delete `certs/server/server.crt` and `server.key` first. The new ones come from the same CA.
 6. **Start**: `docker compose up -d --build --wait`. Compose may warn that the volumes were created for another project; they are the right ones. If `admin` still had a password from the old instructions, change it: `docker compose exec server /blazelog user passwd --username admin`.
 7. **Change every client** of the API from `http://` to `https://` and let it trust the certificate, see [Certificates](#certificates).
 8. **Give every agent** a certificate, see [Agents on other machines](#agents-on-other-machines). An agent without `server.tls` settings no longer starts.
