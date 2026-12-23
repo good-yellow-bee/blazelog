@@ -92,7 +92,7 @@ func fakeServer(t *testing.T, fail ...string) (calls *[]string) {
 func answerPrompt(t *testing.T, text string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "stdin")
-	if err := os.WriteFile(path, []byte(text+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.Open(path)
@@ -112,10 +112,10 @@ func TestDeletingLogsGoesThroughTheServer(t *testing.T) {
 		answer string
 		want   []string
 	}{
-		"erase, confirmed":  {erase, "y", []string{"erase p2 jan@example.com", "logout"}},
-		"erase, declined":   {erase, "n", []string{"logout"}},
+		"erase, confirmed":  {erase, "y\n", []string{"erase p2 jan@example.com", "logout"}},
+		"erase, declined":   {erase, "n\n", []string{"logout"}},
 		"delete, confirmed": {remove, "y", []string{"delete p2", "logout"}},
-		"delete, declined":  {remove, "n", []string{"logout"}},
+		"delete, declined":  {remove, "\n", []string{"logout"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -206,19 +206,7 @@ func TestDeletingLogsFailsWhenTheServerDoes(t *testing.T) {
 
 func TestNoAnswerIsAnError(t *testing.T) {
 	calls := fakeServer(t)
-	path := filepath.Join(t.TempDir(), "empty")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	old := os.Stdin
-	os.Stdin = f
-	defer func() { os.Stdin = old }()
-
+	answerPrompt(t, "")
 	logsProjectName, logsProjectID, logsSearchText, logsForce = "", "p2", "x", false
 	if err := logsEraseCmd.RunE(logsEraseCmd, nil); err == nil || !strings.Contains(err.Error(), "--force") {
 		t.Errorf("got %v", err)

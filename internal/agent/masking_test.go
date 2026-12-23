@@ -364,3 +364,26 @@ func TestCutLineFullOfValuesKeepsItsText(t *testing.T) {
 		t.Errorf("level %q, %d addresses left", e.Level, strings.Count(e.Message, privacy.Email))
 	}
 }
+
+func TestCutLineOfInvalidBytesIsKept(t *testing.T) {
+	t.Parallel()
+	const head = "[2026-12-22T10:00:00+00:00] main.ERROR: "
+	junk := strings.Repeat("\xff", 70000)
+	for _, line := range []string{
+		head + "database lost " + junk,
+		head + junk[:66000] + strings.Repeat(" more text", 500),
+	} {
+		entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento"}, head+"before\n"+line+"\n#0 frame\n")
+		if len(entries) != 2 {
+			t.Fatalf("%.60q: got %d entries", line, len(entries))
+		}
+		if e := entries[1]; e.Level != models.LevelError || !strings.HasPrefix(e.Raw, head) || !strings.Contains(e.Raw, "[cut by blazelog: ") {
+			t.Errorf("%.60q: level %q, raw %.120q", line, e.Level, e.Raw)
+		}
+	}
+
+	entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento"}, junk+"\n")
+	if len(entries) != 1 || entries[0].Level != models.LevelUnknown || !strings.HasSuffix(entries[0].Raw, "bytes left out]") {
+		t.Errorf("got %+v", entries)
+	}
+}

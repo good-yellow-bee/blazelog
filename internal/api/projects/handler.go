@@ -321,12 +321,12 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	jsonNoContent(w)
 }
 
-// deleteLogsFailure tells an admin whether the entries are gone although the request failed.
+// deleteLogsFailure tells an admin what is known to be gone although the request failed.
 func deleteLogsFailure(deleted int64) string {
 	if deleted == 0 {
-		return "failed to delete project logs"
+		return "failed to delete project logs, some may be deleted already; see the server log"
 	}
-	return fmt.Sprintf("%d log entries deleted, but the summary tables were not corrected; see the server log", deleted)
+	return fmt.Sprintf("%d log entries deleted, but the summary tables were not corrected, and repeating this does not correct them; see the server log", deleted)
 }
 
 // LogCountResponse reports how many logs belong to a project.

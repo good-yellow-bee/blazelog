@@ -113,16 +113,20 @@ func (m *Masker) SafeCut(text string, limit int) string {
 		for limit > 0 && !utf8.RuneStart(text[limit]) {
 			limit--
 		}
-		// Some rules match at the end of the text only, and more may follow the cut.
-		start := strings.TrimSuffix(m.MaskText(text[:limit]+"\n"), "\n")
-		same := 0
-		for same < min(len(start), len(masked)) && start[same] == masked[same] {
-			same++
+		// A rule may need the end of the text, or a character after the value: test the cut with both.
+		differs := 0
+		for _, end := range []string{"", "\n."} {
+			start := strings.TrimSuffix(m.MaskText(text[:limit]+end), end)
+			same := 0
+			for same < min(len(start), len(masked)) && start[same] == masked[same] {
+				same++
+			}
+			differs = max(differs, len(start)-same)
 		}
-		if same == len(start) {
+		if differs == 0 {
 			return text[:limit]
 		}
-		limit -= max(len(start)-same, least)
+		limit -= max(differs, least)
 	}
 	return ""
 }

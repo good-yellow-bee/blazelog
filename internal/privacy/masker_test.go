@@ -531,13 +531,13 @@ func TestFieldsAreMaskedWhateverTheirName(t *testing.T) {
 
 func TestSafeCutLeavesNoPartOfAValue(t *testing.T) {
 	t.Parallel()
-	custom, err := New([]CustomPattern{{Name: "tax-id", Pattern: `\bNIP-\d{10}\b`}})
+	custom, err := New([]CustomPattern{{Name: "tax-id", Pattern: `\bNIP-\d{10}\b`}, {Name: "customer", Pattern: `CUST-\d+\s`, Replacement: "[customer] "}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, value := range []string{
 		"jan.kowalski@example.com", "+48 601 234 567", "203.0.113.77", "order #000000123",
-		"4111 1111 1111 1111", "Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD", "NIP-1234567890", "00-950 Warszawa",
+		"4111 1111 1111 1111", "Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD", "NIP-1234567890", "00-950 Warszawa", "CUST-123456",
 	} {
 		before := strings.Repeat("żółw ", 50) + "x: "
 		text := before + value + " and more text"
@@ -549,6 +549,10 @@ func TestSafeCutLeavesNoPartOfAValue(t *testing.T) {
 			}
 			if masked := custom.MaskText(got); !strings.HasPrefix(want, masked) {
 				t.Errorf("%s at %d: left %q", value, limit-len(before), masked[len(masked)-min(40, len(masked)):])
+			}
+			const next = "\nmore"
+			if masked := strings.TrimSuffix(custom.MaskText(got+next), next); !strings.HasPrefix(want, masked) {
+				t.Errorf("%s at %d, more lines after it: left %q", value, limit-len(before), masked[len(masked)-min(40, len(masked)):])
 			}
 			if len(got) < limit-200 {
 				t.Errorf("%s at %d: %d bytes lost", value, limit, limit-len(got))

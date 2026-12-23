@@ -101,7 +101,7 @@ func confirmed(force bool, prompt string) (bool, error) {
 	}
 	fmt.Print(prompt)
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
+	if err != nil && line == "" {
 		return false, fmt.Errorf("no answer, nothing was deleted (--force skips the question): %w", err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(line), "y") {

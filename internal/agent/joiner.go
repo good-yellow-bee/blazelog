@@ -65,14 +65,16 @@ func (j *joiner) add(line *tailer.Line) []joined {
 	open := j.open[id] // always nil when each line is an entry
 	text := validText(line.Text)
 	if line.Cut > 0 && j.masker != nil {
-		kept := j.masker.SafeCut(text, max(0, len(text)-cutMargin))
+		// Counted in the bytes that were read: invalid ones can shrink to a single character.
+		limit := len(validText(line.Text[:max(0, len(line.Text)-cutMargin)]))
+		kept := j.masker.SafeCut(text, limit)
 		shorter := *line
 		shorter.Cut += int64(len(text) - len(kept))
 		text, line = kept, &shorter
 	}
 	starts := text != "" && j.multi != nil && j.multi.IsStartOfEntry(text)
 	if open == nil && !starts {
-		if text == "" {
+		if text == "" && line.Cut == 0 {
 			return nil
 		}
 		single := &openEntry{}
@@ -166,13 +168,17 @@ func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) bool {
 		if left > 0 {
 			body = strings.TrimSuffix(text, cutMark(left))
 		}
+		before := left
 		marked := len(body) < len(text)
+		if !marked {
+			before = 0
+		}
 		body = m.MaskText(body)
 		if !marked && len(body) <= MaxEntryBytes {
 			return body
 		}
 		cut = cut || len(body) > MaxEntryBytes // a placeholder can be longer than what it replaces
-		body, _ = limitText(body, left)
+		body, _ = limitText(body, before)
 		return body
 	}
 
@@ -184,7 +190,9 @@ func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) bool {
 		entry.Message = mask(entry.Message)
 	}
 	trace, hasTrace := entry.Fields["stack_trace"].(string)
-	delete(entry.Fields, "stack_trace")
+	if hasTrace {
+		delete(entry.Fields, "stack_trace")
+	}
 	entry.Fields = m.MaskFields(entry.Fields)
 	if hasTrace {
 		entry.SetField("stack_trace", mask(trace))
