@@ -175,6 +175,10 @@ func (m *Masker) MaskValue(value any) any {
 		out := make(map[string]any, len(v))
 		for k, val := range v {
 			mk := m.MaskText(k)
+			if k == "prestashop_version" { // four numbers look like an IP address
+				out[mk] = val
+				continue
+			}
 			if IsSecretKey(k) {
 				out[mk] = Secret
 				continue
