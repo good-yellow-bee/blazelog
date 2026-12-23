@@ -5,9 +5,10 @@ info:
   description: |
     REST API of the BlazeLog server. Examples: API_GUIDE.md.
 
-    Every call that needs a token can also answer 429 `RATE_LIMITED`, and every call 500 `INTERNAL_ERROR`.
+    Calls that need a token, except logout, can also answer 429 `RATE_LIMITED`. Calls under `/api/v1` can answer
+    500 `INTERNAL_ERROR`.
 
-    `/api/v1/alerts` and `/api/v1/connections` belong to functions that are switched off. They answer
+    `/api/v1/alerts` and `/api/v1/connections` belong to functions that are switched off. Signed-in calls get
     501 `NOT_AVAILABLE` and are not described here.
 
 servers:
@@ -194,6 +195,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /api/v1/users:
     get:
@@ -353,7 +356,7 @@ paths:
       description: |
         Admin can reset password for non-admin users only.
         Cannot reset other admin passwords.
-        Invalidates all existing sessions and tokens for the user.
+        Ends the user's web sessions and refresh tokens.
       parameters:
         - $ref: '#/components/parameters/UserID'
       requestBody:
@@ -371,7 +374,7 @@ paths:
                   description: Uppercase, lowercase, digit and special character needed; at most 72 bytes
       responses:
         '204':
-          description: Password reset successfully, all sessions invalidated
+          description: Password reset, web sessions and refresh tokens ended
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -667,6 +670,8 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/ContextResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':

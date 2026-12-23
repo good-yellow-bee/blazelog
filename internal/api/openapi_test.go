@@ -7,11 +7,9 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"gopkg.in/yaml.v3"
 )
-
-// switchedOff are the routes that answer 501 (internal/features) and are left out of the spec.
-var switchedOff = []string{"/api/v1/alerts", "/api/v1/connections"}
 
 func TestOpenAPIMatchesRouter(t *testing.T) {
 	data, err := os.ReadFile("../../docs/api/openapi.yaml")
@@ -31,9 +29,12 @@ func TestOpenAPIMatchesRouter(t *testing.T) {
 		}
 	}
 
+	// Switched off routes are left out of the spec. Read before the fixture turns every function on.
+	switchedOff := map[string]bool{"/api/v1/alerts": !features.Alerts, "/api/v1/connections": !features.SSHConnections}
+
 	err = chi.Walk(newAccessFixture(t).srv.setupRouter(), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		for _, prefix := range switchedOff {
-			if strings.HasPrefix(route, prefix+"/") {
+		for prefix, off := range switchedOff {
+			if off && strings.HasPrefix(route, prefix+"/") {
 				return nil
 			}
 		}
