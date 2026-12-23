@@ -26,7 +26,7 @@ sources:
     path: "/var/log/app/access.log"
     # project_id: ""  # needed for each source when the agent has several projects
 
-  # More examples. The file must exist when the agent starts.
+  # More examples. A missing file is waited for.
   # - name: "magento-system"
   #   type: "magento"
   #   path: "/var/log/app/system.log"
