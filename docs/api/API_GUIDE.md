@@ -90,8 +90,8 @@ api "$URL/api/v1/logs?start=$START&type=nginx&q=checkout&page=2"
 | `level`, `levels` | One level, or several with commas: `debug`, `info`, `warning`, `error`, `fatal`, `unknown` |
 | `type` | `nginx`, `apache`, `magento`, `prestashop`, `wordpress`, `woocommerce`, `shopware`, `php`, `unknown` |
 | `source`, `agent_id`, `file_path` | Exact value |
-| `q` | Text in the message; upper and lower case differ |
-| `search_mode` | `token` (default): every word of `q`, in any order, as whole words. `phrase`: `q` exactly as written, not cutting a word at either end. `substring`: any part of the text |
+| `q` | Text in the message |
+| `search_mode` | `token` (default): every word of `q`, in any order, as whole words. `phrase`: `q` exactly as written, not cutting a word at either end. `substring`: any part of the text. Only `substring` tells capitals apart |
 | `filter` | An expression, see below |
 | `page`, `per_page` | From 1; 50 entries per page, at most 1000 |
 | `order`, `order_dir` | `timestamp` (default) or `level`; `desc` (default) or `asc` |

@@ -195,7 +195,22 @@ func (r *clickhouseLogRepo) DeleteByProjectText(ctx context.Context, projectID, 
 	return r.deleteAndRebuildSummaries(ctx, "project_id = ? AND "+textMatchClause, []any{projectID, text, text, text, text, text})
 }
 
+// ErrIndexBuilding is returned for a deletion asked for while the search index
+// is being built: it would queue behind the build and could time out, leaving
+// the summary tables behind.
+var ErrIndexBuilding = errors.New("the search index is still being built, try again later")
+
 func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where string, args []any) (int64, error) {
+	var building uint64
+	if err := r.db.QueryRowContext(ctx, `SELECT count() FROM system.mutations
+		WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done
+		AND command LIKE '%MATERIALIZE INDEX idx_message_lower%'`).Scan(&building); err != nil {
+		return 0, fmt.Errorf("read mutations: %w", err)
+	}
+	if building > 0 {
+		return 0, ErrIndexBuilding
+	}
+
 	r.insertMu.Lock()
 	defer r.insertMu.Unlock()
 

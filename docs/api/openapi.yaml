@@ -459,7 +459,7 @@ paths:
           in: query
           schema:
             type: string
-          description: Text to find in the message, case-sensitive, at most 10000 bytes (400 if longer)
+          description: Text to find in the message, at most 10000 bytes (400 if longer)
         - $ref: '#/components/parameters/SearchMode'
         - name: filter
           in: query
@@ -1232,7 +1232,7 @@ components:
         default: token
       description: |
         How `q` is matched: `token` every word of it, in any order, as whole words; `phrase` the text exactly as written,
-        not cutting a word at either end; `substring` any part of the text
+        not cutting a word at either end; `substring` any part of the text. Only `substring` tells capitals apart
     ProjectID:
       name: id
       in: path
