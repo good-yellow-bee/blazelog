@@ -26,11 +26,18 @@ reliability:
 # path may be a pattern like "/var/log/app/*.log"; files that appear later are picked up.
 # start_at: where the first start of a source begins, "end" (default, old logs can be huge)
 # or "beginning". After that the agent goes on where it stopped.
+# timezone: the zone of times in logs that do not name one, such as "Europe/Warsaw"
+# (default: UTC). It matters for the error logs of nginx and Apache.
 sources:
   - name: "nginx-access"
     type: "nginx"
     path: "/var/log/nginx/access.log"
     # start_at: "beginning"
+
+  - name: "nginx-error"
+    type: "nginx-error"
+    path: "/var/log/nginx/error.log"
+    # timezone: "Europe/Warsaw"
 
   # More examples. A missing file is waited for.
   # - name: "magento-system"
@@ -45,6 +52,10 @@ sources:
   # - name: "apache-access"
   #   type: "apache"
   #   path: "/var/log/apache2/access.log"
+  # - name: "apache-error"
+  #   type: "apache-error"
+  #   path: "/var/log/apache2/error.log"
+  #   timezone: "Europe/Warsaw"
 
 labels:
   environment: "production"

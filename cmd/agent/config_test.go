@@ -79,7 +79,7 @@ agent: {id: "a", name: "n", project_id: "shop-a", key_file: "key", batch_size: 5
 reliability: {buffer_dir: "buf", buffer_max_size: "2KB", heartbeat_interval: 3s, reconnect_initial: 4s, reconnect_max: 5s}
 sources:
   - {name: "one", type: "nginx", path: "one.log"}
-  - {name: "two", type: "nginx", path: "two.log", project_id: "shop-b", start_at: "beginning"}
+  - {name: "two", type: "nginx", path: "two.log", project_id: "shop-b", start_at: "beginning", timezone: "Europe/Warsaw"}
 labels: {env: "test"}
 `
 	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
@@ -94,6 +94,10 @@ labels: {env: "test"}
 	if err != nil {
 		t.Fatal(err)
 	}
+	warsaw, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := &agent.Config{
 		ID:            "a",
 		Name:          "n",
@@ -103,8 +107,8 @@ labels: {env: "test"}
 		BatchSize:     50,
 		FlushInterval: 2 * time.Second,
 		Sources: []agent.SourceConfig{
-			{Name: "one", Type: "nginx", Path: "one.log", Follow: true},
-			{Name: "two", Type: "nginx", Path: "two.log", Follow: true, ProjectID: "shop-b", StartAt: "beginning"},
+			{Name: "one", Type: "nginx", Path: "one.log", Follow: true, Location: time.UTC},
+			{Name: "two", Type: "nginx", Path: "two.log", Follow: true, ProjectID: "shop-b", StartAt: "beginning", Location: warsaw},
 		},
 		Labels:            map[string]string{"env": "test"},
 		TLS:               &agent.TLSConfig{CAFile: "ca.crt"},
@@ -136,6 +140,23 @@ sources:
 		}
 		if ok && cfg.Sources[0].StartAt != value {
 			t.Errorf("StartAt = %q, want %q", cfg.Sources[0].StartAt, value)
+		}
+	}
+}
+
+func TestLoadConfigTimezone(t *testing.T) {
+	for value, ok := range map[string]bool{"": true, "Europe/Warsaw": true, "Local": true, "Europe/Warszawa": false} {
+		configFile := filepath.Join(t.TempDir(), "agent.yaml")
+		content := `
+server: {address: "localhost:9443", tls: {enabled: false}}
+sources:
+  - {name: "shop", type: "nginx-error", path: "/var/log/x.log", timezone: "` + value + `"}
+`
+		if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(configFile); (err == nil) != ok {
+			t.Errorf("timezone %q: error %v", value, err)
 		}
 	}
 }

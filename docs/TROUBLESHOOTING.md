@@ -652,7 +652,7 @@ sources:
 ```
 
 **Check 2: Custom log format**
-- For your own Nginx/Apache format, add a custom regex parser
+- Describe a custom Nginx/Apache format under `parsers`
 
 **Check 3: Log file content**
 ```bash

@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -248,6 +249,9 @@ func wholeMessage(written, message string) bool {
 	}
 	if strings.HasPrefix(written, "{") {
 		written += "\n" + unescape(written)
+	} else {
+		// A parser may take the client out of the text around it.
+		written += "\n" + clientPattern.ReplaceAllString(unescapeApache(written), "")
 	}
 
 	found := false
@@ -295,7 +299,8 @@ func wholeTrace(written, trace string) bool {
 	}
 	// Some formats hold the trace in one line: escaped, or as a JSON list.
 	split := unescape(strings.ReplaceAll(written, `","`, "\"\n"))
-	return holds(lines(written), got) || holds(lines(quotedFrame.ReplaceAllString(split, "\"\n$1")), got)
+	return holds(lines(written), got) || holds(lines(unescapeApache(written)), got) ||
+		holds(lines(quotedFrame.ReplaceAllString(split, "\"\n$1")), got)
 }
 
 func holds(want, got []string) bool {
@@ -321,6 +326,24 @@ func sameTraceLine(want, got string) bool {
 		return ok && (rest == "" || rest[0] == '"')
 	}
 	return strings.Contains(want, got)
+}
+
+var (
+	clientPattern = regexp.MustCompile(` \[client [^\]]+\]`)
+	apacheEscape  = regexp.MustCompile(`\\x[0-9a-f]{2}|\\[nt"\\]`)
+)
+
+// unescapeApache puts back the letters and line breaks that Apache writes as codes.
+func unescapeApache(text string) string {
+	return apacheEscape.ReplaceAllStringFunc(text, func(escape string) string {
+		if code, err := strconv.ParseUint(strings.TrimPrefix(escape, `\x`), 16, 8); err == nil {
+			if code < 0x80 {
+				return escape
+			}
+			return string([]byte{byte(code)})
+		}
+		return map[string]string{`\n`: "\n", `\t`: "\t", `\"`: `"`, `\\`: `\`}[escape]
+	})
 }
 
 var escapePattern = regexp.MustCompile(`(\\u[0-9a-fA-F]{4})+|\\.`)

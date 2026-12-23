@@ -27,6 +27,9 @@ sources:
     # project_id: ""  # needed for each source when the agent has several projects
 
   # More examples. A missing file is waited for.
+  # - name: "nginx-error"
+  #   type: "nginx-error"
+  #   path: "/var/log/app/error.log"
   # - name: "magento-system"
   #   type: "magento"
   #   path: "/var/log/app/system.log"

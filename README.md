@@ -84,7 +84,7 @@ blazelog parse nginx /var/log/nginx/access.log
 blazelog parse magento /var/www/magento/var/log/system.log
 
 # Output as JSON
-blazelog parse auto /var/log/*.log --format json
+blazelog parse auto /var/log/app.log -o json
 ```
 
 ### Tail logs with alerts
