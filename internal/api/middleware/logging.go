@@ -56,7 +56,7 @@ func RequestLogger(verbose bool) func(http.Handler) http.Handler {
 				log.Printf("[%s] %s %s %d %d %v",
 					requestID,
 					r.Method,
-					r.URL.Path,
+					r.URL.EscapedPath(), // a decoded path may hold line breaks
 					wrapped.status,
 					wrapped.size,
 					duration,

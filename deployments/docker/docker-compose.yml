@@ -69,7 +69,8 @@ services:
       - clickhouse-data:/var/lib/clickhouse
       - clickhouse-logs:/var/log/clickhouse-server
     healthcheck:
-      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      # Not over localhost: the temporary server of the first start answers there too.
+      test: ["CMD-SHELL", 'clickhouse-client --host "$$(hostname)" --query "SELECT 1"']
       interval: 5s
       timeout: 10s
       retries: 5

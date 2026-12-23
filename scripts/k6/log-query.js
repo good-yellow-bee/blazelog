@@ -56,7 +56,7 @@ export function setup() {
   // Try API login first
   const apiRes = http.post(`${BASE_URL}/api/auth/login`, JSON.stringify({
     username: __ENV.BLAZELOG_USER || 'admin',
-    password: __ENV.BLAZELOG_PASS || 'admin123',
+    password: __ENV.BLAZELOG_PASS,
   }), {
     headers: { 'Content-Type': 'application/json' },
   });
