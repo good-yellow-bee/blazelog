@@ -1,0 +1,60 @@
+# A throwaway PrestaShop shop. Started by the driver in test/shops, which sets the variables.
+services:
+  db:
+    image: mariadb:11.4
+    pull_policy: never
+    environment: {MARIADB_ROOT_PASSWORD: throwaway, MARIADB_DATABASE: prestashop}
+    command: ["--innodb-buffer-pool-size=128M", "--skip-ssl"]
+    mem_limit: 400m
+    healthcheck: {test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"], interval: 2s, retries: 90}
+
+  shop:
+    image: ${SHOP_IMAGE:?}
+    pull_policy: never
+    depends_on: {db: {condition: service_healthy}}
+    entrypoint: ["/blz/start.sh"]
+    ports: ["127.0.0.1:${SHOP_PORT:?}:80"]
+    mem_limit: 1400m
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /var/run/apache2/apache2.pid && ! test -d /var/www/html/install"]
+      interval: 5s
+      timeout: 5s
+      retries: 72
+    environment: &presta
+      TZ: Europe/Warsaw
+      APACHE_LOG_DIR: /logs/apache
+      DB_SERVER: db
+      DB_PORT: "3306"
+      DB_NAME: prestashop
+      DB_USER: root
+      DB_PASSWD: throwaway
+      PS_DOMAIN: "127.0.0.1:${SHOP_PORT:?}"
+      PS_INSTALL_AUTO: "1"
+      PS_DEV_MODE: "0"
+      PS_COUNTRY: PL
+      PS_LANGUAGE: en
+      ADMIN_MAIL: admin@example.com
+      ADMIN_PASSWD: throwaway123
+    volumes: &files
+      - html:/var/www/html
+      - logs:/logs
+      - state:/state
+      - .:/blz:ro
+      - ./php.ini:/usr/local/etc/php/conf.d/zz-blz.ini:ro
+
+  cli:
+    profiles: [cli]
+    image: ${SHOP_IMAGE:?}
+    pull_policy: never
+    user: "33:33"
+    environment: *presta
+    volumes: *files
+
+volumes:
+  html:
+  logs:
+  state:
+
+networks:
+  default:
+    ipam: {config: [{subnet: "${SHOP_SUBNET:?}"}]}

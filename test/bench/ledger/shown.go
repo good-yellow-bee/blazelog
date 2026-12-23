@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"regexp"
@@ -63,6 +64,9 @@ func SameShown(written string, head *regexp.Regexp, row *Row, personal func(Mask
 	text := written
 	if row.Type == "apache" {
 		text = unescapeApache(text)
+	}
+	if row.Type == "prestashop" && strings.HasPrefix(text, "*") {
+		text = html.UnescapeString(text)
 	}
 	text = strings.ToValidUTF8(text, "\uFFFD")
 	at := head.FindStringIndex(text)

@@ -199,6 +199,9 @@ var cases = []testCase{
 		midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, src.zone)
 		c.at(midnight.Add(-40*time.Second), 15*time.Minute)
 		c.cause("exception", "") // ensure the pre-midnight day's file exists before counting
+		if daily.ExtraKind != "" {
+			c.cause(daily.ExtraKind, "")
+		}
 		first := must(c.shop.files(src))
 		wait := c.meanwhile(80, 4, 80*time.Second, "exception", "")
 		if daily.ExtraKind != "" {

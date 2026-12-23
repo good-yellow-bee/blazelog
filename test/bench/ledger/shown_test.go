@@ -87,6 +87,50 @@ func TestSameShownApache(t *testing.T) {
 	}
 }
 
+func TestSameShownPrestaShop(t *testing.T) {
+	excHead := regexp.MustCompile(`^\*[A-Z]+\* \s*(?:v\S+\s+)?(?P<time>\d{4}/\d{2}/\d{2} - \d{2}:\d{2}:\d{2}): `)
+	excRow := Row{Type: "prestashop", Message: "Błąd: Zażółć gęślą jaźń at line 2 in file /srv/a.php"}
+	excWritten := "*ERROR* \tv9.2.2\t2026/12/23 - 10:00:00: Błąd: Zaż&oacute;łć gęślą jaźń at line 2 in file /srv/a.php"
+	if got := SameShown(excWritten, excHead, &excRow, PersonalData()); got != "" {
+		t.Errorf("exception file: %s", got)
+	}
+
+	prodHead := regexp.MustCompile(`^\[[^\]]+\] [\w.-]+\.[A-Z]+: `)
+	prodRow := Row{Type: "prestashop", Message: "BLZ-a-0000001 step"}
+	prodWritten := `[2026-12-23T10:00:00.123456+01:00] app.INFO: BLZ-a-0000001 step [] []`
+	if got := SameShown(prodWritten, prodHead, &prodRow, PersonalData()); got != "" {
+		t.Errorf("monolog empty context: %s", got)
+	}
+
+	ctxRow := Row{
+		Type:    "prestashop",
+		Message: "Error thrown",
+		Trace:   "[stacktrace]\n#0 /srv/a.php(1): f()",
+		Fields:  map[string]any{"context": map[string]any{"exception": "[object] (RuntimeException(code: 0): fail at /srv/a.php:1)\n[stacktrace]\n#0 /srv/a.php(1): f()"}},
+	}
+	ctxWritten := "[2026-12-23T10:00:00.123456+01:00] console.CRITICAL: Error thrown {\"exception\":\"[object] (RuntimeException(code: 0): fail at /srv/a.php:1)\n[stacktrace]\n#0 /srv/a.php(1): f()\"} []"
+	if got := SameShown(ctxWritten, prodHead, &ctxRow, PersonalData()); got != "" {
+		t.Errorf("monolog exception context: %s", got)
+	}
+
+	missingTrace := ctxRow
+	missingTrace.Trace = ""
+	if got := SameShown(ctxWritten, prodHead, &missingTrace, PersonalData()); !strings.Contains(got, "trace is missing") {
+		t.Errorf("missing monolog trace: got %q, want trace is missing", got)
+	}
+
+	partialTrace := ctxRow
+	partialTrace.Trace = "[stacktrace]"
+	if got := SameShown(ctxWritten, prodHead, &partialTrace, PersonalData()); !strings.Contains(got, "trace differs") {
+		t.Errorf("truncated monolog trace: got %q, want trace differs", got)
+	}
+
+	droppedNumber := Row{Type: "prestashop", Message: "failed with code"}
+	if got := SameShown(`[2026-12-23T10:00:00.123456+01:00] app.ERROR: failed with code 500`, prodHead, &droppedNumber, PersonalData()); !strings.Contains(got, "left out") {
+		t.Errorf("dropped trailing number: got %q, want left out", got)
+	}
+}
+
 func TestSameShownMonolog(t *testing.T) {
 	head := regexp.MustCompile(`^\[[^\]]+\] [\w.-]+\.\w+: `)
 	const (
