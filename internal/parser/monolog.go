@@ -367,9 +367,12 @@ func jsonValues(text string) ([]interface{}, bool) {
 	return values, len(values) > 0
 }
 
-// monologException matches "[object] (Class(code: 0): message at /file.php:12)". Monolog 1 puts
-// the previous exceptions into the same brackets, behind a comma.
-var monologException = regexp.MustCompile(`(?s)^\[object\] \(([^\s()]+)\(code: .*?\):.*? at (\S+):(\d+)(?:, [^\s()]+\(code: .*)?\)$`)
+// monologException matches "[object] (Class(code: 0): message at /file.php:12)".
+// monolog1Prev matches the inline previous exception that Monolog 1 appends inside the brackets.
+var (
+	monologException = regexp.MustCompile(`(?s)^\[object\] \(([^\s()]+)\(code: .*?\):.* at ([^\n]+):(\d+)\)$`)
+	monolog1Prev     = regexp.MustCompile(`:\d+(, [^\s()]+\(code: )`)
+)
 
 // setOrigin stores class, file and line of the outer exception.
 func setOrigin(entry *models.LogEntry, exception interface{}) {
@@ -382,7 +385,11 @@ func setOrigin(entry *models.LogEntry, exception interface{}) {
 		for _, next := range []string{"\n[previous exception]", "\n[stacktrace]"} {
 			outer, _, _ = strings.Cut(outer, next)
 		}
-		if m := monologException.FindStringSubmatch(outer); m != nil {
+		first := outer
+		if m := monolog1Prev.FindStringSubmatchIndex(first); m != nil {
+			first = first[:m[2]] + ")"
+		}
+		if m := monologException.FindStringSubmatch(first); m != nil {
 			class, file, line = m[1], m[2], m[3]
 		}
 		if _, exists := entry.GetField("stack_trace"); !exists {

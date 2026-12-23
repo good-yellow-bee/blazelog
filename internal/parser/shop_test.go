@@ -51,6 +51,9 @@ func TestShopLogs(t *testing.T) {
 		{"prestashop exception", "prestashop", `[2026-12-22 20:50:04] app.CRITICAL: Uncaught "one" at x.php line 5 {"exception":"[object] (App\\Boom(code: 0): one at /srv/x.php:5)","command":"c"} []`,
 			`Uncaught "one" at x.php line 5`, "", models.LevelFatal, map[string]any{"exception_class": `App\Boom`, "exception_file": "/srv/x.php", "exception_line": 5}},
 		{"shopware with a list as context", "shopware", "[2026-12-22T19:50:04.1+00:00] app.ERROR: boom [true,null] []", "boom", "", models.LevelError, nil},
+		{"shopware exception path with space", "shopware", `[2026-12-22T19:50:04.1+00:00] request.CRITICAL: Uncaught PHP Exception RuntimeException: "boom" at jaźń.php line 1 {"exception":"[object] (RuntimeException(code: 0): boom at /var/www/html/var/cache/zażółć gęślą/jaźń.php:1)"} []`,
+			`Uncaught PHP Exception RuntimeException: "boom" at jaźń.php line 1`, "", models.LevelFatal,
+			map[string]any{"exception_class": "RuntimeException", "exception_file": "/var/www/html/var/cache/zażółć gęślą/jaźń.php", "exception_line": 1}},
 		{"shopware as JSON", "shopware", `{"message":"boom","context":{"exception":{"class":"Boom","file":"/srv/x.php:5"}},"level":400,"level_name":"ERROR","channel":"app","datetime":"2026-12-22T19:50:04.1+00:00","extra":{}}`,
 			"boom", "", models.LevelError, map[string]any{"exception_class": "Boom", "exception_file": "/srv/x.php", "exception_line": 5}},
 		{"woocommerce", "woocommerce", `2026-12-22T19:50:04+00:00 CRITICAL Uncaught Boom in /srv/x.php:3 CONTEXT: {"error":{"line":3},"backtrace":["#0 /srv/y.php(1): a()","#1 {main}"]}`,
@@ -272,6 +275,7 @@ func TestUnknownZoneNameCountsAsNone(t *testing.T) {
 func TestOriginOfException(t *testing.T) {
 	tests := []struct{ name, text, class, file string }{
 		{"monolog 1 with previous", "[object] (A\\B(code: 0): x at /a.php:17, C(code: 0): y at /b.php:9)", "A\\B", "/a.php"},
+		{"message with code text", "[object] (A(code: 0): failed, B(code: 5) at /a.php:17)", "A", "/a.php"},
 		{"message with a place", "[object] (A(code: 0): failed at 12 at /a.php:17)", "A", "/a.php"},
 		{"message with brackets", "[object] (A(code: 0): f() at /x.php:1) at /a.php:17)", "A", "/a.php"},
 		{"with a trace", "[object] (A(code: 0): x at /a.php:17)\n[stacktrace]\n#0 /c.php(3): f()", "A", "/a.php"},
