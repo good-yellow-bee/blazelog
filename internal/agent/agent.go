@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/position"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/good-yellow-bee/blazelog/pkg/config"
+	"github.com/google/uuid"
 )
 
 // Config contains agent configuration.
@@ -44,28 +48,43 @@ type Agent struct {
 	config      *Config
 	connMgr     *ConnManager
 	heartbeater *Heartbeater
-	buffer      buffer.Buffer
+	buffer      *buffer.DiskBuffer
+	positions   *position.Store
 	collectors  []*Collector
 
 	entriesChan chan *models.LogEntry
-	batchBuffer []*blazelogv1.LogEntry
-	positions   *position.Store
-	batchEnds   []position.Position // positions of the entries in batchBuffer
+	stored      chan struct{} // signals new entries in the buffer
+	freed       chan struct{} // signals new room in the buffer
 
 	// Metrics for heartbeat status
 	entriesProcessed uint64
 	entriesSent      uint64
+	entriesRefused   uint64
+	bufferFull       uint64 // how often reading had to wait for room in the buffer
+	saveFailures     uint64 // how often reading had to wait because of a disk error
 	errorCount       uint64
-
-	mu     sync.Mutex
-	closed bool
 }
+
+const (
+	// storeEntries and storeBytes end the collecting of entries for one buffer write.
+	// A write waits for the disk twice, so small ones would limit the speed.
+	storeEntries = 5000
+	storeBytes   = 4 * 1024 * 1024
+
+	// drainTimeout is how long a stopping agent goes on sending. It is longer than
+	// the server's default flush interval, and shorter than the 10 s Docker gives.
+	drainTimeout = 6 * time.Second
+)
 
 // New creates a new agent with the given configuration.
 func New(cfg *Config) (*Agent, error) {
 	// Apply defaults
 	if cfg.BatchSize <= 0 {
-		cfg.BatchSize = 100
+		cfg.BatchSize = maxBatchSize
+	}
+	if cfg.BatchSize > maxBatchSize {
+		log.Printf("[agent] warning: batch_size %d is over the server's limit, using %d", cfg.BatchSize, maxBatchSize)
+		cfg.BatchSize = maxBatchSize
 	}
 	if cfg.FlushInterval <= 0 {
 		cfg.FlushInterval = time.Second
@@ -94,10 +113,30 @@ func New(cfg *Config) (*Agent, error) {
 		return nil, fmt.Errorf("create buffer: %w", err)
 	}
 
-	positions, err := position.Open(filepath.Join(bufCfg.Dir, "positions.json"))
-	if err != nil {
+	fail := func(err error) (*Agent, error) {
 		buf.Close()
 		return nil, err
+	}
+	positions, err := position.Open(filepath.Join(bufCfg.Dir, "positions.json"))
+	if err != nil {
+		return fail(err)
+	}
+	// A crash can come between writing entries and saving their read positions.
+	var ends []position.Position
+	for _, note := range buf.Notes() {
+		noted, err := decodeEnds(note)
+		if err != nil {
+			return fail(fmt.Errorf("restore read positions: %w", err))
+		}
+		ends = append(ends, noted...)
+	}
+	if err := positions.Commit(lastEnds(ends)...); err != nil {
+		return fail(fmt.Errorf("restore read positions: %w", err))
+	}
+	if cfg.ID == "" {
+		if cfg.ID, err = savedAgentID(filepath.Join(bufCfg.Dir, "agent_id")); err != nil {
+			return fail(err)
+		}
 	}
 
 	return &Agent{
@@ -105,45 +144,90 @@ func New(cfg *Config) (*Agent, error) {
 		buffer:      buf,
 		positions:   positions,
 		entriesChan: make(chan *models.LogEntry, 1000),
-		batchBuffer: make([]*blazelogv1.LogEntry, 0, cfg.BatchSize),
+		stored:      make(chan struct{}, 1),
+		freed:       make(chan struct{}, 1),
 	}, nil
 }
 
+// savedAgentID returns the ID in the file, or puts a new one there. Entry IDs are
+// made from it, so an agent without a configured ID must keep the one it got.
+func savedAgentID(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if id := strings.TrimSpace(string(data)); id != "" {
+			return id, nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("read agent ID: %w", err)
+	}
+	id := uuid.NewString()
+	if err := writeSynced(path, id+"\n"); err != nil {
+		return "", fmt.Errorf("save agent ID: %w", err)
+	}
+	return id, nil
+}
+
+// writeSynced writes a file that is whole or missing after a power failure.
+func writeSynced(path, content string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // fails after the rename, as it should
+	_, err = tmp.WriteString(content)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 // Run starts the agent and blocks until the context is canceled.
+//
+// Entries go from the collectors to the disk buffer, and only then is their read
+// position saved. The sender takes them from there, whether or not a server is
+// connected, and they stay until the server has stored them.
 func (a *Agent) Run(ctx context.Context) error {
 	defer a.buffer.Close()
 
-	// Check for buffered entries from previous run
-	if a.buffer.Len() > 0 {
-		a.logf("found %d buffered entries from previous run", a.buffer.Len())
+	if n := a.buffer.Len(); n > 0 {
+		log.Printf("[agent] found %d buffered entries from previous run", n)
 	}
 
-	// Build agent info for registration
-	agentInfo := a.buildAgentInfo()
+	// Read files first: logs must not wait for the server.
+	if err := a.startCollectors(ctx); err != nil {
+		return fmt.Errorf("start collectors: %w", err)
+	}
+	go a.mergeEntries(ctx)
+	allStored := make(chan struct{})
+	go func() {
+		defer close(allStored)
+		a.storeCollected(ctx)
+	}()
 
-	// Create connection manager
-	connCfg := ConnManagerConfig{
+	a.connMgr = NewConnManager(ConnManagerConfig{
 		ServerAddress:  a.config.ServerAddress,
 		TLS:            a.config.TLS,
-		AgentInfo:      agentInfo,
+		AgentInfo:      a.buildAgentInfo(),
 		InitialBackoff: a.config.ReconnectInitial,
 		MaxBackoff:     a.config.ReconnectMax,
-	}
-	a.connMgr = NewConnManager(connCfg)
+	})
 	a.connMgr.SetVerbose(a.config.Verbose)
-	a.connMgr.SetCallbacks(
-		func() { a.onConnected(ctx) },
-		func(err error) { a.onDisconnected(err) },
+	a.connMgr.SetCallbacks(nil,
+		func(err error) { a.logf("disconnected: %v", err) },
 		func(state ConnState) { a.logf("connection state: %s", state) },
 	)
 
-	// Initial connect with retry
-	if err := a.connMgr.Connect(ctx); err != nil {
-		return fmt.Errorf("connect: %w", err)
-	}
-	defer a.connMgr.Close()
+	// Sending goes on for a moment after ctx ends.
+	sendCtx, stopSending := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopSending()
+	go a.connMgr.Run(sendCtx)
 
-	// Start heartbeat
 	hbCfg := HeartbeatConfig{
 		Interval:  a.config.HeartbeatInterval,
 		Timeout:   5 * time.Second,
@@ -151,45 +235,46 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.heartbeater = NewHeartbeater(a.connMgr, hbCfg, a.buildStatus)
 	a.heartbeater.SetVerbose(a.config.Verbose)
-	hbReconnectCh := a.heartbeater.Start(ctx)
-
-	// Start reconnection loop
-	go a.connMgr.RunReconnectLoop(ctx)
-
-	// Handle heartbeat-triggered reconnects
+	hbReconnectCh := a.heartbeater.Start(sendCtx)
 	go func() {
 		for {
 			select {
-			case <-ctx.Done():
+			case <-sendCtx.Done():
 				return
-			case _, ok := <-hbReconnectCh:
-				if !ok {
-					return
-				}
-				a.connMgr.TriggerReconnect()
+			case broken := <-hbReconnectCh:
+				a.connMgr.TriggerReconnect(broken)
 			}
 		}
 	}()
 
-	// Create and start collectors
-	if err := a.startCollectors(ctx); err != nil {
-		return fmt.Errorf("start collectors: %w", err)
-	}
+	senderDone := make(chan struct{})
+	go func() {
+		defer close(senderDone)
+		a.sendEntries(sendCtx)
+	}()
 
-	// Start batch sender
-	go a.batchSender(ctx)
-
-	// Start response handler
-	go a.handleResponses(ctx)
-
-	// Merge collector entries into single channel
-	go a.mergeEntries(ctx)
-
-	// Wait for context cancellation
 	<-ctx.Done()
-
 	a.logf("shutting down...")
-	return a.Stop()
+	for _, c := range a.collectors {
+		c.Stop()
+	}
+	<-allStored
+	a.drain()
+	stopSending()
+	a.connMgr.Close()
+	<-senderDone
+	return nil
+}
+
+// drain waits until the buffered entries are sent, as long as a server is connected.
+func (a *Agent) drain() {
+	deadline := time.Now().Add(drainTimeout)
+	for a.buffer.Len() > 0 && a.connMgr.IsConnected() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := a.buffer.Len(); n > 0 {
+		log.Printf("[agent] %d entries wait on disk for the next start", n)
+	}
 }
 
 // buildAgentInfo creates the AgentInfo for registration.
@@ -224,15 +309,8 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 
-	var problems []string
-	for _, c := range a.collectors {
-		if p := c.Problems(); p != "" {
-			problems = append(problems, p)
-		}
-	}
-
 	return &blazelogv1.AgentStatus{
-		Errors:           problems,
+		Errors:           a.problems(),
 		EntriesProcessed: atomic.LoadUint64(&a.entriesProcessed),
 		BufferSize:       uint64(a.buffer.Len()),
 		ActiveSources:    int32(len(a.collectors)),
@@ -240,54 +318,27 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 	}
 }
 
-// onConnected is called when connection is established.
-func (a *Agent) onConnected(ctx context.Context) {
-	a.logf("connected, replaying %d buffered entries...", a.buffer.Len())
-
-	// Replay buffered entries with mutex protection to prevent races with batchSender
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	replayed := 0
-	for a.buffer.Len() > 0 {
-		// Check context before each batch to exit promptly on shutdown
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-
-		entries, err := a.buffer.Read(a.config.BatchSize)
-		if err != nil || len(entries) == 0 {
-			break
-		}
-
-		client := a.connMgr.Client()
-		if client == nil {
-			// Re-buffer if no client
-			a.buffer.Write(entries)
-			break
-		}
-
-		if err := client.SendBatch(ctx, entries); err != nil {
-			a.logf("replay failed, re-buffering: %v", err)
-			a.buffer.Write(entries)
-			break
-		}
-
-		replayed += len(entries)
-		atomic.AddUint64(&a.entriesSent, uint64(len(entries)))
+// problems describes what went wrong since the start, for the server's log.
+func (a *Agent) problems() []string {
+	var problems []string
+	if n := atomic.LoadUint64(&a.bufferFull); n > 0 {
+		problems = append(problems, fmt.Sprintf("disk buffer was full %d times, reading waited", n))
 	}
-
-	if replayed > 0 {
-		a.logf("replayed %d buffered entries", replayed)
+	if n := atomic.LoadUint64(&a.saveFailures); n > 0 {
+		problems = append(problems, fmt.Sprintf("entries could not be saved on disk %d times, reading waited", n))
 	}
-}
-
-// onDisconnected is called when connection is lost.
-func (a *Agent) onDisconnected(err error) {
-	atomic.AddUint64(&a.errorCount, 1)
-	a.logf("disconnected: %v, buffering logs...", err)
+	if n := a.buffer.Damaged(); n > 0 {
+		problems = append(problems, fmt.Sprintf("%d damaged records skipped in the disk buffer", n))
+	}
+	if n := atomic.LoadUint64(&a.entriesRefused); n > 0 {
+		problems = append(problems, fmt.Sprintf("%d entries refused by the server", n))
+	}
+	for _, c := range a.collectors {
+		if p := c.Problems(); p != "" {
+			problems = append(problems, p)
+		}
+	}
+	return problems
 }
 
 // startCollectors creates and starts all log collectors.
@@ -332,206 +383,118 @@ func (a *Agent) mergeEntries(ctx context.Context) {
 	close(a.entriesChan)
 }
 
-// batchSender batches log entries and sends them to the server.
-func (a *Agent) batchSender(ctx context.Context) {
+// storeCollected moves the collected entries to the disk buffer until the collectors end.
+func (a *Agent) storeCollected(ctx context.Context) {
 	ticker := time.NewTicker(a.config.FlushInterval)
 	defer ticker.Stop()
 
-	for {
-		select {
-		case <-ctx.Done():
-			// Final flush
-			a.flushBatch(ctx)
-			return
+	var entries [][]byte
+	var ends []position.Position
+	size := 0
 
+	for open := true; open; {
+		full := false
+		select {
 		case entry, ok := <-a.entriesChan:
 			if !ok {
-				a.flushBatch(ctx)
-				return
+				open = false
+				break
 			}
-
 			protoEntry := ToProtoLogEntry(entry)
-			a.batchBuffer = append(a.batchBuffer, protoEntry)
+			protoEntry.Id = entryID(a.config.ID, entry.Position)
 			if entry.Position != nil {
-				a.batchEnds = append(a.batchEnds, *entry.Position)
+				ends = append(ends, *entry.Position)
 			}
-
-			if len(a.batchBuffer) >= a.config.BatchSize {
-				a.flushBatch(ctx)
-			}
-
-		case <-ticker.C:
-			if len(a.batchBuffer) > 0 {
-				a.flushBatch(ctx)
-			}
-		}
-	}
-}
-
-// flushBatch sends the current batch to the server or buffers on failure.
-func (a *Agent) flushBatch(ctx context.Context) {
-	if len(a.batchBuffer) == 0 {
-		return
-	}
-
-	batch := a.batchBuffer
-	a.batchBuffer = make([]*blazelogv1.LogEntry, 0, a.config.BatchSize)
-	ends := a.batchEnds
-	a.batchEnds = nil
-
-	// Acquire lock to prevent race with buffer replay in onConnected
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	// Try to send if connected
-	if a.connMgr != nil && a.connMgr.IsConnected() {
-		client := a.connMgr.Client()
-		if client != nil {
-			if err := client.SendBatch(ctx, batch); err != nil {
-				a.logf("send failed, buffering %d entries: %v", len(batch), err)
+			data, err := marshalEntry(protoEntry)
+			if err != nil {
+				// ToProtoLogEntry leaves nothing that cannot be marshaled.
 				atomic.AddUint64(&a.errorCount, 1)
-				// Buffer on failure
-				if err := a.buffer.Write(batch); err != nil {
-					a.logf("buffer write failed: %v", err)
-				} else {
-					a.commit(ends)
-				}
-				// Trigger reconnect
-				a.connMgr.TriggerReconnect()
-				return
-			}
-
-			a.commit(ends)
-			atomic.AddUint64(&a.entriesSent, uint64(len(batch)))
-			a.logf("sent batch of %d entries", len(batch))
-			return
-		}
-	}
-
-	// Not connected: buffer entries
-	if err := a.buffer.Write(batch); err != nil {
-		a.logf("buffer write failed: %v", err)
-	} else {
-		a.commit(ends)
-		a.logf("buffered %d entries (disconnected)", len(batch))
-	}
-}
-
-// commit saves how far the logs were read, once the entries are safe.
-func (a *Agent) commit(ends []position.Position) {
-	if err := a.positions.Commit(ends...); err != nil {
-		log.Printf("[agent] %v", err)
-	}
-}
-
-// handleResponses processes responses from the server.
-func (a *Agent) handleResponses(ctx context.Context) {
-	for {
-		client := a.connMgr.Client()
-		if client == nil {
-			// Wait for connection
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(100 * time.Millisecond):
+				log.Printf("[agent] ERROR: left out an entry from %s: %v", entry.Source, err)
 				continue
 			}
+			entries = append(entries, data)
+			size += len(data)
+			full = len(entries) >= storeEntries || size >= storeBytes
+		case <-ticker.C:
+			full = true
 		}
 
-		responses, errs := client.ReceiveResponses(ctx)
-
-		for {
-			select {
-			case <-ctx.Done():
+		if (full || !open) && len(entries)+len(ends) > 0 {
+			if !a.store(ctx, entries, ends) {
+				// Nothing after these entries may be stored either: its position
+				// would skip them. All of it is read again after the next start.
+				for range a.entriesChan { //nolint:revive // lets the collectors end
+				}
 				return
-			case resp, ok := <-responses:
-				if !ok {
-					// Channel closed, reconnect
-					goto reconnect
-				}
-				a.handleResponse(resp)
-			case err, ok := <-errs:
-				if !ok {
-					goto reconnect
-				}
-				a.logf("stream error: %v", err)
-				a.connMgr.TriggerReconnect()
-				goto reconnect
+			}
+			entries, ends, size = nil, nil, 0
+		}
+	}
+}
+
+// store writes entries and how far the files were read to the disk buffer, saves the
+// same positions in their own file, and only then lets the entries be sent: once they
+// have left the buffer, their positions must be known. So no crash makes the agent
+// read an entry again that it has on disk.
+// While the buffer is full or the disk fails, store waits, and reading waits with it.
+// It returns false if ctx ended before that.
+func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Position) bool {
+	ends = lastEnds(ends)
+	note, err := encodeEnds(ends)
+	if err != nil {
+		log.Printf("[agent] ERROR: cannot encode read positions: %v", err)
+		return false
+	}
+	written := len(entries) == 0
+	var full, failed bool
+	var logged time.Time
+	for {
+		var err error
+		if !written {
+			err = a.buffer.Write(entries, note)
+			written = err == nil
+		}
+		if written {
+			if err = a.positions.Commit(ends...); err == nil {
+				break
 			}
 		}
-
-	reconnect:
-		// Wait before retrying
+		if errors.Is(err, buffer.ErrBufferFull) {
+			if !full {
+				full = true
+				atomic.AddUint64(&a.errorCount, 1)
+				total := atomic.AddUint64(&a.bufferFull, 1)
+				log.Printf("[agent] warning: disk buffer is full (%d entries), reading waits for room; %d times since start", a.buffer.Len(), total)
+			}
+		} else {
+			if !failed {
+				failed = true
+				atomic.AddUint64(&a.errorCount, 1)
+				atomic.AddUint64(&a.saveFailures, 1)
+			}
+			if time.Since(logged) >= repeatLogAfter {
+				logged = time.Now()
+				log.Printf("[agent] ERROR: cannot save %d entries and their read positions, reading waits: %v", len(entries), err)
+			}
+		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(100 * time.Millisecond):
+			return false
+		case <-a.freed:
+		case <-time.After(time.Second):
 		}
 	}
-}
 
-// handleResponse processes a single response from the server.
-func (a *Agent) handleResponse(resp *blazelogv1.StreamResponse) {
-	if resp.Command != nil {
-		a.handleCommand(resp.Command)
+	if failed {
+		log.Printf("[agent] entries can be saved again")
 	}
-}
-
-// handleCommand handles server commands.
-func (a *Agent) handleCommand(cmd *blazelogv1.ServerCommand) {
-	switch cmd.Type {
-	case blazelogv1.CommandType_COMMAND_TYPE_UNSPECIFIED:
-		a.logf("received unspecified command")
-	case blazelogv1.CommandType_COMMAND_TYPE_SHUTDOWN:
-		a.logf("received shutdown command")
-		// TODO: Trigger graceful shutdown
-	case blazelogv1.CommandType_COMMAND_TYPE_PAUSE:
-		a.logf("received pause command")
-		// TODO: Pause collection
-	case blazelogv1.CommandType_COMMAND_TYPE_RESUME:
-		a.logf("received resume command")
-		// TODO: Resume collection
-	case blazelogv1.CommandType_COMMAND_TYPE_RELOAD_CONFIG:
-		a.logf("received reload config command")
-		// TODO: Reload configuration
-	default:
-		a.logf("received unknown command: %v", cmd.Type)
-	}
-}
-
-// Stop stops the agent.
-func (a *Agent) Stop() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	if a.closed {
-		return nil
-	}
-	a.closed = true
-
-	// Stop collectors
-	for _, c := range a.collectors {
-		c.Stop()
-	}
-
-	// Close connection manager
-	if a.connMgr != nil {
-		a.connMgr.Close()
-	}
-
-	// Close buffer (already deferred in Run, but just in case)
-	if a.buffer != nil {
-		a.buffer.Close()
-	}
-
-	return nil
+	a.buffer.Release()
+	notify(a.stored)
+	return true
 }
 
 // BufferLen returns the current buffer length.
 func (a *Agent) BufferLen() int {
-	if a.buffer == nil {
-		return 0
-	}
 	return a.buffer.Len()
 }
 

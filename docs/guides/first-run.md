@@ -76,7 +76,7 @@ docker compose exec server /blazelog user passwd --username admin
 - Logs on this machine: set `BLAZELOG_LOG_DIR=/var/log/nginx` in `.env`, list the files in `config/agent.yaml` and run the command of step 3 again.
 - Logs on other machines: [add an agent](../DEPLOYMENT.md#agents-on-other-machines).
 
-An agent reads what is written after it starts, not the older lines. Each file must exist and be readable by the agent, which runs as user 1000 in Docker.
+An agent reads what is written after it starts, not the older lines. Each file must be readable by the agent, which runs as user 1000 in Docker; a missing file is waited for.
 
 ## If something goes wrong
 

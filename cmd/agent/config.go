@@ -12,7 +12,6 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/agent"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 	"github.com/good-yellow-bee/blazelog/pkg/config"
-	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
 )
 
@@ -46,7 +45,7 @@ type TLSConfig struct {
 
 // AgentConfig contains agent settings.
 type AgentConfig struct {
-	ID            string        `yaml:"id"`             // optional, auto-generated if empty
+	ID            string        `yaml:"id"`             // optional; if empty, one is generated and kept in the buffer directory
 	Name          string        `yaml:"name"`           // human-readable name
 	ProjectID     string        `yaml:"project_id"`     // project this agent belongs to
 	BatchSize     int           `yaml:"batch_size"`     // entries per batch (default: 100)
@@ -116,9 +115,6 @@ func LoadConfig(path string) (*Config, error) {
 
 // setDefaults sets default values for missing config fields.
 func (c *Config) setDefaults() {
-	if c.Agent.ID == "" {
-		c.Agent.ID = uuid.New().String()
-	}
 	if c.Agent.Name == "" {
 		hostname, _ := os.Hostname()
 		c.Agent.Name = hostname
