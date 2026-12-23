@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,5 +123,36 @@ func TestLockoutTracker_FailureCountReset(t *testing.T) {
 	tracker.RecordFailure(username)
 	if !tracker.IsLocked(username) {
 		t.Error("user should be locked after 2 failures")
+	}
+}
+
+func TestLockoutBoundsWhatItKeeps(t *testing.T) {
+	tracker := NewLockoutTracker(3, time.Hour)
+	long := strings.Repeat("a", 1<<20)
+	tracker.RecordUnknownFailure(long)
+	for key := range tracker.unknown {
+		if len(key) > maxKeyLen {
+			t.Errorf("a name of %d bytes is kept", len(key))
+		}
+	}
+
+	// A flood of names must not undo the count of a real account.
+	tracker.RecordFailure("alice")
+	tracker.RecordFailure("alice")
+	for i := range maxUnknownNames + 100 {
+		tracker.RecordUnknownFailure(strconv.Itoa(i))
+	}
+	if len(tracker.unknown) > maxUnknownNames {
+		t.Errorf("%d unknown names kept", len(tracker.unknown))
+	}
+	if !tracker.RecordFailure("alice") || !tracker.IsLocked("alice") {
+		t.Error("the account is not locked after 3 failures")
+	}
+
+	// Unknown names lock too.
+	tracker.RecordUnknownFailure("bob")
+	tracker.RecordUnknownFailure("bob")
+	if !tracker.RecordUnknownFailure("bob") || !tracker.IsLocked("bob") {
+		t.Error("an unknown name is not locked after 3 failures")
 	}
 }

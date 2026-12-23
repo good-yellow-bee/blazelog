@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/good-yellow-bee/blazelog/internal/api/auth"
 	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/web/handlers"
 	"github.com/good-yellow-bee/blazelog/internal/web/middleware"
@@ -34,6 +35,16 @@ func (s *Server) Routes() chi.Router {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.TLS == nil && strings.ToLower(r.Header.Get("X-Forwarded-Proto")) != "https" {
 				r = csrf.PlaintextHTTPRequest(r)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	// Before the CSRF check, which reads the whole form.
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/login" {
+				r.Body = http.MaxBytesReader(w, r.Body, auth.MaxLoginBody)
 			}
 			next.ServeHTTP(w, r)
 		})

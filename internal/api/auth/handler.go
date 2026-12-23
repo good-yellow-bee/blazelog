@@ -126,7 +126,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		h.lockoutTracker.RecordFailure(req.Username)
+		h.lockoutTracker.RecordUnknownFailure(req.Username)
 		log.Printf("login failed: user %.64q not found", req.Username)
 		jsonError(w, http.StatusUnauthorized, errCodeUnauthorized, "invalid credentials")
 		return
