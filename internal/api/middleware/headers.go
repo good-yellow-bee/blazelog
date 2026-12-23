@@ -94,7 +94,7 @@ func Recoverer(next http.Handler) http.Handler {
 		defer func() {
 			if err := recover(); err != nil {
 				log.Printf("PANIC recovered: %v\nRequest: %s %s\nStack:\n%s",
-					err, r.Method, r.URL.Path, debug.Stack())
+					err, r.Method, r.URL.EscapedPath(), debug.Stack())
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusInternalServerError)
 				if _, writeErr := w.Write([]byte(`{"error":{"code":"INTERNAL_ERROR","message":"Internal server error"}}`)); writeErr != nil {

@@ -19,7 +19,8 @@ func (s *Server) Routes() chi.Router {
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
-				newURL := strings.TrimSuffix(r.URL.Path, "/")
+				// One leading slash and escaped: "//host" or "/\host" would leave this server.
+				newURL := "/" + strings.Trim(r.URL.EscapedPath(), "/")
 				if r.URL.RawQuery != "" {
 					newURL += "?" + r.URL.RawQuery
 				}
