@@ -238,6 +238,10 @@ kinds:
 		{"plain without trigger", base + "  plain: {output: fatal}\n", "trigger.plain"},
 		{"unknown skip case", base + "skip:\n  T99: reason\n", "unknown case"},
 		{"empty skip reason", base + "skip:\n  T7: \"  \"\n", "non-empty reason"},
+		{"down without outage", base + "  down: {app: fatal}\n", "trigger.outage"},
+		{"outage without start", base + "  down: {app: fatal}\ntrigger:\n  outage: {service: a, stop: [x]}\n", "trigger.outage"},
+		{"bad wrapped", strings.Replace(base, "  glob:", "    wrapped: '('\n  glob:", 1), "wrapped of app"},
+		{"wrapped without group", strings.Replace(base, "  glob:", "    wrapped: x\n  glob:", 1), "one group"},
 		{"unknown yaml key", base + "cases:\n  t_15: [exception]\n", "not found"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

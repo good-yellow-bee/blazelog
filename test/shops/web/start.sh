@@ -27,7 +27,7 @@ fpm)
         seen=
         while sleep 1; do
             now=$(stat -c %i /logs/fpm/php-fpm.log 2>/dev/null) || continue
-            [ -z "$seen" ] || [ "$now" = "$seen" ] || kill -USR1 "$(cat /tmp/fpm.pid)"
+            [ -z "$seen" ] || [ "$now" = "$seen" ] || kill -USR1 "$(cat /tmp/fpm.pid)" || true
             seen=$now
         done
     ) &

@@ -81,7 +81,7 @@ type source struct {
 	Layout   string            // of the group "time" in Head
 	Place    bool              // the entries have php_file and php_line
 	Levels   map[string]string // what the source shows instead of the level of a kind
-	Wrapped  string            // form of a line that something wrapped; its group is the line as written
+	Wrapped  string            // form of a line wrapped in quotes; its group is the line as written
 
 	start, head, wrapped *regexp.Regexp
 	zone                 *time.Location

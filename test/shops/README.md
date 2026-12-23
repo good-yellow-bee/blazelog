@@ -30,6 +30,9 @@ go run ./test/shops web/nginx main                        # nginx with PHP-FPM, 
 go run ./test/shops web/apache 2.4.72                     # Apache with mod_php, also: 2.4.57
 ```
 
+The `web` servers never pull an image: `docker pull` the ones named under `versions` in
+`web/*/platform.yaml` first.
+
 The report, the copied log files and the logs of agent, server and shop are in
 `build/shops/<time>-<platform>-<version>/`. Every port is on 127.0.0.1 (`-port`), the networks have
 fixed addresses (`-subnet`), and all names begin with `-prefix`. The exit code is 1 when anything was
