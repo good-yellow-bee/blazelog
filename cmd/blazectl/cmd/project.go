@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/good-yellow-bee/blazelog/internal/api/projects"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 )
@@ -298,17 +300,23 @@ Examples:
 			return err
 		}
 		count, err := client.countLogs(ctx, project.ID)
-		if err != nil {
+		prompt := fmt.Sprintf("Delete project '%s' and its %d log entries? [y/N]: ", project.Name, count)
+		done := "Project and its logs deleted"
+		var failure *apiError
+		switch {
+		case errors.As(err, &failure) && failure.code == projects.ErrCodeLogStorageNotConfigured:
+			prompt = fmt.Sprintf("Log storage is not set up on the server, so log entries are neither counted nor deleted. Delete project '%s'? [y/N]: ", project.Name)
+			done = "Project deleted, its log entries were not (log storage is not set up on the server)"
+		case err != nil:
 			return fmt.Errorf("count project logs: %w", err)
 		}
-		prompt := fmt.Sprintf("Delete project '%s' and its %d log entries? [y/N]: ", project.Name, count)
 		if ok, err := confirmed(projectForce, prompt); !ok {
 			return err
 		}
 		if err := client.deleteProject(ctx, project.ID); err != nil {
 			return fmt.Errorf("delete project: %w", err)
 		}
-		fmt.Printf("Project and its logs deleted: %s\n", project.Name)
+		fmt.Printf("%s: %s\n", done, project.Name)
 		return nil
 	},
 }

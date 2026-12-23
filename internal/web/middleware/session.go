@@ -50,7 +50,8 @@ func RequireRole(store *session.Store, role string) func(http.Handler) http.Hand
 
 			// Check if user has required role
 			if !hasRole(sess.Role, role) {
-				http.Error(w, "Forbidden", http.StatusForbidden)
+				handlers.RenderMessage(w, r, http.StatusForbidden, "No access",
+					"Your account is not allowed to open this page.")
 				return
 			}
 

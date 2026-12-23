@@ -1,4 +1,4 @@
-import { test as base, expect, Page } from '@playwright/test';
+import { test as base, expect, APIRequestContext, Page } from '@playwright/test';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -50,6 +50,29 @@ export const test = base.extend<{
 });
 
 export { expect };
+
+// Calls the API as the administrator and returns the data of the answer.
+export async function api(request: APIRequestContext, method: string, path: string, data?: object) {
+  const res = await request.fetch(`/api/v1${path}`, {
+    method,
+    data,
+    headers: { Authorization: `Bearer ${requireEnv('E2E_ADMIN_TOKEN')}` },
+  });
+  expect(res.ok(), `${method} ${path}: ${res.status()}`).toBeTruthy();
+  return res.status() === 204 ? null : (await res.json()).data;
+}
+
+// Answers /logs/data with the given entries and records the queries.
+export async function mockLogs(page: Page, items: object[]): Promise<URLSearchParams[]> {
+  const queries: URLSearchParams[] = [];
+  await page.route('**/logs/data?*', (route) => {
+    queries.push(new URL(route.request().url()).searchParams);
+    return route.fulfill({
+      json: { items, total: items.length, page: 1, per_page: 50, total_pages: items.length ? 1 : 0 },
+    });
+  });
+  return queries;
+}
 
 export function modalByTitle(page: Page, title: string) {
   return page.locator('[role="dialog"]').filter({ has: page.locator('h3', { hasText: title }) });

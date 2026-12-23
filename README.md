@@ -7,17 +7,16 @@
 
 ## Overview
 
-BlazeLog is a universal log analyzer built in Go that provides real-time streaming and batch processing capabilities. It features an agent-server architecture with secure mTLS/gRPC communication, SSH-based log collection, and a web-based UI for management and visualization.
+BlazeLog is a universal log analyzer built in Go that provides real-time streaming and batch processing capabilities. It features an agent-server architecture with secure mTLS/gRPC communication and a web-based UI for management and visualization.
 
 ## Features
 
 - **Multi-format parsing** — Nginx, Apache, Magento, PrestaShop, Shopware, WordPress, WooCommerce, PHP, custom regex
 - **Real-time streaming** — Tail logs with fsnotify, handle log rotation
-- **Alert rules engine** — Pattern matching (regex) + threshold detection with sliding windows
+- **Alert rules engine** — Pattern matching (regex) + threshold detection with sliding windows, in `blazectl tail`
 - **Notifications** — Email (SMTP/TLS), Slack, Microsoft Teams
 - **Distributed collection** — Lightweight agents with mTLS/gRPC, offline buffering
-- **SSH collection** — Pull logs from remote servers via SSH
-- **Web dashboard** — Templ + HTMX + Alpine.js, real-time metrics, log search
+- **Web dashboard** — Templ + Alpine.js, real-time metrics, log search
 - **CLI management** — Full project/user management via `blazectl`
 
 ## Architecture
@@ -40,13 +39,13 @@ BlazeLog is a universal log analyzer built in Go that provides real-time streami
 │                              ▼                                              │
 │  ┌───────────────────────────────────────────────────────────────────┐     │
 │  │                     BLAZELOG CENTRAL SERVER                        │     │
-│  │ Log Processor │ Alert Engine │ Notifier │ SSH Connector │ REST API│     │
+│  │ Log Processor │ REST API                                          │     │
 │  └───────────────────────────────────────────────────────────────────┘     │
 │                              │                                              │
 │                              ▼                                              │
 │  ┌───────────────────────────────────────────────────────────────────┐     │
 │  │                         WEB UI                                     │     │
-│  │   Dashboard │ Log Search │ Alerts │ Projects │ Settings │ Users   │     │
+│  │   Dashboard │ Log Search │ Projects │ Users                       │     │
 │  └───────────────────────────────────────────────────────────────────┘     │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -209,7 +208,7 @@ See [docs/CLI.md](docs/CLI.md) for full reference.
 | Config Storage | SQLite |
 | HTTP Router | chi |
 | Templating | Templ |
-| Interactivity | HTMX + Alpine.js |
+| Interactivity | Alpine.js |
 | Styling | Tailwind CSS |
 | Charts | Apache ECharts |
 

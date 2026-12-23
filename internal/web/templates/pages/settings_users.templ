@@ -9,7 +9,7 @@ import (
 
 templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 	@layouts.Base("Users", user, csrfToken, cspNonce) {
-		<div x-data="usersController" x-init="init()" class="space-y-6">
+		<div x-data="usersController" class="space-y-6">
 			<!-- Header -->
 			<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
 				<div>
@@ -54,6 +54,8 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 				</div>
 			</div>
 
+			@components.ErrorText("loadError")
+
 			<!-- Users Table -->
 			<div class="table-shell overflow-hidden">
 				<!-- Loading state -->
@@ -62,31 +64,31 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 						<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
 						<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
 					</svg>
-					<p class="mt-2 text-slate-500">Loading users...</p>
+					<p class="mt-2 text-muted">Loading users...</p>
 				</div>
 
 				<!-- Empty state -->
-				<div x-show="!loading && filteredUsers.length === 0" class="p-8 text-center">
+				<div x-show="!loading && !loadError && filteredUsers.length === 0" class="p-8 text-center">
 					<svg class="mx-auto h-12 w-12 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/>
 					</svg>
-					<h3 class="mt-2 text-sm font-semibold text-slate-900">No users found</h3>
-					<p class="mt-1 text-sm text-slate-500">Try adjusting your search filters.</p>
+					<h3 class="mt-2 text-sm font-semibold text-ink">No users found</h3>
+					<p class="mt-1 text-sm text-muted">Try adjusting your search filters.</p>
 				</div>
 
 				<!-- Table -->
 				<div x-show="!loading && filteredUsers.length > 0" class="overflow-x-auto">
-					<table class="min-w-full divide-y divide-slate-200/70">
+					<table class="min-w-full divide-y divide-hairline">
 						<thead class="table-head">
 							<tr>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">User</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Email</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Role</th>
-								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Created</th>
-								<th class="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">Actions</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">User</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Email</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Role</th>
+								<th class="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">Created</th>
+								<th class="px-6 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted">Actions</th>
 							</tr>
 						</thead>
-						<tbody id="users-tbody" class="divide-y divide-slate-200/70">
+						<tbody id="users-tbody" class="divide-y divide-hairline">
 							<!-- Rows rendered by Alpine.js -->
 						</tbody>
 					</table>
@@ -108,6 +110,8 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 				"deleteUser()",
 				"'Delete User'",
 				"deleteUserConfirmText()",
+				"formError",
+				"saving",
 			)
 		</div>
 
@@ -122,28 +126,28 @@ templ UserCreateModal() {
 				<div class="space-y-4">
 					<!-- Username -->
 					<div>
-						<label for="create-user-username" class="label">Username <span class="text-red-500">*</span></label>
+						<label for="create-user-username" class="label">Username <span class="text-danger">*</span></label>
 						<input
 							id="create-user-username"
 							name="create_user_username"
 							type="text"
 							autocomplete="username"
-							x-model="createForm.username"
+							x-model="createUsername"
 							class="input-field"
 							placeholder="johndoe"
 						/>
-						<p class="mt-1 text-xs text-slate-500">3-32 characters, letters, numbers, _ and -</p>
+						<p class="mt-1 text-xs text-muted">3-32 characters, letters, numbers, _ and -</p>
 					</div>
 
 					<!-- Email -->
 					<div>
-						<label for="create-user-email" class="label">Email <span class="text-red-500">*</span></label>
+						<label for="create-user-email" class="label">Email <span class="text-danger">*</span></label>
 						<input
 							id="create-user-email"
 							name="create_user_email"
 							type="email"
 							autocomplete="email"
-							x-model="createForm.email"
+							x-model="createEmail"
 							class="input-field"
 							placeholder="john@example.com"
 						/>
@@ -151,35 +155,35 @@ templ UserCreateModal() {
 
 					<!-- Password -->
 					<div>
-						<label for="create-user-password" class="label">Password <span class="text-red-500">*</span></label>
+						<label for="create-user-password" class="label">Password <span class="text-danger">*</span></label>
 						<input
 							id="create-user-password"
 							name="create_user_password"
 							type="password"
 							autocomplete="new-password"
-							x-model="createForm.password"
+							x-model="createPassword"
 							class="input-field"
-							placeholder="Min 8 characters"
+							placeholder="Min 12 characters"
 						/>
-						<p class="mt-1 text-xs text-slate-500">Uppercase, lowercase, number, and special character</p>
+						<p class="mt-1 text-xs text-muted">Uppercase, lowercase, number, and special character</p>
 					</div>
 
 					<!-- Role -->
 					<div>
-						<label for="create-user-role" class="label">Role <span class="text-red-500">*</span></label>
-						<select id="create-user-role" name="create_user_role" x-model="createForm.role" class="select-field">
+						<label for="create-user-role" class="label">Role <span class="text-danger">*</span></label>
+						<select id="create-user-role" name="create_user_role" x-model="createRole" class="select-field">
 							<option value="viewer">Viewer - Read-only access</option>
-							<option value="operator">Operator - Can manage alerts</option>
+							<option value="operator">Operator - Read-only access</option>
 							<option value="admin">Admin - Full access</option>
 						</select>
 					</div>
 
 					<!-- Error message -->
-					<div x-show="formError" class="p-3 bg-rose-50 text-rose-700 rounded-md text-sm" x-text="formError"></div>
+					@components.ErrorText("formError")
 				</div>
 			}
 			@components.ModalFooter() {
-				<button type="button" @click="showCreateModal = false" class="btn-secondary">Cancel</button>
+				<button type="button" @click="showCreateModal = false" :disabled="saving" class="btn-secondary">Cancel</button>
 				<button
 					type="submit"
 					:disabled="saving"
@@ -206,42 +210,42 @@ templ UserEditModal() {
 							name="edit_user_username"
 							type="text"
 							:value="selectedUsername()"
-							class="input-field bg-slate-100"
+							class="input-field opacity-70"
 							disabled
 						/>
 					</div>
 
 					<!-- Email -->
 					<div>
-						<label for="edit-user-email" class="label">Email <span class="text-red-500">*</span></label>
+						<label for="edit-user-email" class="label">Email <span class="text-danger">*</span></label>
 						<input
 							id="edit-user-email"
 							name="edit_user_email"
 							type="email"
-							x-model="editForm.email"
+							x-model="editEmail"
 							class="input-field"
 						/>
 					</div>
 
 					<!-- Role -->
 					<div>
-						<label for="edit-user-role" class="label">Role <span class="text-red-500">*</span></label>
-						<select id="edit-user-role" name="edit_user_role" x-model="editForm.role" class="select-field">
+						<label for="edit-user-role" class="label">Role <span class="text-danger">*</span></label>
+						<select id="edit-user-role" name="edit_user_role" x-model="editRole" class="select-field">
 							<option value="viewer">Viewer - Read-only access</option>
-							<option value="operator">Operator - Can manage alerts</option>
+							<option value="operator">Operator - Read-only access</option>
 							<option value="admin">Admin - Full access</option>
 						</select>
-						<p x-show="isSelectedCurrentUser()" class="mt-1 text-xs text-amber-600">
+						<p x-show="isSelectedCurrentUser()" class="mt-1 text-xs text-caution">
 							Warning: Changing your own role may affect your access
 						</p>
 					</div>
 
 					<!-- Error message -->
-					<div x-show="formError" class="p-3 bg-rose-50 text-rose-700 rounded-md text-sm" x-text="formError"></div>
+					@components.ErrorText("formError")
 				</div>
 			}
 			@components.ModalFooter() {
-				<button type="button" @click="showEditModal = false" class="btn-secondary">Cancel</button>
+				<button type="button" @click="showEditModal = false" :disabled="saving" class="btn-secondary">Cancel</button>
 				<button
 					type="submit"
 					:disabled="saving"
@@ -260,7 +264,7 @@ templ UserPasswordModal() {
 		<form @submit.prevent="resetPassword()">
 			@components.ModalBody() {
 				<div class="space-y-4">
-					<p class="text-sm text-slate-600">
+					<p class="text-sm text-body">
 						Reset password for <strong x-text="selectedUsername()"></strong>
 					</p>
 					<input
@@ -275,39 +279,39 @@ templ UserPasswordModal() {
 
 					<!-- New Password -->
 					<div>
-						<label for="reset-user-password" class="label">New Password <span class="text-red-500">*</span></label>
+						<label for="reset-user-password" class="label">New Password <span class="text-danger">*</span></label>
 						<input
 							id="reset-user-password"
 							name="reset_user_password"
 							type="password"
 							autocomplete="new-password"
-							x-model="passwordForm.password"
+							x-model="newPassword"
 							class="input-field"
-							placeholder="Min 8 characters"
+							placeholder="Min 12 characters"
 						/>
-						<p class="mt-1 text-xs text-slate-500">Uppercase, lowercase, number, and special character</p>
+						<p class="mt-1 text-xs text-muted">Uppercase, lowercase, number, and special character</p>
 					</div>
 
 					<!-- Confirm Password -->
 					<div>
-						<label for="reset-user-password-confirm" class="label">Confirm Password <span class="text-red-500">*</span></label>
+						<label for="reset-user-password-confirm" class="label">Confirm Password <span class="text-danger">*</span></label>
 						<input
 							id="reset-user-password-confirm"
 							name="reset_user_password_confirm"
 							type="password"
 							autocomplete="new-password"
-							x-model="passwordForm.confirm"
+							x-model="confirmPassword"
 							class="input-field"
 							placeholder="Re-enter password"
 						/>
 					</div>
 
 					<!-- Error message -->
-					<div x-show="formError" class="p-3 bg-rose-50 text-rose-700 rounded-md text-sm" x-text="formError"></div>
+					@components.ErrorText("formError")
 				</div>
 			}
 			@components.ModalFooter() {
-				<button type="button" @click="showPasswordModal = false" class="btn-secondary">Cancel</button>
+				<button type="button" @click="showPasswordModal = false" :disabled="saving" class="btn-secondary">Cancel</button>
 				<button
 					type="submit"
 					:disabled="saving"
@@ -325,11 +329,13 @@ templ UsersScript(currentUserID string, cspNonce string) {
 	<script nonce={ cspNonce }>
 		document.addEventListener('alpine:init', () => {
 			Alpine.data('usersController', () => ({
+				...formActions,
+
 				// Data
 				users: [],
 				filteredUsers: [],
 				loading: false,
-				saving: false,
+				loadError: '',
 				currentUserId: '{{ currentUserID }}',
 
 				// Filters
@@ -342,27 +348,16 @@ templ UsersScript(currentUserID string, cspNonce string) {
 				showPasswordModal: false,
 				showDeleteModal: false,
 				selectedUser: null,
-				formError: '',
 
-				// Create form
-				createForm: {
-					username: '',
-					email: '',
-					password: '',
-					role: 'viewer'
-				},
-
-				// Edit form
-				editForm: {
-					email: '',
-					role: ''
-				},
-
-				// Password form
-				passwordForm: {
-					password: '',
-					confirm: ''
-				},
+				// Fields. The strict build of Alpine binds x-model only to top-level names.
+				createUsername: '',
+				createEmail: '',
+				createPassword: '',
+				createRole: 'viewer',
+				editEmail: '',
+				editRole: '',
+				newPassword: '',
+				confirmPassword: '',
 
 				init() {
 					this.loadUsers();
@@ -370,15 +365,13 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 				async loadUsers() {
 					this.loading = true;
+					this.loadError = '';
 					try {
-						const res = await csrfFetch('/api/v1/users');
-						if (res.ok) {
-							const data = await res.json();
-							this.users = data.data || [];
-							this.filterUsers();
-						}
+						const res = await request('/api/v1/users');
+						this.users = (await res.json()).data || [];
+						this.filterUsers();
 					} catch (e) {
-						console.error('Failed to load users:', e);
+						this.loadError = e.message;
 					} finally {
 						this.loading = false;
 					}
@@ -413,7 +406,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 					this.filteredUsers.forEach(user => {
 						const tr = document.createElement('tr');
-					tr.className = 'hover:bg-slate-50/70';
+						tr.className = 'hover:bg-subtle';
 
 						// User cell (avatar + username)
 						const tdUser = document.createElement('td');
@@ -422,7 +415,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						userDiv.className = 'flex items-center';
 						// Avatar
 						const avatar = document.createElement('div');
-					avatar.className = 'w-8 h-8 bg-teal-600 rounded-full flex items-center justify-center flex-shrink-0';
+						avatar.className = 'w-8 h-8 bg-teal-700 rounded-full flex items-center justify-center flex-shrink-0';
 						const avatarText = document.createElement('span');
 						avatarText.className = 'text-white text-sm font-medium';
 						avatarText.textContent = user.username.charAt(0).toUpperCase();
@@ -432,12 +425,12 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						const nameDiv = document.createElement('div');
 						nameDiv.className = 'ml-3';
 						const username = document.createElement('div');
-					username.className = 'text-sm font-medium text-slate-900';
+						username.className = 'text-sm font-medium text-ink';
 						username.textContent = user.username;
 						nameDiv.appendChild(username);
 						if (user.id === this.currentUserId) {
 							const youBadge = document.createElement('span');
-						youBadge.className = 'text-xs text-teal-700';
+							youBadge.className = 'text-xs text-link';
 							youBadge.textContent = '(You)';
 							nameDiv.appendChild(youBadge);
 						}
@@ -447,7 +440,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 						// Email cell
 						const tdEmail = document.createElement('td');
-					tdEmail.className = 'px-6 py-4 whitespace-nowrap text-sm text-slate-500';
+						tdEmail.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
 						tdEmail.textContent = user.email;
 						tr.appendChild(tdEmail);
 
@@ -462,7 +455,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 
 						// Created cell
 						const tdCreated = document.createElement('td');
-					tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-slate-500';
+						tdCreated.className = 'px-6 py-4 whitespace-nowrap text-sm text-muted';
 						tdCreated.textContent = new Date(user.created_at).toLocaleDateString();
 						tr.appendChild(tdCreated);
 
@@ -471,7 +464,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						tdActions.className = 'px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2';
 
 						const editBtn = document.createElement('button');
-					editBtn.className = 'text-teal-700 hover:text-teal-900';
+						editBtn.className = 'text-link hover:text-ink';
 						editBtn.textContent = 'Edit';
 						editBtn.onclick = () => this.openEdit(user);
 						tdActions.appendChild(editBtn);
@@ -479,7 +472,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						// Only show password reset for non-admin users
 						if (user.role !== 'admin') {
 							const pwBtn = document.createElement('button');
-							pwBtn.className = 'text-amber-600 hover:text-amber-900';
+							pwBtn.className = 'text-caution hover:text-ink';
 							pwBtn.textContent = 'Password';
 							pwBtn.onclick = () => this.openPassword(user);
 							tdActions.appendChild(pwBtn);
@@ -488,7 +481,7 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						// Can't delete yourself
 						if (user.id !== this.currentUserId) {
 							const delBtn = document.createElement('button');
-						delBtn.className = 'text-rose-600 hover:text-rose-900';
+							delBtn.className = 'text-danger hover:text-ink';
 							delBtn.textContent = 'Delete';
 							delBtn.onclick = () => this.openDelete(user);
 							tdActions.appendChild(delBtn);
@@ -551,175 +544,106 @@ templ UsersScript(currentUserID string, cspNonce string) {
 				},
 
 				openCreate() {
-					this.createForm = {
-						username: '',
-						email: '',
-						password: '',
-						role: 'viewer'
-					};
+					this.createUsername = '';
+					this.createEmail = '';
+					this.createPassword = '';
+					this.createRole = 'viewer';
 					this.formError = '';
 					this.showCreateModal = true;
 				},
 
 				openEdit(user) {
 					this.selectedUser = user;
-					this.editForm = {
-						email: user.email,
-						role: user.role
-					};
+					this.editEmail = user.email;
+					this.editRole = user.role;
 					this.formError = '';
 					this.showEditModal = true;
 				},
 
 				openPassword(user) {
 					this.selectedUser = user;
-					this.passwordForm = {
-						password: '',
-						confirm: ''
-					};
+					this.newPassword = '';
+					this.confirmPassword = '';
 					this.formError = '';
 					this.showPasswordModal = true;
 				},
 
 				openDelete(user) {
 					this.selectedUser = user;
+					this.formError = '';
 					this.showDeleteModal = true;
 				},
 
 				async createUser() {
-					this.formError = '';
-
-					// Validate
-					if (!this.createForm.username.trim()) {
+					if (!this.createUsername.trim()) {
 						this.formError = 'Username is required';
 						return;
 					}
-					if (!this.createForm.email.trim()) {
+					if (!this.createEmail.trim()) {
 						this.formError = 'Email is required';
 						return;
 					}
-					if (!this.createForm.password) {
+					if (!this.createPassword) {
 						this.formError = 'Password is required';
 						return;
 					}
-					const passwordError = this.validatePassword(this.createForm.password);
+					const passwordError = this.validatePassword(this.createPassword);
 					if (passwordError) {
 						this.formError = passwordError;
 						return;
 					}
 
-					this.saving = true;
-					try {
-						const res = await csrfFetch('/api/v1/users', {
-							method: 'POST',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify(this.createForm)
-						});
-
-						if (res.ok) {
-							this.showCreateModal = false;
-							this.loadUsers();
-						} else {
-							const data = await res.json();
-							this.formError = data.error?.message || 'Failed to create user';
-						}
-					} catch (e) {
-						this.formError = 'Network error. Please try again.';
-					} finally {
-						this.saving = false;
+					const body = {
+						username: this.createUsername,
+						email: this.createEmail,
+						password: this.createPassword,
+						role: this.createRole
+					};
+					if (await this.submit('/api/v1/users', 'POST', body)) {
+						this.showCreateModal = false;
+						this.loadUsers();
 					}
 				},
 
 				async updateUser() {
-					if (!this.selectedUser) return;
-					this.formError = '';
-
-					if (!this.editForm.email.trim()) {
+					if (!this.editEmail.trim()) {
 						this.formError = 'Email is required';
 						return;
 					}
 
-					this.saving = true;
-					try {
-						const res = await csrfFetch('/api/v1/users/' + this.selectedUser.id, {
-							method: 'PUT',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify(this.editForm)
-						});
-
-						if (res.ok) {
-							this.showEditModal = false;
-							this.loadUsers();
-						} else {
-							const data = await res.json();
-							this.formError = data.error?.message || 'Failed to update user';
-						}
-					} catch (e) {
-						this.formError = 'Network error. Please try again.';
-					} finally {
-						this.saving = false;
+					const body = { email: this.editEmail, role: this.editRole };
+					if (await this.submit('/api/v1/users/' + this.selectedUser.id, 'PUT', body)) {
+						this.showEditModal = false;
+						this.loadUsers();
 					}
 				},
 
 				async resetPassword() {
-					if (!this.selectedUser) return;
-					this.formError = '';
-
-					if (!this.passwordForm.password) {
+					if (!this.newPassword) {
 						this.formError = 'Password is required';
 						return;
 					}
-					const passwordError = this.validatePassword(this.passwordForm.password);
+					const passwordError = this.validatePassword(this.newPassword);
 					if (passwordError) {
 						this.formError = passwordError;
 						return;
 					}
-					if (this.passwordForm.password !== this.passwordForm.confirm) {
+					if (this.newPassword !== this.confirmPassword) {
 						this.formError = 'Passwords do not match';
 						return;
 					}
 
-					this.saving = true;
-					try {
-						// For admin resetting another user's password, use PUT /users/:id with password field
-						const res = await csrfFetch('/api/v1/users/' + this.selectedUser.id + '/password', {
-							method: 'PUT',
-							headers: { 'Content-Type': 'application/json' },
-							body: JSON.stringify({ password: this.passwordForm.password })
-						});
-
-						if (res.ok) {
-							this.showPasswordModal = false;
-							alert('Password reset successfully');
-						} else {
-							const data = await res.json();
-							this.formError = data.error?.message || 'Failed to reset password';
-						}
-					} catch (e) {
-						this.formError = 'Network error. Please try again.';
-					} finally {
-						this.saving = false;
+					const url = '/api/v1/users/' + this.selectedUser.id + '/password';
+					if (await this.submit(url, 'PUT', { password: this.newPassword })) {
+						this.showPasswordModal = false;
+						alert('Password reset successfully');
 					}
 				},
 
 				async deleteUser() {
-					if (!this.selectedUser) return;
-
-					try {
-						const res = await csrfFetch('/api/v1/users/' + this.selectedUser.id, {
-							method: 'DELETE'
-						});
-
-						if (res.ok) {
-							this.showDeleteModal = false;
-							this.selectedUser = null;
-							this.loadUsers();
-						} else {
-							const data = await res.json();
-							alert(data.error?.message || 'Failed to delete user');
-						}
-					} catch (e) {
-						alert('Network error. Please try again.');
+					if (await this.submit('/api/v1/users/' + this.selectedUser.id, 'DELETE')) {
+						this.showDeleteModal = false;
+						this.loadUsers();
 					}
 				}
 			}));

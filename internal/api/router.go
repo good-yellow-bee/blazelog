@@ -2,6 +2,7 @@ package api
 
 import (
 	"log"
+	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
 	"github.com/good-yellow-bee/blazelog/internal/api/projects"
 	"github.com/good-yellow-bee/blazelog/internal/api/users"
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/web"
 )
@@ -129,6 +131,11 @@ func (s *Server) setupRouter() *chi.Mux {
 			r.Use(hybridAuth)
 			r.Use(middleware.RateLimitByUser(userLimiter))
 
+			if !features.Alerts {
+				notAvailable(r, "alerts")
+				return
+			}
+
 			alertsHandler := alerts.NewHandler(s.storage)
 
 			r.Get("/", alertsHandler.List)
@@ -194,6 +201,11 @@ func (s *Server) setupRouter() *chi.Mux {
 			r.Use(hybridAuth)
 			r.Use(middleware.RateLimitByUser(userLimiter))
 
+			if !features.SSHConnections {
+				notAvailable(r, "SSH connections")
+				return
+			}
+
 			connectionsHandler := connections.NewHandler(s.storage)
 
 			r.Get("/", connectionsHandler.List)
@@ -231,4 +243,17 @@ func (s *Server) setupRouter() *chi.Mux {
 	}
 
 	return r
+}
+
+// notAvailable answers every request below r that the function is not available.
+func notAvailable(r chi.Router, function string) {
+	answer := func(w http.ResponseWriter, _ *http.Request) {
+		JSONError(w, &Error{
+			Code:    ErrCodeNotAvailable,
+			Message: function + " are not available in this version",
+			Status:  http.StatusNotImplemented,
+		})
+	}
+	r.HandleFunc("/", answer)
+	r.HandleFunc("/*", answer)
 }

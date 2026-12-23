@@ -154,6 +154,18 @@ func (c *apiClient) deleteProject(ctx context.Context, projectID string) error {
 	return c.do(ctx, http.MethodDelete, projectPath(projectID), nil, nil)
 }
 
+// apiError is an answer of the server that reports a failure.
+type apiError struct {
+	status, code, message string
+}
+
+func (e *apiError) Error() string {
+	if e.message == "" {
+		return "server answered " + e.status
+	}
+	return fmt.Sprintf("server answered %s: %s", e.status, e.message)
+}
+
 func (c *apiClient) do(ctx context.Context, method, path string, body, out any) error {
 	var payload bytes.Buffer
 	if body != nil {
@@ -178,13 +190,14 @@ func (c *apiClient) do(ctx context.Context, method, path string, body, out any) 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var failure struct {
 			Error struct {
+				Code    string `json:"code"`
 				Message string `json:"message"`
 			} `json:"error"`
 		}
 		if json.NewDecoder(resp.Body).Decode(&failure) != nil || failure.Error.Message == "" {
-			return fmt.Errorf("server answered %s", resp.Status)
+			return &apiError{status: resp.Status}
 		}
-		return fmt.Errorf("server answered %s: %s", resp.Status, failure.Error.Message)
+		return &apiError{status: resp.Status, code: failure.Error.Code, message: failure.Error.Message}
 	}
 	if out == nil {
 		return nil

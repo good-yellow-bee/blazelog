@@ -52,7 +52,7 @@
 | Role | Capabilities |
 |------|-------------|
 | `admin` | Full access, user management, system config |
-| `operator` | View logs, manage connections, view settings |
+| `operator` | Read-only log access, as viewer: alerts and connections are not available in this version |
 | `viewer` | Read-only log access |
 
 ### Resource Access

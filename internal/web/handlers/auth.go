@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
-	"github.com/good-yellow-bee/blazelog/internal/web/templates/components"
 	"github.com/good-yellow-bee/blazelog/internal/web/templates/pages"
 	"github.com/gorilla/csrf"
 	"golang.org/x/crypto/bcrypt"
@@ -107,14 +106,6 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   maxAge,
 	})
 
-	// Check if this is an HTMX request
-	if r.Header.Get("HX-Request") == "true" {
-		w.Header().Set("HX-Redirect", "/dashboard")
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	// Regular form submission - use HTTP redirect
 	http.Redirect(w, r, "/dashboard", http.StatusFound)
 }
 
@@ -137,11 +128,5 @@ func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 
 func renderLoginError(w http.ResponseWriter, r *http.Request, message string) {
 	w.Header().Set("Content-Type", "text/html")
-	if r.Header.Get("HX-Request") == "true" {
-		// HTMX: return just the alert for partial replacement
-		components.Alert("error", message).Render(r.Context(), w)
-		return
-	}
-	// Non-HTMX: return full login page with error
 	pages.Login(csrf.Token(r), message, middleware.GetCSPNonce(r.Context())).Render(r.Context(), w)
 }

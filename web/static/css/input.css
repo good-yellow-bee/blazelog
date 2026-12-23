@@ -3,8 +3,26 @@
 @source "../../../internal/web/templates/**/*.templ";
 @source "../../../internal/web/handlers/**/*.go";
 
+/* dark: follows the app's switch (class on <html>), not the system */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Colours with a light and a dark value, for classes such as text-ink and bg-subtle */
+@theme inline {
+  --color-ink: var(--ink);
+  --color-body: var(--body);
+  --color-muted: var(--muted);
+  --color-link: var(--link);
+  --color-hairline: var(--hairline);
+  --color-subtle: var(--subtle);
+  --color-footer: var(--footer);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-caution: var(--caution);
+}
+
 @layer base {
   :root {
+    color-scheme: light;
     --app-bg: #f8fafc;
     --app-bg-accent: #e0f2fe;
     --app-bg-accent-2: #dcfce7;
@@ -13,7 +31,15 @@
     --surface-muted: #f1f5f9;
     --line: rgba(148, 163, 184, 0.35);
     --ink: #0f172a;
-    --muted: #64748b;
+    --body: #475569;
+    --muted: #5a6a80;
+    --link: #0f766e;
+    --hairline: rgba(226, 232, 240, 0.7);
+    --subtle: rgba(248, 250, 252, 0.7);
+    --footer: rgba(255, 255, 255, 0.7);
+    --danger: #be123c;
+    --danger-soft: #fff1f2;
+    --caution: #b45309;
     --accent: #0ea5a4;
     --accent-strong: #0f766e;
     --accent-soft: rgba(14, 165, 164, 0.15);
@@ -22,6 +48,7 @@
 
   /* Dark mode overrides */
   .dark {
+    color-scheme: dark;
     --app-bg: #0f172a;
     --app-bg-accent: rgba(14, 116, 144, 0.15);
     --app-bg-accent-2: rgba(20, 83, 45, 0.15);
@@ -30,7 +57,15 @@
     --surface-muted: #334155;
     --line: rgba(71, 85, 105, 0.5);
     --ink: #f1f5f9;
-    --muted: #94a3b8;
+    --body: #cbd5e1;
+    --muted: #a3b1c4;
+    --link: #5eead4;
+    --hairline: rgba(71, 85, 105, 0.5);
+    --subtle: rgba(71, 85, 105, 0.25);
+    --footer: rgba(15, 23, 42, 0.35);
+    --danger: #fda4af;
+    --danger-soft: rgba(244, 63, 94, 0.18);
+    --caution: #fcd34d;
     --accent: #2dd4bf;
     --accent-strong: #5eead4;
     --accent-soft: rgba(45, 212, 191, 0.2);
@@ -72,15 +107,6 @@
 }
 
 @layer components {
-  /* HTMX indicator - hidden by default, shown during requests */
-  .htmx-indicator {
-    display: none;
-  }
-  .htmx-request .htmx-indicator,
-  .htmx-request.htmx-indicator {
-    display: inline;
-  }
-
   .page-enter {
     animation: lift-in 0.45s ease-out;
   }
@@ -125,6 +151,11 @@
     box-shadow: var(--shadow-soft);
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
+  }
+
+  /* A window over the page, nothing shines through */
+  .dialog {
+    background: var(--surface-strong);
   }
 
   .panel-soft {
@@ -218,7 +249,7 @@
     color: #ffffff;
     width: 100%;
     cursor: pointer;
-    background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+    background: linear-gradient(135deg, #0b807c, #0f766e);
     box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
     transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.2s ease;
   }
@@ -281,7 +312,7 @@
     font-size: 0.9rem;
     font-weight: 600;
     color: #ffffff;
-    background: linear-gradient(135deg, #f43f5e, #e11d48);
+    background: linear-gradient(135deg, #e11d48, #be123c);
     box-shadow: 0 6px 16px rgba(244, 63, 94, 0.22);
     cursor: pointer;
     transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.2s ease;
@@ -291,6 +322,13 @@
     transform: translateY(-1px);
     filter: saturate(1.05);
     box-shadow: 0 8px 18px rgba(244, 63, 94, 0.26);
+  }
+
+  .btn-danger:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+    box-shadow: none;
+    transform: none;
   }
 
   .btn-ghost {

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"sync"
@@ -133,36 +134,22 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Check if HTMX request (wants HTML partial)
-	if r.Header.Get("HX-Request") == "true" {
-		h.renderStatsPartial(w, r, timeRange, projectID, access)
-		return
-	}
-
-	// Return JSON for JavaScript fetch
 	h.renderStatsJSON(w, r, timeRange, projectID, access)
 }
 
 func (h *Handler) renderStatsJSON(w http.ResponseWriter, r *http.Request, timeRange, projectID string, access *middleware.ProjectAccess) {
-	stats := h.fetchDashboardStats(r.Context(), timeRange, projectID, access)
+	stats, err := h.fetchDashboardStats(r.Context(), timeRange, projectID, access)
+	if err != nil {
+		h.queryError(r.Context(), w, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(stats); err != nil {
 		log.Printf("json encode error: %v", err)
 	}
 }
 
-func (h *Handler) renderStatsPartial(w http.ResponseWriter, r *http.Request, timeRange, projectID string, access *middleware.ProjectAccess) {
-	stats := h.fetchDashboardStats(r.Context(), timeRange, projectID, access)
-	pageStats := pages.DashboardStats{
-		TotalLogs:    int(stats.TotalLogs),
-		ErrorCount:   int(stats.ErrorCount),
-		WarningCount: int(stats.WarningCount),
-		ActiveAlerts: stats.ActiveAlerts,
-	}
-	pages.StatsCards(pageStats).Render(r.Context(), w)
-}
-
-func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID string, access *middleware.ProjectAccess) *DashboardStatsResponse {
+func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID string, access *middleware.ProjectAccess) (*DashboardStatsResponse, error) {
 	startTime, endTime, interval := parseTimeRange(timeRange)
 	filter := &storage.AggregationFilter{
 		StartTime: startTime,
@@ -190,36 +177,28 @@ func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID 
 			httpStats *storage.HTTPStatsResult
 		)
 
+		var errs [4]error
 		wg.Add(4)
 		go func() {
 			defer wg.Done()
-			r, err := logs.GetErrorRates(ctx, filter)
-			if err == nil {
-				rates = r
-			}
+			rates, errs[0] = logs.GetErrorRates(ctx, filter)
 		}()
 		go func() {
 			defer wg.Done()
-			v, err := logs.GetLogVolume(ctx, filter, interval)
-			if err == nil {
-				vol = v
-			}
+			vol, errs[1] = logs.GetLogVolume(ctx, filter, interval)
 		}()
 		go func() {
 			defer wg.Done()
-			s, err := logs.GetTopSources(ctx, filter, 5)
-			if err == nil {
-				src = s
-			}
+			src, errs[2] = logs.GetTopSources(ctx, filter, 5)
 		}()
 		go func() {
 			defer wg.Done()
-			h, err := logs.GetHTTPStats(ctx, filter)
-			if err == nil {
-				httpStats = h
-			}
+			httpStats, errs[3] = logs.GetHTTPStats(ctx, filter)
 		}()
 		wg.Wait()
+		if err := errors.Join(errs[:]...); err != nil {
+			return nil, err
+		}
 
 		if rates != nil {
 			response.TotalLogs = rates.TotalLogs
@@ -263,7 +242,7 @@ func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID 
 		}
 	}
 
-	return response
+	return response, nil
 }
 
 func convertVolume(vol []*storage.VolumePoint) []VolumeData {

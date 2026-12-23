@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/ssh"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
@@ -401,6 +403,11 @@ Examples:
 	},
 }
 
+func sshNotAvailable(cmd *cobra.Command, _ []string) error {
+	cmd.SilenceUsage = true
+	return errors.New("SSH connections are not available in this version")
+}
+
 func init() {
 	rootCmd.AddCommand(sshCmd)
 	sshCmd.AddCommand(sshListCmd)
@@ -408,6 +415,12 @@ func init() {
 	sshCmd.AddCommand(sshShowCmd)
 	sshCmd.AddCommand(sshDeleteCmd)
 	sshCmd.AddCommand(sshTestCmd)
+
+	if !features.SSHConnections {
+		sshCmd.Hidden = true
+		sshCmd.RunE = sshNotAvailable
+		sshCmd.PersistentPreRunE = sshNotAvailable
+	}
 
 	// DB flag for all commands
 	allCmds := []*cobra.Command{
