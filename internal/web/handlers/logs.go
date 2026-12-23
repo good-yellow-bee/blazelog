@@ -372,16 +372,16 @@ func logStorageError(w http.ResponseWriter, message string) {
 
 func (h *Handler) queryError(ctx context.Context, w http.ResponseWriter, err error) {
 	log.Printf("log query error: %v", err)
-	if !errors.Is(err, storage.ErrQueryTooLarge) && !storage.Reachable(ctx, h.logStorage) {
+	if errors.Is(err, storage.ErrQueryTooLarge) {
+		http.Error(w, "query needs too much memory, choose a shorter time range", http.StatusBadRequest)
+		return
+	}
+	if !storage.Reachable(ctx, h.logStorage) {
 		logStorageError(w, "Log storage cannot be reached. Try again later.")
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		http.Error(w, "The query took too long.", http.StatusGatewayTimeout)
-		return
-	}
-	if errors.Is(err, storage.ErrQueryTooLarge) {
-		http.Error(w, "query needs too much memory, choose a shorter time range", http.StatusBadRequest)
 		return
 	}
 	http.Error(w, "internal server error", http.StatusInternalServerError)
