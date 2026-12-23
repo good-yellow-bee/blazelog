@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // the logs name zones that the machine may not know
@@ -26,6 +29,39 @@ type platform struct {
 	Personal []string
 
 	ApacheErrorLevels map[string]string `yaml:"apache_error_levels"`
+	Trigger           triggerConfig     `yaml:"trigger"`
+	Cases             casesConfig       `yaml:"cases"`
+	Skip              map[string]string `yaml:"skip"`
+}
+
+// triggerConfig holds the platform's own request paths and CLI command.
+type triggerConfig struct {
+	Request string   `yaml:"request"` // URL template with {id}, {kind}, {to}
+	Plain   string   `yaml:"plain"`   // URL template with {id} for kind "plain"
+	CLI     []string `yaml:"cli"`     // command for `compose run cli` with {id}
+	Cron    string   `yaml:"cron"`    // URL template with {to} polled after triggering kind "cron"
+	Static  string   `yaml:"static"`  // static URL fetched in T15 for access-log noise
+}
+
+// casesConfig maps the shared test cases to the platform's kinds, outputs and daily log.
+type casesConfig struct {
+	T1           []string    `yaml:"t1"`             // extra kinds (20 each on "") in T1
+	T12PerOutput []string    `yaml:"t12_per_output"` // extra kinds (5 each per output) in T12
+	T12Extra     []string    `yaml:"t12_extra"`      // extra kinds (5 each on "") in T12
+	T15          []string    `yaml:"t15"`            // kinds triggered in T15
+	T15Source    string      `yaml:"t15_source"`     // source name to grep in agent logs in T15 (empty: all)
+	OtherOutput  string      `yaml:"other_output"`   // secondary output for T3, T5, T6, T8 (empty: only "")
+	Daily        dailyConfig `yaml:"daily"`          // T7 daily rotation settings
+}
+
+// dailyConfig describes the platform's daily log rotation and optional size limit for T7.
+type dailyConfig struct {
+	Source    string `yaml:"source"`     // daily-rotated source name; empty marks T7 n/a
+	Reason    string `yaml:"reason"`     // reason shown when Source is empty
+	ExtraKind string `yaml:"extra_kind"` // optional second kind triggered across midnight
+	ChunkKind string `yaml:"chunk_kind"` // optional kind that writes large chunks for size-limit rotation
+	AfterKind string `yaml:"after_kind"` // optional kind triggered after chunk rotation
+	SizeLimit string `yaml:"size_limit"` // human label for the size limit (e.g. "5 MB")
 }
 
 // source is one log of the shop.
@@ -49,7 +85,9 @@ func loadPlatform(dir string) (*platform, error) {
 		return nil, err
 	}
 	p := &platform{name: filepath.Base(dir), dir: dir}
-	if err := yaml.Unmarshal(data, p); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(p); err != nil {
 		return nil, fmt.Errorf("platform.yaml: %w", err)
 	}
 	for name, s := range p.Sources {
@@ -75,7 +113,140 @@ func loadPlatform(dir string) (*platform, error) {
 			}
 		}
 	}
+	if p.Trigger.Request == "" {
+		p.Trigger.Request = "/index.php/{id}?blz={kind}&to={to}"
+	}
+	if err := p.validateCases(); err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+func (p *platform) validateCases() error {
+	if _, ok := p.Outputs[""]; !ok {
+		return fmt.Errorf("outputs must define the default output \"\"")
+	}
+	for to, name := range p.Outputs {
+		if p.Sources[name] == nil {
+			return fmt.Errorf("output %q names the unknown source %q", to, name)
+		}
+	}
+	if !p.hasKind("exception") {
+		return fmt.Errorf("kinds must define \"exception\"")
+	}
+	if p.Cases.OtherOutput != "" {
+		if _, ok := p.Outputs[p.Cases.OtherOutput]; !ok {
+			return fmt.Errorf("cases.other_output names the unknown output %q", p.Cases.OtherOutput)
+		}
+	}
+	for field, name := range map[string]string{
+		"cases.t15_source":   p.Cases.T15Source,
+		"cases.daily.source": p.Cases.Daily.Source,
+	} {
+		if name != "" && p.Sources[name] == nil {
+			return fmt.Errorf("%s names the unknown source %q", field, name)
+		}
+	}
+	for field, kinds := range map[string][]string{
+		"cases.t1":             p.Cases.T1,
+		"cases.t12_per_output": p.Cases.T12PerOutput,
+		"cases.t12_extra":      p.Cases.T12Extra,
+		"cases.t15":            p.Cases.T15,
+	} {
+		for _, kind := range kinds {
+			if !p.hasKind(kind) {
+				return fmt.Errorf("%s names the unknown kind %q", field, kind)
+			}
+		}
+	}
+	for field, kind := range map[string]string{
+		"cases.daily.extra_kind": p.Cases.Daily.ExtraKind,
+		"cases.daily.chunk_kind": p.Cases.Daily.ChunkKind,
+		"cases.daily.after_kind": p.Cases.Daily.AfterKind,
+	} {
+		if kind != "" && !p.hasKind(kind) {
+			return fmt.Errorf("%s names the unknown kind %q", field, kind)
+		}
+	}
+	if p.Cases.Daily.Source == "" && (p.Cases.Daily.ExtraKind != "" || p.Cases.Daily.ChunkKind != "" || p.Cases.Daily.AfterKind != "") {
+		return fmt.Errorf("cases.daily kinds require cases.daily.source")
+	}
+	if p.Cases.Daily.AfterKind != "" && p.Cases.Daily.ChunkKind == "" {
+		return fmt.Errorf("cases.daily.after_kind requires cases.daily.chunk_kind")
+	}
+	if p.hasKind("half") {
+		src := p.halfSource()
+		if src == nil {
+			return fmt.Errorf("kind \"half\" must name exactly one source")
+		}
+		if strings.Contains(src.Path, "*") {
+			return fmt.Errorf("half source %q must use a fixed file path, not a pattern", src.Path)
+		}
+	}
+	if p.hasKind("cli") && len(p.Trigger.CLI) == 0 {
+		return fmt.Errorf("kind cli requires trigger.cli")
+	}
+	if p.hasKind("cron") && p.Trigger.Cron == "" {
+		return fmt.Errorf("kind cron requires trigger.cron")
+	}
+	if p.hasKind("plain") && p.Trigger.Plain == "" {
+		return fmt.Errorf("kind plain requires trigger.plain")
+	}
+	for name, reason := range p.Skip {
+		if !slices.ContainsFunc(cases, func(tc testCase) bool { return tc.name == name }) {
+			return fmt.Errorf("skip names the unknown case %q", name)
+		}
+		if strings.TrimSpace(reason) == "" {
+			return fmt.Errorf("skip[%q] requires a non-empty reason", name)
+		}
+	}
+	return nil
+}
+
+func (p *platform) hasKind(kind string) bool { return p.Kinds[kind] != nil }
+
+func (p *platform) outputKeys() []string { return slices.Sorted(maps.Keys(p.Outputs)) }
+
+func (p *platform) otherOutputs() []string {
+	var out []string
+	for _, to := range p.outputKeys() {
+		if to != "" {
+			out = append(out, to)
+		}
+	}
+	return out
+}
+
+func (p *platform) rotateOutputs() []string {
+	candidates := []string{""}
+	if p.Cases.OtherOutput != "" {
+		candidates = append(candidates, p.Cases.OtherOutput)
+	}
+	var out []string
+	for _, to := range candidates {
+		if src := p.Sources[p.Outputs[to]]; src != nil && !strings.Contains(src.Path, "*") {
+			out = append(out, to)
+		}
+	}
+	return out
+}
+
+func (p *platform) halfSource() *source {
+	levels := p.Kinds["half"]
+	if len(levels) != 1 {
+		return nil
+	}
+	for name := range levels {
+		if name == "output" {
+			name = p.Outputs[""]
+		}
+		return p.Sources[name]
+	}
+	return nil
+}
+
+func expandTemplate(tmpl, id, kind, to string) string {
+	return strings.NewReplacer("{id}", id, "{kind}", kind, "{to}", to).Replace(tmpl)
 }
 
 // levels returns the sources that must hold an error of this kind, with its level there.

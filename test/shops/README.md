@@ -62,7 +62,9 @@ T13, the versions, is a run for each version.
 
 Make a folder with:
 
-- `platform.yaml`: versions, sources, kinds of errors with the level each log must show. The
+- `platform.yaml`: versions, sources, kinds of errors with the level each log must show, `trigger`
+  paths/CLI command, `cases` mapping (extra kinds, secondary output, daily log and optional size
+  limit), and optional `skip` reasons for cases that do not apply (shown as `n/a` in the report). The
   [one of WooCommerce](woocommerce/platform.yaml) explains the keys.
 - `compose.yml`: a service `shop` on `127.0.0.1:${SHOP_PORT}` in the network `${SHOP_SUBNET}`, with
   memory limits, its logs in volumes, and a service `cli` with the profile `cli`. All variables come

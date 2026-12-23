@@ -132,6 +132,8 @@ func (d *driver) report(title string) (ok bool, err error) {
 			if r.Failed {
 				ok = false
 				fmt.Fprintf(&b, "| %s | | | | | | | | FAILED, see below |\n", r.Case)
+			} else if r.NA {
+				fmt.Fprintf(&b, "| %s | | | | | | | | n/a: %s |\n", r.Case, strings.Join(r.Notes, "; "))
 			}
 			continue
 		}
@@ -143,6 +145,9 @@ func (d *driver) report(title string) (ok bool, err error) {
 	}
 	b.WriteString("\n")
 	for _, r := range d.results {
+		if r.NA {
+			continue
+		}
 		for _, note := range r.Notes {
 			fmt.Fprintf(&b, "- %s: %s\n", strings.TrimSpace(r.Case+" "+r.Source), note)
 		}
