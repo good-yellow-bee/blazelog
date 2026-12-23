@@ -140,7 +140,7 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) renderStatsJSON(w http.ResponseWriter, r *http.Request, timeRange, projectID string, access *middleware.ProjectAccess) {
 	stats, err := h.fetchDashboardStats(r.Context(), timeRange, projectID, access)
 	if err != nil {
-		queryError(w, err)
+		h.queryError(r.Context(), w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

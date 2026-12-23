@@ -178,6 +178,26 @@ test.describe('Projects Settings', () => {
     }
   });
 
+  test('a project can be deleted on a server without log storage', async ({ page, request }) => {
+    const name = `E2E No Storage ${Date.now()}`;
+    const project = await api(request, 'POST', '/projects', { name });
+    try {
+      await page.route('**/logs/count', (route) =>
+        route.fulfill({
+          status: 503,
+          json: { error: { code: 'LOG_STORAGE_NOT_CONFIGURED', message: 'log storage is not configured' } },
+        })
+      );
+      await page.goto('/settings/projects');
+      await page.locator('#projects-tbody tr', { hasText: name }).getByRole('button', { name: 'Delete' }).click();
+      const dialog = modalByTitle(page, 'Delete Project');
+      await expect(dialog).toContainText('Log storage is not set up on this server');
+      await expect(dialog.getByRole('button', { name: 'Delete' })).toBeEnabled();
+    } finally {
+      await api(request, 'DELETE', `/projects/${project.id}`);
+    }
+  });
+
   test('a project is not deleted while its entries cannot be counted', async ({ page, request }) => {
     const name = `E2E Keep ${Date.now()}`;
     const project = await api(request, 'POST', '/projects', { name });

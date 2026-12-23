@@ -174,3 +174,31 @@ func TestDashboardStats_AFailedQueryIsAnError(t *testing.T) {
 		t.Errorf("status = %d, body = %q, want the error of the query", rec.Code, rec.Body.String())
 	}
 }
+
+type downLogStorage struct{ queryLogStorage }
+
+func (*downLogStorage) Ping(context.Context) error    { return errors.New("connection refused") }
+func (s *downLogStorage) Logs() storage.LogRepository { return s }
+
+func TestLogs_SayWhyTheStorageGivesNothing(t *testing.T) {
+	for name, tt := range map[string]struct {
+		store storage.LogStorage
+		want  string
+	}{
+		"no log storage": {nil, "Log storage is not set up on this server."},
+		"storage down": {
+			&downLogStorage{queryLogStorage{err: errors.New("connection refused")}},
+			"Log storage cannot be reached.",
+		},
+	} {
+		h := NewHandler(nil, tt.store, nil, "csrf")
+		for path, serve := range map[string]http.HandlerFunc{"/logs/data": h.GetLogsData, "/logs/export": h.ExportLogs} {
+			rec := httptest.NewRecorder()
+			serve(rec, logsRequest(t.Context(), path))
+			if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Content-Type") != "application/json" ||
+				!strings.Contains(rec.Body.String(), tt.want) {
+				t.Errorf("%s, %s: status = %d, body = %q", name, path, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}

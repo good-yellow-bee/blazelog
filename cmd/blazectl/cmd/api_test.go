@@ -63,6 +63,11 @@ func fakeServer(t *testing.T, fail ...string) (calls *[]string) {
 		answer(w, []projects.ProjectResponse{{ID: "p1", Name: "other"}, {ID: "p2", Name: "shop"}})
 	})
 	handle("GET /api/v1/projects/{id}/logs/count", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") == "p1" { // a server without log storage
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"LOG_STORAGE_NOT_CONFIGURED","message":"log storage is not configured"}}`))
+			return
+		}
 		answer(w, projects.LogCountResponse{ProjectID: r.PathValue("id"), Count: 7})
 	})
 	handle("POST /api/v1/projects/{id}/logs/erase", func(w http.ResponseWriter, r *http.Request) {
@@ -232,5 +237,16 @@ func TestRedirectIsNotFollowed(t *testing.T) {
 	}
 	if err := client.login(t.Context(), "admin", "right"); err == nil || followed {
 		t.Errorf("error %v, followed %v", err, followed)
+	}
+}
+
+func TestProjectIsDeletedWithoutLogStorage(t *testing.T) {
+	calls := fakeServer(t)
+	projectName, projectID, projectForce, projectSkipLogs = "", "p1", true, false
+	if err := projectDeleteCmd.RunE(projectDeleteCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(*calls, "delete p1") {
+		t.Errorf("server was asked for %q", *calls)
 	}
 }

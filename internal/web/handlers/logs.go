@@ -133,7 +133,11 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Default response for nil storage
+	if h.logStorage == nil {
+		logStorageError(w, logStorageNotSetUp)
+		return
+	}
+
 	response := &LogsDataResponse{
 		Items:      []*LogItem{},
 		Total:      0,
@@ -142,19 +146,17 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 		TotalPages: 0,
 	}
 
-	if h.logStorage != nil {
-		result, err := h.logStorage.Logs().Query(ctx, filter)
-		if err != nil {
-			queryError(w, err)
-			return
-		}
-		if result != nil {
-			response.Total = result.Total
-			response.TotalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
-			response.Items = make([]*LogItem, len(result.Entries))
-			for i, entry := range result.Entries {
-				response.Items[i] = recordToLogItem(entry)
-			}
+	result, err := h.logStorage.Logs().Query(ctx, filter)
+	if err != nil {
+		h.queryError(ctx, w, err)
+		return
+	}
+	if result != nil {
+		response.Total = result.Total
+		response.TotalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
+		response.Items = make([]*LogItem, len(result.Entries))
+		for i, entry := range result.Entries {
+			response.Items[i] = recordToLogItem(entry)
 		}
 	}
 
@@ -228,7 +230,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.logStorage == nil {
-		http.Error(w, "log storage not configured", http.StatusServiceUnavailable)
+		logStorageError(w, logStorageNotSetUp)
 		return
 	}
 
@@ -253,7 +255,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 
 	anchor, err := h.logStorage.Logs().GetByID(ctx, id)
 	if err != nil {
-		queryError(w, err)
+		h.queryError(ctx, w, err)
 		return
 	}
 	if anchor == nil {
@@ -286,7 +288,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 		AfterCursor:  afterCursor,
 	})
 	if err != nil {
-		queryError(w, err)
+		h.queryError(ctx, w, err)
 		return
 	}
 	if result == nil || result.Target == nil {
@@ -356,8 +358,24 @@ func parseIntDefault(s string, def int) int {
 	return v
 }
 
-func queryError(w http.ResponseWriter, err error) {
+const logStorageNotSetUp = "Log storage is not set up on this server. Ask your administrator."
+
+// logStorageError answers in JSON, whose message the pages show whatever the status.
+func logStorageError(w http.ResponseWriter, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	body := map[string]any{"error": map[string]string{"message": message}}
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		log.Printf("json encode error: %v", err)
+	}
+}
+
+func (h *Handler) queryError(ctx context.Context, w http.ResponseWriter, err error) {
 	log.Printf("log query error: %v", err)
+	if !errors.Is(err, storage.ErrQueryTooLarge) && !storage.Reachable(ctx, h.logStorage) {
+		logStorageError(w, "Log storage cannot be reached. Try again later.")
+		return
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		http.Error(w, "The query took too long.", http.StatusGatewayTimeout)
 		return
@@ -426,17 +444,19 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Query logs
+	if h.logStorage == nil {
+		logStorageError(w, logStorageNotSetUp)
+		return
+	}
+
 	var entries []*storage.LogRecord
-	if h.logStorage != nil {
-		result, err := h.logStorage.Logs().Query(ctx, filter)
-		if err != nil {
-			queryError(w, err)
-			return
-		}
-		if result != nil {
-			entries = result.Entries
-		}
+	result, err := h.logStorage.Logs().Query(ctx, filter)
+	if err != nil {
+		h.queryError(ctx, w, err)
+		return
+	}
+	if result != nil {
+		entries = result.Entries
 	}
 
 	// Generate filename

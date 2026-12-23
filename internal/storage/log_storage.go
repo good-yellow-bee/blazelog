@@ -36,6 +36,14 @@ type LogStorage interface {
 	Logs() LogRepository
 }
 
+// Reachable reports whether the log storage answers, to tell a storage that is
+// down from a failed query.
+func Reachable(ctx context.Context, s LogStorage) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	return s.Ping(ctx) == nil
+}
+
 // LogRepository defines log CRUD operations.
 type LogRepository interface {
 	// InsertBatch inserts multiple log entries in a single batch.
