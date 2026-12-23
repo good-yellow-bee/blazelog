@@ -1,0 +1,3 @@
+[2026-12-22 21:30:02] main.ERROR: Plain error text [] []
+[2026-12-22 21:30:02] main.WARNING: With context {"a":{"b":1}} []
+[2026-12-22 21:30:02] main.INFO: Information [] []
