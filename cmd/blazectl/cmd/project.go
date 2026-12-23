@@ -40,24 +40,24 @@ var projectCmd = &cobra.Command{
 	Short: "Project management commands",
 	Long: `Commands for managing BlazeLog projects.
 
-Projects are used to organize logs, alerts, and user access.
+Projects are used to organize logs and user access.
 These commands operate directly on the database file.
 
 Examples:
   # List all projects
-  blazectl project list
+  blazelog project list
 
   # Create a new project
-  blazectl project create --name my-project --description "My project"
+  blazelog project create --name my-project --description "My project"
 
   # Show project details
-  blazectl project show --name my-project
+  blazelog project show --name my-project
 
   # List project members
-  blazectl project members --name my-project
+  blazelog project members --name my-project
 
   # Add a member to a project
-  blazectl project add-member --name my-project --username alice --role operator`,
+  blazelog project add-member --name my-project --username alice --role operator`,
 }
 
 // projectListCmd lists all projects
@@ -69,7 +69,7 @@ var projectListCmd = &cobra.Command{
 Displays project ID, name, description, member count, and creation date.
 
 Example:
-  blazectl project list`,
+  blazelog project list`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -123,7 +123,7 @@ var projectCreateCmd = &cobra.Command{
 	Long: `Create a new project in the database.
 
 Example:
-  blazectl project create --name my-project --description "My project description"`,
+  blazelog project create --name my-project --description "My project description"`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if projectName == "" {
 			return fmt.Errorf("--name is required")
@@ -177,8 +177,8 @@ var projectShowCmd = &cobra.Command{
 You can identify the project by either --name or --id.
 
 Examples:
-  blazectl project show --name my-project
-  blazectl project show --id 550e8400-e29b-41d4-a716-446655440000`,
+  blazelog project show --name my-project
+  blazelog project show --id 550e8400-e29b-41d4-a716-446655440000`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -216,8 +216,8 @@ var projectUpdateCmd = &cobra.Command{
 	Long: `Update an existing project's name or description.
 
 Examples:
-  blazectl project update --name my-project --new-name new-name
-  blazectl project update --name my-project --description "New description"`,
+  blazelog project update --name my-project --new-name new-name
+  blazelog project update --name my-project --description "New description"`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -274,8 +274,8 @@ only the project's record is deleted, directly in the database file. Its logs st
 their retention ends and can no longer be erased before that.
 
 Examples:
-  blazectl project delete --name my-project --server https://logs.example.com --admin-user admin
-  blazectl project delete --name my-project --skip-logs`,
+  blazelog project delete --name my-project --server https://logs.example.com --admin-user admin
+  blazelog project delete --name my-project --skip-logs`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := context.Background()
 		if projectSkipLogs {
@@ -346,8 +346,8 @@ var projectMembersCmd = &cobra.Command{
 	Long: `List all members of a project.
 
 Examples:
-  blazectl project members --name my-project
-  blazectl project members --id 550e8400-e29b-41d4-a716-446655440000`,
+  blazelog project members --name my-project
+  blazelog project members --id 550e8400-e29b-41d4-a716-446655440000`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -394,14 +394,12 @@ var projectAddMemberCmd = &cobra.Command{
 
 If the user is already a member, their role will be updated.
 
-Available roles:
-  - admin: Full access within the project
-  - operator: Can modify resources
-  - viewer: Read-only access
+What a user may do depends on the role of the account. The role given here is
+only shown in the list of members.
 
 Examples:
-  blazectl project add-member --name my-project --username alice --role admin
-  blazectl project add-member --name my-project --user-id abc123 --role operator`,
+  blazelog project add-member --name my-project --username alice --role admin
+  blazelog project add-member --name my-project --user-id abc123 --role operator`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -441,8 +439,8 @@ var projectRemoveMemberCmd = &cobra.Command{
 	Long: `Remove a user from a project.
 
 Examples:
-  blazectl project remove-member --name my-project --username alice
-  blazectl project remove-member --name my-project --user-id abc123`,
+  blazelog project remove-member --name my-project --username alice
+  blazelog project remove-member --name my-project --user-id abc123`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openProjectDB()
 		if err != nil {
@@ -481,7 +479,7 @@ func init() {
 	projectCmd.AddCommand(projectAddMemberCmd)
 	projectCmd.AddCommand(projectRemoveMemberCmd)
 
-	// DB flag for all commands (optional, defaults to ./data/blazelog.db)
+	// DB flag for all commands (optional, defaults to defaultDBPath)
 	allCmds := []*cobra.Command{
 		projectListCmd, projectCreateCmd, projectShowCmd,
 		projectUpdateCmd, projectDeleteCmd, projectMembersCmd,

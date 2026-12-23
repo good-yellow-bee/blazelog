@@ -26,7 +26,8 @@ var caInitCmd = &cobra.Command{
 	Long: `Initialize a new Certificate Authority for BlazeLog mTLS.
 
 Creates a CA certificate and private key that can be used to sign
-server and agent certificates.
+server and agent certificates. An existing CA in the directory is overwritten;
+certificates that it signed do not work with the new CA.
 
 Example:
   blazelog ca init --output-dir ./certs

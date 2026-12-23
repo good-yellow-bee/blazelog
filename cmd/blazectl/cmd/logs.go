@@ -25,7 +25,7 @@ var logsCmd = &cobra.Command{
 
 Examples:
   # Preview and erase entries containing a text within a project
-  blazectl logs erase --project my-shop --text "user@example.com" --server https://logs.example.com --admin-user admin`,
+  blazelog logs erase --project my-shop --text "user@example.com" --server https://logs.example.com --admin-user admin`,
 }
 
 var logsEraseCmd = &cobra.Command{
@@ -37,8 +37,8 @@ First shows how many entries match and asks for confirmation. The running server
 deletes them and corrects its summary tables.
 
 Examples:
-  blazectl logs erase --project my-shop --text "user@example.com" --server https://logs.example.com --admin-user admin
-  blazectl logs erase --project-id <uuid> --text "order-123" --server https://logs.example.com --admin-user admin --force`,
+  blazelog logs erase --project my-shop --text "user@example.com" --server https://logs.example.com --admin-user admin
+  blazelog logs erase --project-id <uuid> --text "order-123" --server https://logs.example.com --admin-user admin --force`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		text := strings.TrimSpace(logsSearchText)
 		if text == "" {

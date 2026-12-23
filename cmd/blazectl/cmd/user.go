@@ -37,13 +37,13 @@ for system administrators to manage users outside of the web interface.
 
 Examples:
   # List all users
-  blazectl user list
+  blazelog user list
 
   # Create an admin user
-  blazectl user create --username admin --email admin@example.com --role admin
+  blazelog user create --username admin --email admin@example.com --role admin
 
   # Change a user's password
-  blazectl user passwd --username admin`,
+  blazelog user passwd --username admin`,
 }
 
 // userListCmd lists all users
@@ -52,11 +52,11 @@ var userListCmd = &cobra.Command{
 	Short: "List all users",
 	Long: `List all users in the database.
 
-Displays username, email, role, and creation date for each user.
+Displays ID, username, email, role, and creation date for each user.
 Passwords are never displayed.
 
 Example:
-  blazectl user list`,
+  blazelog user list`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store, err := openDatabase(userDBPath)
 		if err != nil {
@@ -117,7 +117,7 @@ Available roles:
   - viewer: Read-only access
 
 Example:
-  blazectl user create --username john --email john@example.com --role operator`,
+  blazelog user create --username john --email john@example.com --role operator`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := validateCreateFlags(); err != nil {
 			return err
@@ -236,7 +236,7 @@ Password requirements:
   - At least 1 special character (!@#$%^&*...)
 
 Example:
-  blazectl user passwd --username admin`,
+  blazelog user passwd --username admin`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if userUsername == "" {
 			return fmt.Errorf("--username is required")
@@ -322,7 +322,7 @@ func init() {
 	// Create-specific flags
 	userCreateCmd.Flags().StringVar(&userUsername, "username", "", "username for the new user (required)")
 	userCreateCmd.Flags().StringVar(&userEmail, "email", "", "email for the new user (required)")
-	userCreateCmd.Flags().StringVar(&userRole, "role", "viewer", "role: admin, operator, or viewer (default: viewer)")
+	userCreateCmd.Flags().StringVar(&userRole, "role", "viewer", "role: admin, operator or viewer")
 	userCreateCmd.MarkFlagRequired("username")
 	userCreateCmd.MarkFlagRequired("email")
 

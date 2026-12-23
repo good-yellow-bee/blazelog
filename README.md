@@ -1,53 +1,26 @@
 # BlazeLog
 
-**Fast, secure, universal log analyzer with multi-platform support**
+[![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat&logo=go)](https://go.dev/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-[![Go Version](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat&logo=go)](https://go.dev/)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-## Overview
-
-BlazeLog is a universal log analyzer built in Go that provides real-time streaming and batch processing capabilities. It features an agent-server architecture with secure mTLS/gRPC communication and a web-based UI for management and visualization.
+BlazeLog collects the logs of web servers and shops in one place. Agents read the log files on your machines and send them to a central server, where you search them in the browser or over the API.
 
 ## Features
 
-- **Multi-format parsing** — Nginx, Apache, Magento, PrestaShop, Shopware, WordPress, WooCommerce, PHP, custom regex
-- **Real-time streaming** — Tail logs with fsnotify, handle log rotation
-- **Alert rules engine** — Pattern matching (regex) + threshold detection with sliding windows, in `blazectl tail`
-- **Notifications** — Email (SMTP/TLS), Slack, Microsoft Teams
-- **Distributed collection** — Lightweight agents with mTLS/gRPC, offline buffering
-- **Web dashboard** — Templ + Alpine.js, real-time metrics, log search
-- **CLI management** — Full project/user management via `blazectl`
+- **Log formats**: Nginx, Apache, Magento, PrestaShop, Shopware, WordPress, WooCommerce, PHP, and [your own](docs/guides/log-formats/custom.md)
+- **Agents**: follow log files through rotation, mask personal data by default before it is stored or sent, and keep entries on disk until the server has stored them
+- **Server**: encrypted connections, a key per agent, projects and user roles
+- **Web UI and REST API**: dashboard, log search, live view, export
+- **Command line tool**: read log files without a server, manage users, projects and agents
 
-## Architecture
+Alert rules on the server, notifications from it and collection over SSH are [switched off](docs/future-features.md) in this version.
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                              BLAZELOG SYSTEM                                │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌──────────────┐     ┌──────────────┐     ┌──────────────┐                │
-│  │   Server A   │     │   Server B   │     │   Server C   │                │
-│  │  (Magento)   │     │ (PrestaShop) │     │  (WordPress) │                │
-│  │ ┌──────────┐ │     │ ┌──────────┐ │     │ ┌──────────┐ │                │
-│  │ │ BlazeLog │ │     │ │ BlazeLog │ │     │ │ BlazeLog │ │                │
-│  │ │  Agent   │ │     │ │  Agent   │ │     │ │  Agent   │ │                │
-│  │ └────┬─────┘ │     │ └────┬─────┘ │     │ └────┬─────┘ │                │
-│  └──────┼───────┘     └──────┼───────┘     └──────┼───────┘                │
-│         │  mTLS/gRPC         │                    │                         │
-│         └────────────────────┼────────────────────┘                         │
-│                              ▼                                              │
-│  ┌───────────────────────────────────────────────────────────────────┐     │
-│  │                     BLAZELOG CENTRAL SERVER                        │     │
-│  │ Log Processor │ REST API                                          │     │
-│  └───────────────────────────────────────────────────────────────────┘     │
-│                              │                                              │
-│                              ▼                                              │
-│  ┌───────────────────────────────────────────────────────────────────┐     │
-│  │                         WEB UI                                     │     │
-│  │   Dashboard │ Log Search │ Projects │ Users                       │     │
-│  └───────────────────────────────────────────────────────────────────┘     │
-└─────────────────────────────────────────────────────────────────────────────┘
+ log files -> agent --+
+ log files -> agent --+-- gRPC over TLS --> server --> ClickHouse (logs)
+ log files -> agent --+                       |  \---> SQLite (users, projects, agents)
+                                              |
+                                              +--> web UI, REST API
 ```
 
 ## Quick Start
@@ -64,136 +37,44 @@ docker compose --profile agent up -d --build --wait   # agent
 ./check-install.sh                                    # a log line through the API over HTTPS
 ```
 
-Then open <https://localhost:8080>. [First Run](docs/guides/first-run.md) explains each step, the [Deployment Guide](docs/DEPLOYMENT.md) covers agents on other machines, certificates and upgrades.
+Then open <https://localhost:8080>. [First Run](docs/guides/first-run.md) explains each step and how to sign in.
 
 ## Command Line Tool
 
-`make build` needs the Go version in `go.mod` and a C compiler. It creates `build/blazelog`, `build/blazelog-server` and `build/blazelog-agent`.
+`make build` needs the Go version in `go.mod` and a C compiler. It creates `build/blazelog` (the command line tool), `build/blazelog-server` and `build/blazelog-agent`.
 
-Note: `blazelog-server` and `blazectl` need cgo for SQLite. The database file is not encrypted; see [docs/SECURITY.md](docs/SECURITY.md#encryption-at-rest).
-
-### Parse logs
+These commands need no server:
 
 ```bash
-# Auto-detect format
-blazelog parse auto /var/log/nginx/access.log
+# Read a log file; auto finds the format
+./build/blazelog parse auto /var/log/nginx/access.log
+./build/blazelog parse magento /var/www/magento/var/log/system.log -o json
 
-# Specific parser
-blazelog parse nginx /var/log/nginx/access.log
-blazelog parse magento /var/www/magento/var/log/system.log
-
-# Output as JSON
-blazelog parse auto /var/log/app.log -o json
+# Follow log files
+./build/blazelog tail /var/log/nginx/*.log --parser nginx
 ```
 
-### Tail logs with alerts
-
-```bash
-# Real-time tailing
-blazelog tail /var/log/nginx/*.log --follow
-
-# With notifications
-blazelog tail /var/log/*.log --notify-email admin@example.com
-blazelog tail /var/log/*.log --notify-slack https://hooks.slack.com/...
-```
-
-## Configuration
-
-The server needs `BLAZELOG_MASTER_KEY`, `BLAZELOG_DB_KEY`, `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET` and `CLICKHOUSE_PASSWORD`, and refuses weak or sample values. `setup.sh` creates them. Connections are encrypted by default.
-
-- Docker Compose: [deployments/docker/config/](deployments/docker/config/)
-- Without Docker, and for development: [configs/](configs/)
-
-### Alert Rules (alerts.yaml)
-
-```yaml
-rules:
-  - name: "High Error Rate"
-    type: "threshold"
-    condition:
-      field: "level"
-      value: "error"
-      threshold: 100
-      window: "5m"
-    severity: "critical"
-    notify: ["slack", "email"]
-
-  - name: "Fatal Error Detected"
-    type: "pattern"
-    condition:
-      pattern: "FATAL|CRITICAL"
-    severity: "critical"
-    notify: ["slack", "teams", "email"]
-    cooldown: "15m"
-```
-
-See [configs/](configs/) for full examples.
+The [CLI Reference](docs/CLI.md) has all commands, also those for users, projects and agents.
 
 ## Documentation
 
-- [Deployment Guide](docs/DEPLOYMENT.md)
-- [Configuration Reference](docs/CONFIGURATION.md)
-- [First Run](docs/guides/first-run.md)
-
-## CLI Management
-
-BlazeLog includes `blazectl` for full administrative control:
-
-```bash
-# User management
-blazectl user list
-blazectl user create --username admin --email admin@example.com --role admin
-blazectl user passwd --username admin
-
-# Project management
-blazectl project list
-blazectl project create --name myapp --description "My Application"
-blazectl project add-member --name myapp --username alice --role operator
-blazectl project members --name myapp
-```
-
-API-only mode (disable Web UI):
-
-```bash
-export BLAZELOG_WEB_UI_ENABLED=false
-./blazelog-server
-```
-
-See [docs/CLI.md](docs/CLI.md) for full reference.
-
-## Technology Stack
-
-| Component | Technology |
-|-----------|------------|
-| Language | Go 1.27 |
-| Agent-Server | gRPC with mTLS |
-| Log Storage | ClickHouse |
-| Config Storage | SQLite |
-| HTTP Router | chi |
-| Templating | Templ |
-| Interactivity | Alpine.js |
-| Styling | Tailwind CSS |
-| Charts | Apache ECharts |
-
-## Project Status
-
-| Stage | Description | Status |
-|-------|-------------|--------|
-| A | CLI Foundation (parsers) | ✅ Complete |
-| B | Real-time & Alerting | ✅ Complete |
-| C | Distributed Collection | ✅ Complete |
-| D | Storage (ClickHouse) | ✅ Complete |
-| E | REST API | ✅ Complete |
-| F | Web UI | ✅ Complete |
-| G | CLI Management | ✅ Complete |
-| H | Production Hardening | 🔄 In Progress |
-
-See [PLAN.md](PLAN.md) for detailed milestones.
+| Topic | Document |
+|-------|----------|
+| Install, step by step | [First Run](docs/guides/first-run.md) |
+| Agents on other machines, certificates, backup, upgrades | [Deployment Guide](docs/DEPLOYMENT.md) |
+| All settings | [Configuration Reference](docs/CONFIGURATION.md) |
+| Log formats and their limits | [Log Formats](docs/guides/log-formats/README.md) |
+| Web UI | [Web UI Guide](docs/guides/web-ui.md) |
+| REST API | [API Guide](docs/api/API_GUIDE.md) |
+| Encryption, roles, masking of personal data | [Security Guide](docs/SECURITY.md) |
+| Something does not work | [Troubleshooting](docs/TROUBLESHOOTING.md) |
+| How it is built | [Architecture](docs/ARCHITECTURE.md), [Protocol](docs/protocol.md) |
+| Switched off or planned | [Future Features](docs/future-features.md) |
 
 ## Contributing
 
-Contributions welcome! Please read the contributing guidelines before submitting PRs.
+See the [Contributing Guide](docs/CONTRIBUTING.md).
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+Apache License 2.0, see [LICENSE](LICENSE).

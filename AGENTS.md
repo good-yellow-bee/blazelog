@@ -3,8 +3,8 @@
 ## Project Structure & Module Organization
 - `cmd/` holds entrypoints (`cmd/agent`, `cmd/server`, `cmd/blazectl`).
 - `internal/` contains private packages (API, alerting, parser, storage, web UI, etc.).
-- `pkg/` exposes public packages such as `pkg/config`.
-- `internal/web/templates/` stores `*.templ` UI templates; built CSS lives in `web/static/css/`.
+- `pkg/config` holds the version and the check for unknown settings.
+- `internal/web/templates/` stores `*.templ` UI templates; the CSS source is `web/static/css/input.css`, the built file lives in `internal/web/static/css/`.
 - `proto/` defines gRPC schemas; generated code lands in `internal/proto/`.
 - `configs/`, `deployments/`, and `docs/` store examples, ops assets, and documentation.
 - `e2e/` contains Playwright tests and fixtures.
@@ -36,5 +36,5 @@
 - For UI changes, include screenshots or GIFs; link related issues when applicable.
 
 ## Security & Configuration Tips
-- Keep secrets in environment variables (`BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET`, `BLAZELOG_MASTER_KEY`).
+- Keep secrets in environment variables (`BLAZELOG_MASTER_KEY`, `BLAZELOG_DB_KEY`, `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET`, `CLICKHOUSE_PASSWORD`).
 - Use `configs/` and `docs/CONFIGURATION.md` for reference; never commit real credentials.

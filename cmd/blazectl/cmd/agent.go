@@ -29,11 +29,11 @@ These commands operate directly on the database file.
 
 Examples:
   umask 077  # nobody else can read the key files
-  blazectl agent create --name shop1 --project my-shop > shop1.key
-  blazectl agent list
-  blazectl agent set-projects --name shop1 --project my-shop --project my-other-shop
-  blazectl agent renew-key --name shop1 > shop1.key
-  blazectl agent remove --name shop1`,
+  blazelog agent create --name shop1 --project my-shop > shop1.key
+  blazelog agent list
+  blazelog agent set-projects --name shop1 --project my-shop --project my-other-shop
+  blazelog agent renew-key --name shop1 > shop1.key
+  blazelog agent remove --name shop1`,
 }
 
 var agentListCmd = &cobra.Command{
@@ -77,7 +77,7 @@ For an agent that already sends logs, give its ID with --id, so its new entries
 carry the same agent ID as the old ones.
 
 Example:
-  blazectl agent create --name shop1 --project my-shop > shop1.key`,
+  blazelog agent create --name shop1 --project my-shop > shop1.key`,
 	Args: cobra.NoArgs,
 	RunE: withAgents(func(cmd *cobra.Command, store *storage.SQLiteStorage) error {
 		projectIDs, err := projectIDsOf(cmd.Context(), store.Projects(), agentProjects)
