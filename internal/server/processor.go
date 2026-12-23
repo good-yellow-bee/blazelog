@@ -6,9 +6,10 @@ import (
 	"log"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/google/uuid"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
+	"github.com/google/uuid"
 )
 
 // ANSI color codes for log levels.
@@ -49,44 +50,71 @@ func NewProcessor(verbose bool, logBuffer LogBuffer) *Processor {
 // configuration, and validation would require a database lookup per batch. Invalid
 // project IDs will simply result in logs that are orphaned until the project is
 // created, or filtered out by project-scoped queries.
-func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) error {
+//
+// The channel gets one result: nil once the entries are stored (at once without a
+// log buffer), or why they are not.
+func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) <-chan error {
 	// Console output
 	for _, entry := range batch.Entries {
 		output := p.formatEntry(entry, batch.AgentId)
 		log.Print(output)
 	}
 
-	// ClickHouse insertion via buffer
-	if p.logBuffer != nil {
-		records := p.convertToRecords(batch)
-		if err := p.logBuffer.AddBatch(records); err != nil {
-			log.Printf("log buffer error: %v", err)
-			// Don't fail the batch - logs already printed
-		}
+	if p.logBuffer == nil {
+		done := make(chan error, 1)
+		done <- nil
+		return done
 	}
-
-	return nil
+	return p.logBuffer.AddBatch(p.convertToRecords(batch))
 }
 
-// truncateString truncates a string to maxLen if it exceeds the limit.
+// truncateString cuts a string to at most maxLen bytes, at a character boundary.
 func truncateString(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
+	for maxLen > 0 && !utf8.RuneStart(s[maxLen]) {
+		maxLen--
+	}
 	return s[:maxLen]
+}
+
+// The years a stored timestamp may have.
+const (
+	minYear = 1970
+	maxYear = 2105
+)
+
+// recordTime returns the entry's time. A time the database cannot hold is stored
+// as the earliest one, so that a repeated entry gets the same.
+func recordTime(entry *blazelogv1.LogEntry) time.Time {
+	if entry.Timestamp == nil {
+		return time.Now()
+	}
+	ts := entry.Timestamp.AsTime()
+	if ts.Year() < minYear || ts.Year() > maxYear {
+		log.Printf("warning: entry with the time %s is stored as %d", ts.Format(time.RFC3339), minYear)
+		return time.Unix(0, 0).UTC()
+	}
+	return ts
+}
+
+// recordID returns the ID the agent gave the entry, or "" for an agent that gives none.
+func recordID(entry *blazelogv1.LogEntry) string {
+	if entry.Id == "" {
+		return ""
+	}
+	id, err := uuid.Parse(entry.Id)
+	if err != nil {
+		id = uuid.NewSHA1(uuid.Nil, []byte(entry.Id))
+	}
+	return id.String()
 }
 
 // convertToRecords converts a proto batch to storage records.
 func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch) []*LogRecord {
 	records := make([]*LogRecord, 0, len(batch.Entries))
 	for _, entry := range batch.Entries {
-		var ts time.Time
-		if entry.Timestamp != nil {
-			ts = entry.Timestamp.AsTime()
-		} else {
-			ts = time.Now()
-		}
-
 		// Truncate fields to prevent oversized data
 		message := truncateString(entry.Message, maxMessageLen)
 		raw := truncateString(entry.Raw, maxRawLen)
@@ -94,9 +122,9 @@ func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch) []*LogRecord {
 		filePath := truncateString(entry.FilePath, maxFilePathLen)
 
 		record := &LogRecord{
-			ID:         uuid.New().String(),
+			ID:         recordID(entry),
 			ProjectID:  batch.ProjectId,
-			Timestamp:  ts,
+			Timestamp:  recordTime(entry),
 			Level:      levelToString(entry.Level),
 			Message:    message,
 			Source:     source,

@@ -71,7 +71,7 @@ type ClickHouseConfig struct {
 	MaxOpenConns     int            `yaml:"max_open_conns"`     // Max open connections (default: 5)
 	BatchSize        int            `yaml:"batch_size"`         // Batch size for inserts (default: 1000)
 	FlushInterval    string         `yaml:"flush_interval"`     // Flush interval (default: 5s)
-	MaxBufferSize    int            `yaml:"max_buffer_size"`    // Max buffer size before dropping (default: 100000)
+	MaxBufferSize    int            `yaml:"max_buffer_size"`    // Entries waiting in memory; at the limit agents send again later (default: 100000)
 	RetentionDays    int            `yaml:"retention_days"`     // Log retention in days (default: 30)
 	RetentionByLevel map[string]int `yaml:"retention_by_level"` // Per-level retention days (e.g., error: 90, debug: 7)
 }

@@ -45,7 +45,10 @@ type LogEntry struct {
 	// Line number in the source file.
 	LineNumber int64 `protobuf:"varint,9,opt,name=line_number,json=lineNumber,proto3" json:"line_number,omitempty"`
 	// Path to the source file.
-	FilePath      string `protobuf:"bytes,10,opt,name=file_path,json=filePath,proto3" json:"file_path,omitempty"`
+	FilePath string `protobuf:"bytes,10,opt,name=file_path,json=filePath,proto3" json:"file_path,omitempty"`
+	// Identifies the entry (a UUID). It is the same each time the entry is sent,
+	// and the server stores an ID once. Agents that never resend leave it empty.
+	Id            string `protobuf:"bytes,11,opt,name=id,proto3" json:"id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -150,6 +153,13 @@ func (x *LogEntry) GetFilePath() string {
 	return ""
 }
 
+func (x *LogEntry) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
 // LogBatch contains multiple log entries for efficient streaming.
 type LogBatch struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -227,7 +237,7 @@ var File_blazelog_v1_log_proto protoreflect.FileDescriptor
 
 const file_blazelog_v1_log_proto_rawDesc = "" +
 	"\n" +
-	"\x15blazelog/v1/log.proto\x12\vblazelog.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x18blazelog/v1/common.proto\"\xc4\x03\n" +
+	"\x15blazelog/v1/log.proto\x12\vblazelog.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x18blazelog/v1/common.proto\"\xd4\x03\n" +
 	"\bLogEntry\x128\n" +
 	"\ttimestamp\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12+\n" +
 	"\x05level\x18\x02 \x01(\x0e2\x15.blazelog.v1.LogLevelR\x05level\x12\x18\n" +
@@ -240,7 +250,8 @@ const file_blazelog_v1_log_proto_rawDesc = "" +
 	"\vline_number\x18\t \x01(\x03R\n" +
 	"lineNumber\x12\x1b\n" +
 	"\tfile_path\x18\n" +
-	" \x01(\tR\bfilePath\x1a9\n" +
+	" \x01(\tR\bfilePath\x12\x0e\n" +
+	"\x02id\x18\v \x01(\tR\x02id\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x91\x01\n" +

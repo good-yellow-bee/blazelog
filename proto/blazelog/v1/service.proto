@@ -23,12 +23,17 @@ service LogService {
 
 // StreamResponse is sent from server to agent during log streaming.
 message StreamResponse {
-  // Sequence number being acknowledged.
+  // Sequence number of the batch this response is about. Without an error, its
+  // entries are stored.
   uint64 acked_sequence = 1;
 
   // Optional command from server.
   ServerCommand command = 2;
 
-  // Optional error message.
+  // Why the batch was not stored.
   string error = 3;
+
+  // With an error: the batch can be stored later and has to be sent again.
+  // Otherwise the server will never take it.
+  bool retry = 4;
 }

@@ -391,6 +391,24 @@ sudo systemctl status blazelog-server
 sudo journalctl -u blazelog-server -f
 ```
 
+### One Server per Table
+
+Run one BlazeLog server for each ClickHouse logs table: do not scale the `server` service
+(`--scale server=2`, `replicas`), and do not point a second installation at the same database.
+The server checks which entries are already stored before it inserts, and this holds only
+while nobody else writes to the table. With two servers, entries sent again after a crash can
+be stored twice. When you replace a server, stop the old one before you start the new one. To
+split the load, give each server its own database (`clickhouse.database`).
+
+After a crash the server also waits for the inserts it left running, for which it must be
+able to see them. The ClickHouse user of the Docker install is. If the server's log says
+"cannot see running inserts", run this as a ClickHouse administrator, with the user from
+`clickhouse.username`:
+
+```sql
+GRANT SELECT ON system.processes TO blazelog;
+```
+
 ### Agent on Remote Hosts
 
 ```bash
@@ -403,7 +421,8 @@ sudo mv /tmp/blazelog-agent /usr/local/bin/
 sudo mkdir -p /etc/blazelog /var/lib/blazelog
 sudo mv /tmp/agent.yaml /etc/blazelog/
 
-# Edit agent.yaml - set server address
+# Edit agent.yaml - set server address, and uncomment reliability with
+# buffer_dir: "/var/lib/blazelog/buffer" (the service cannot write to home directories)
 sudo nano /etc/blazelog/agent.yaml
 
 # Install and start service
@@ -466,8 +485,8 @@ Available metrics:
 - `blazelog_http_requests_total{method,path,status}` - HTTP request count
 - `blazelog_http_request_duration_seconds{method,path}` - Request latency
 - `blazelog_grpc_streams_active` - Active agent connections
-- `blazelog_grpc_batches_total` - Log batches received
-- `blazelog_grpc_entries_total` - Log entries processed
+- `blazelog_grpc_batches_total` - Log batches stored
+- `blazelog_grpc_entries_total` - Log entries stored
 - `blazelog_buffer_pending_entries` - Pending buffer entries
 - `blazelog_storage_query_duration_seconds` - Storage query latency
 - `blazelog_auth_login_total{status}` - Login attempts
@@ -499,6 +518,17 @@ Example response:
 ---
 
 ## Upgrading
+
+### Order
+
+Upgrade the server first, then the agents. Older agents work with a new server; a new agent
+works with an old server too, but until both are new, entries can be lost when the server
+stops. The logs table does not change, so the way back is to install the older version.
+
+An older agent cannot read the new agent's disk buffer. Before going back, stop the agent and
+check that `buffer.dat` in its `buffer_dir` has 20 bytes, which means empty. If it is larger,
+start the agent again with the server running and repeat. Only then delete `buffer.dat`:
+deleting a larger file loses the entries in it.
 
 ### Binary Upgrade
 
