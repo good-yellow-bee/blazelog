@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"text/tabwriter"
 
@@ -46,7 +47,7 @@ Examples:
 
   # Auto-detect log format
   blazelog parse auto /var/log/myapp.log`,
-	Args: cobra.MinimumNArgs(2),
+	Args: cobra.ExactArgs(2),
 	Run:  runParse,
 }
 
@@ -54,6 +55,7 @@ func init() {
 	rootCmd.AddCommand(parseCmd)
 
 	parseCmd.Flags().IntVarP(&parseLimit, "limit", "n", 0, "limit number of entries to parse (0 = no limit)")
+	addOutputFlag(parseCmd)
 	parseCmd.Flags().BoolVar(&parseShowRaw, "raw", false, "show raw log line")
 	parseCmd.Flags().BoolVar(&parseShowLine, "line-numbers", true, "show line numbers")
 }
@@ -76,7 +78,7 @@ func runParse(cmd *cobra.Command, args []string) {
 
 	if logType == "auto" {
 		// Auto-detect: read first non-empty line and detect format
-		scanner := bufio.NewScanner(file)
+		scanner := newLineScanner(file)
 		var firstLine string
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -121,7 +123,7 @@ func runParse(cmd *cobra.Command, args []string) {
 
 	// Parse the file
 	entries := make([]*models.LogEntry, 0)
-	scanner := bufio.NewScanner(file)
+	scanner := newLineScanner(file)
 	lineNum := int64(0)
 
 	if isMultiLine {
@@ -212,13 +214,22 @@ func runParse(cmd *cobra.Command, args []string) {
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		PrintError(fmt.Sprintf("error reading file: %v", err), true)
-		return
+	// Entries read before a failure are still printed.
+	if len(entries) > 0 || scanner.Err() == nil {
+		outputEntries(entries)
 	}
 
-	// Output results
-	outputEntries(entries)
+	if err := scanner.Err(); err != nil {
+		PrintError(fmt.Sprintf("error reading file after line %d: %v", lineNum, err), true)
+	}
+}
+
+const maxParseLine = 16 << 20
+
+func newLineScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(nil, maxParseLine)
+	return scanner
 }
 
 func outputEntries(entries []*models.LogEntry) {
@@ -227,10 +238,10 @@ func outputEntries(entries []*models.LogEntry) {
 		return
 	}
 
-	switch GetOutput() {
-	case "json":
+	switch {
+	case GetOutput() == "json":
 		outputJSON(entries)
-	case "plain":
+	case parseShowRaw || GetOutput() == "plain":
 		outputPlain(entries)
 	default:
 		outputTable(entries)
@@ -248,6 +259,10 @@ func outputJSON(entries []*models.LogEntry) {
 
 func outputPlain(entries []*models.LogEntry) {
 	for _, entry := range entries {
+		if parseShowRaw {
+			fmt.Println(entry.Raw)
+			continue
+		}
 		fmt.Println(entry.String())
 	}
 }

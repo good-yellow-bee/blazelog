@@ -96,8 +96,11 @@ func (h *Handler) cleanupInactiveAgents() {
 		entry := value.(*agentEntry)
 		lastActive := entry.lastActive.Load().(time.Time)
 		if lastActive.Before(cutoff) {
-			h.agents.Delete(key)
-			removed++
+			// An agent that registered again meanwhile has a new entry and stays.
+			if h.agents.CompareAndDelete(key, value) {
+				metrics.GRPCAgentsRegistered.Dec()
+				removed++
+			}
 		}
 		return true
 	})
@@ -160,8 +163,9 @@ func (h *Handler) Register(ctx context.Context, req *blazelogv1.RegisterRequest)
 	// Store agent info with activity timestamp
 	entry := &agentEntry{info: agent}
 	entry.lastActive.Store(time.Now())
-	h.agents.Store(identity.ID, entry)
-	metrics.GRPCAgentsRegistered.Inc()
+	if _, known := h.agents.Swap(identity.ID, entry); !known {
+		metrics.GRPCAgentsRegistered.Inc()
+	}
 
 	log.Printf("agent registered: id=%s name=%s hostname=%s projects=%d sources=%d",
 		identity.ID, identity.Name, agent.Hostname, len(identity.ProjectIDs), len(agent.Sources))

@@ -290,6 +290,16 @@ func (c *Config) Validate() error {
 	if maxQueryRange <= 0 {
 		return fmt.Errorf("api.max_query_range must be > 0")
 	}
+	if c.Auth.LockoutThreshold < 0 {
+		return fmt.Errorf("auth.lockout_threshold must be > 0")
+	}
+	lockoutDuration, err := time.ParseDuration(c.Auth.LockoutDuration)
+	if err != nil {
+		return fmt.Errorf("auth.lockout_duration: %w", err)
+	}
+	if lockoutDuration <= 0 {
+		return fmt.Errorf("auth.lockout_duration must be > 0")
+	}
 	queryTimeout, err := time.ParseDuration(c.API.QueryTimeout)
 	if err != nil {
 		return fmt.Errorf("api.query_timeout: %w", err)

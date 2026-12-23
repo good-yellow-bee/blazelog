@@ -55,7 +55,11 @@ func Execute() error {
 func init() {
 	// Global flags
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
-	rootCmd.PersistentFlags().StringVarP(&output, "output", "o", "table", "output format (table, json, plain)")
+}
+
+// addOutputFlag gives --output to a command that uses it.
+func addOutputFlag(cmd *cobra.Command) {
+	cmd.Flags().StringVarP(&output, "output", "o", "table", "output format (table, json, plain)")
 }
 
 // IsVerbose returns whether verbose mode is enabled.

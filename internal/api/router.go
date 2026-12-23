@@ -1,7 +1,6 @@
 package api
 
 import (
-	"log"
 	"net/http"
 	"time"
 
@@ -23,14 +22,6 @@ import (
 // setupRouter creates and configures the chi router with all routes.
 func (s *Server) setupRouter() *chi.Mux {
 	r := chi.NewRouter()
-
-	// Configure trusted proxies for rate limiting
-	if len(s.config.TrustedProxies) > 0 {
-		if err := middleware.SetTrustedProxies(s.config.TrustedProxies); err != nil {
-			// Log warning but continue - will fall back to direct IP
-			log.Printf("warning: failed to configure trusted proxies: %v", err)
-		}
-	}
 
 	// Create JWT service
 	jwtService := auth.NewJWTService(s.config.JWTSecret, s.config.AccessTokenTTL)
@@ -254,7 +245,7 @@ func (s *Server) setupRouter() *chi.Mux {
 	// Web UI routes (mounted at root, but API routes take precedence)
 	// Share the session store with the web server so sessions work across both
 	if s.config.WebUIEnabled && s.config.CSRFSecret != "" {
-		webServer := web.NewServerWithSessions(s.storage, s.logStorage, s.config.CSRFSecret, s.config.TrustedOrigins, s.sessions, s.config.UseSecureCookies)
+		webServer := web.NewServerWithSessions(s.storage, s.logStorage, s.config.CSRFSecret, s.config.TrustedOrigins, s.sessions, s.config.UseSecureCookies, s.config.LockoutThreshold, s.config.LockoutDuration)
 		r.Mount("/", webServer.Routes())
 	}
 

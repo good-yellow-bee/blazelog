@@ -20,6 +20,7 @@ type Handler struct {
 	csrfKey        string
 	lockoutTracker *auth.LockoutTracker
 	exportLimiter  *rate.Limiter
+	secureCookies  bool
 }
 
 // HandlerConfig contains configuration for the web handler.
@@ -30,16 +31,15 @@ type HandlerConfig struct {
 	CSRFKey          string
 	LockoutThreshold int
 	LockoutDuration  time.Duration
+	SecureCookies    bool
 }
 
 func NewHandler(storage storage.Storage, logStorage storage.LogStorage, sessions *session.Store, csrfKey string) *Handler {
 	return NewHandlerWithConfig(HandlerConfig{
-		Storage:          storage,
-		LogStorage:       logStorage,
-		Sessions:         sessions,
-		CSRFKey:          csrfKey,
-		LockoutThreshold: 5,                // default
-		LockoutDuration:  15 * time.Minute, // default
+		Storage:    storage,
+		LogStorage: logStorage,
+		Sessions:   sessions,
+		CSRFKey:    csrfKey,
 	})
 }
 
@@ -52,7 +52,7 @@ func NewHandlerWithConfig(cfg HandlerConfig) *Handler {
 		cfg.LockoutThreshold = 5
 	}
 	if cfg.LockoutDuration == 0 {
-		cfg.LockoutDuration = 15 * time.Minute
+		cfg.LockoutDuration = 30 * time.Minute
 	}
 	return &Handler{
 		storage:        cfg.Storage,
@@ -61,6 +61,7 @@ func NewHandlerWithConfig(cfg HandlerConfig) *Handler {
 		csrfKey:        cfg.CSRFKey,
 		lockoutTracker: auth.NewLockoutTracker(cfg.LockoutThreshold, cfg.LockoutDuration),
 		exportLimiter:  rate.NewLimiter(rate.Every(6*time.Second), 10),
+		secureCookies:  cfg.SecureCookies,
 	}
 }
 

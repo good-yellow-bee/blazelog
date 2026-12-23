@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -64,8 +65,9 @@ Examples:
 
   # Tail with JSON output
   blazelog tail /var/log/nginx/access.log --parser nginx -o json`,
-	Args: cobra.MinimumNArgs(1),
-	Run:  runTail,
+	Args:    cobra.MinimumNArgs(1),
+	PreRunE: checkAlertFlags,
+	Run:     runTail,
 }
 
 func init() {
@@ -75,8 +77,10 @@ func init() {
 	tailCmd.Flags().StringVarP(&tailParserType, "parser", "p", "", "parser type to use ("+parser.Names()+", auto)")
 	tailCmd.Flags().BoolVar(&tailShowFile, "show-file", true, "show file path for each line (useful with multiple files)")
 
+	addOutputFlag(tailCmd)
+
 	// Alert flags
-	tailCmd.Flags().StringVar(&tailAlertRules, "alert-rules", "", "path to alert rules YAML file, used only together with --parser and a --notify flag")
+	tailCmd.Flags().StringVar(&tailAlertRules, "alert-rules", "", "path to alert rules YAML file, needs --parser and a --notify flag")
 
 	// Email notification flags
 	tailCmd.Flags().StringSliceVar(&tailNotifyEmail, "notify-email", nil, "email addresses for notifications (can be specified multiple times)")
@@ -90,6 +94,20 @@ func init() {
 
 	// Teams notification flags
 	tailCmd.Flags().StringVar(&tailNotifyTeams, "notify-teams", "", "Microsoft Teams webhook URL for notifications")
+}
+
+// checkAlertFlags refuses alert flags that together would never send anything.
+func checkAlertFlags(*cobra.Command, []string) error {
+	notify := len(tailNotifyEmail) > 0 || tailNotifySlack != "" || tailNotifyTeams != ""
+	switch {
+	case tailAlertRules == "" && notify:
+		return errors.New("--notify-email, --notify-slack and --notify-teams need --alert-rules")
+	case tailAlertRules != "" && tailParserType == "":
+		return errors.New("--alert-rules needs --parser, lines that are not parsed are not checked")
+	case tailAlertRules != "" && !notify:
+		return errors.New("--alert-rules needs --notify-email, --notify-slack or --notify-teams")
+	}
+	return nil
 }
 
 func runTail(cmd *cobra.Command, args []string) {
@@ -240,8 +258,12 @@ func runTail(cmd *cobra.Command, args []string) {
 	}()
 
 	// Start alert consumer goroutine if engine is configured
+	alertsSent := make(chan struct{})
 	if engine != nil && dispatcher != nil {
-		go consumeAlerts(ctx, engine, dispatcher)
+		go func() {
+			defer close(alertsSent)
+			consumeAlerts(ctx, engine, dispatcher)
+		}()
 	}
 
 	// Start tailing
@@ -272,6 +294,15 @@ func runTail(cmd *cobra.Command, args []string) {
 		// Evaluate against alert rules if engine is configured
 		if engine != nil && entry != nil {
 			engine.Evaluate(entry)
+		}
+	}
+
+	// Without --follow the process ends here, so wait for the notifications.
+	if !tailFollow && engine != nil && dispatcher != nil {
+		engine.Close()
+		select {
+		case <-alertsSent:
+		case <-ctx.Done(): // Ctrl+C
 		}
 	}
 }
@@ -336,7 +367,7 @@ func consumeAlerts(ctx context.Context, engine *alerting.Engine, dispatcher *not
 
 			// Dispatch to all registered notifiers
 			if err := dispatcher.DispatchAll(ctx, alert); err != nil {
-				PrintVerbose("Notification error: %v", err)
+				PrintError(fmt.Sprintf("notification not sent: %v", err), false)
 			}
 		}
 	}

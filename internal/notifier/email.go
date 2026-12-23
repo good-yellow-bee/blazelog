@@ -67,6 +67,9 @@ func NewEmailNotifier(config *EmailConfig) (*EmailNotifier, error) {
 	}, nil
 }
 
+// sendTimeout bounds one whole exchange with the mail server.
+const sendTimeout = 2 * time.Minute
+
 // Name returns "email".
 func (e *EmailNotifier) Name() string {
 	return "email"
@@ -217,6 +220,11 @@ func (e *EmailNotifier) connectImplicitTLS(ctx context.Context, addr string, tls
 	if err != nil {
 		return nil, err
 	}
+	// A server that stops answering must not hold the sender forever.
+	if err := conn.SetDeadline(time.Now().Add(sendTimeout)); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("set deadline: %w", err)
+	}
 
 	return smtp.NewClient(conn, e.config.Host)
 }
@@ -231,6 +239,11 @@ func (e *EmailNotifier) connectSTARTTLS(ctx context.Context, addr string, tlsCon
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
+	}
+	// A server that stops answering must not hold the sender forever.
+	if err := conn.SetDeadline(time.Now().Add(sendTimeout)); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("set deadline: %w", err)
 	}
 
 	client, err := smtp.NewClient(conn, e.config.Host)

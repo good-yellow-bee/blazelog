@@ -122,3 +122,21 @@ func loadConfig(t *testing.T, content string) *Config {
 	}
 	return cfg
 }
+
+func TestValidateRefusesLockoutWithoutEffect(t *testing.T) {
+	for name, set := range map[string]func(*Config){
+		"threshold": func(c *Config) { c.Auth.LockoutThreshold = -1 },
+		"negative":  func(c *Config) { c.Auth.LockoutDuration = "-1m" },
+		"zero":      func(c *Config) { c.Auth.LockoutDuration = "0s" },
+	} {
+		cfg := DefaultConfig()
+		cfg.Server.AllowInsecure = true
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("defaults: %v", err)
+		}
+		set(cfg)
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "auth.lockout_") {
+			t.Errorf("%s: Validate() = %v", name, err)
+		}
+	}
+}

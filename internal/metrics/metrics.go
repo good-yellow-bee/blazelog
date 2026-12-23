@@ -172,57 +172,6 @@ var (
 	)
 )
 
-// Storage metrics
-var (
-	// StorageQueryDuration tracks query latency.
-	StorageQueryDuration = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Namespace: namespace,
-			Subsystem: "storage",
-			Name:      "query_duration_seconds",
-			Help:      "Storage query latency in seconds",
-			Buckets:   []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5},
-		},
-		[]string{"operation", "backend"},
-	)
-
-	// StorageErrors counts storage operation errors.
-	StorageErrors = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: namespace,
-			Subsystem: "storage",
-			Name:      "errors_total",
-			Help:      "Total storage operation errors",
-		},
-		[]string{"operation", "backend"},
-	)
-)
-
-// Auth metrics
-var (
-	// AuthAttemptsTotal counts authentication attempts.
-	AuthAttemptsTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: namespace,
-			Subsystem: "auth",
-			Name:      "attempts_total",
-			Help:      "Total authentication attempts",
-		},
-		[]string{"result"}, // success, failure, locked
-	)
-
-	// AuthTokensIssued counts issued tokens.
-	AuthTokensIssued = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: namespace,
-			Subsystem: "auth",
-			Name:      "tokens_issued_total",
-			Help:      "Total tokens issued",
-		},
-		[]string{"type"}, // access, refresh
-	)
-)
-
 // Info metric
 var (
 	// BuildInfo exposes build information.

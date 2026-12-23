@@ -14,6 +14,15 @@ type DashboardStats struct {
 	ErrorCount   int
 	WarningCount int
 	ActiveAlerts int
+	Unavailable  bool // the log counts are not known
+}
+
+// count shows a number of log entries, or a dash for one that is not known.
+func (s DashboardStats) count(n int) string {
+	if s.Unavailable {
+		return "–"
+	}
+	return formatNumber(n)
 }
 
 templ Dashboard(user *session.Session, stats DashboardStats, csrfToken string, cspNonce string) {
@@ -51,8 +60,7 @@ templ Dashboard(user *session.Session, stats DashboardStats, csrfToken string, c
 			</div>
 		</div>
 
-		<!-- ECharts CDN -->
-		<script nonce={ cspNonce } src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+		<script nonce={ cspNonce } src="/static/vendor/echarts/echarts.min.js"></script>
 		@DashboardScript(user.Role == "admin", cspNonce)
 	}
 }
@@ -104,9 +112,9 @@ templ AutoRefreshToggle() {
 // StatsCards renders the stats cards grid
 templ StatsCards(stats DashboardStats) {
 	<div class={ "grid grid-cols-1 gap-5 stagger-grid", templ.KV("sm:grid-cols-3", !features.Alerts), templ.KV("sm:grid-cols-2 lg:grid-cols-4", features.Alerts) }>
-		@StatCard("Total Logs", formatNumber(stats.TotalLogs), "blue", "chart")
-		@StatCard("Errors", formatNumber(stats.ErrorCount), "red", "error")
-		@StatCard("Warnings", formatNumber(stats.WarningCount), "yellow", "warning")
+		@StatCard("Total Logs", stats.count(stats.TotalLogs), "blue", "chart")
+		@StatCard("Errors", stats.count(stats.ErrorCount), "red", "error")
+		@StatCard("Warnings", stats.count(stats.WarningCount), "yellow", "warning")
 		if features.Alerts {
 			@StatCard("Active Alerts", formatNumber(stats.ActiveAlerts), "green", "bell")
 		}

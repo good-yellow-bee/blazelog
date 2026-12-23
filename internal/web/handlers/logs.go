@@ -120,7 +120,7 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 		role := models.ParseRole(sess.Role)
 		access, err := middleware.GetProjectAccess(ctx, sess.UserID, role, h.storage)
 		if err != nil {
-			http.Error(w, "failed to get project access", http.StatusInternalServerError)
+			serverError(w, "failed to get project access", err)
 			return
 		}
 		if err := access.ApplyToLogFilter(filter, q.Get("project_id")); err != nil {
@@ -128,7 +128,7 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "no access to project", http.StatusForbidden)
 				return
 			}
-			http.Error(w, "failed to apply project filter", http.StatusInternalServerError)
+			serverError(w, "failed to apply project filter", err)
 			return
 		}
 	}
@@ -184,11 +184,10 @@ func parseLogFilter(q url.Values) (*storage.LogFilter, error) {
 	}
 
 	filter := &storage.LogFilter{
-		StartTime:  startTime,
-		EndTime:    endTime,
-		SearchMode: storage.SearchModeToken,
-		OrderBy:    "timestamp",
-		OrderDesc:  true,
+		StartTime: startTime,
+		EndTime:   endTime,
+		OrderBy:   "timestamp",
+		OrderDesc: true,
 	}
 
 	// A filter expression takes precedence over the single filters.
@@ -210,17 +209,23 @@ func parseLogFilter(q url.Values) (*storage.LogFilter, error) {
 		return filter, nil
 	}
 
-	switch strings.ToLower(q.Get("search_mode")) {
-	case "substring":
-		filter.SearchMode = storage.SearchModeSubstring
-	case "phrase":
-		filter.SearchMode = storage.SearchModePhrase
-	}
+	filter.SearchMode = searchMode(q)
 	filter.Level = strings.ToLower(q.Get("level"))
 	filter.Type = strings.ToLower(q.Get("type"))
 	filter.Source = q.Get("source")
 	filter.MessageContains = q.Get("q")
 	return filter, nil
+}
+
+// searchMode reads how the search text of a request is to be matched.
+func searchMode(q url.Values) storage.SearchMode {
+	switch strings.ToLower(q.Get("search_mode")) {
+	case "substring":
+		return storage.SearchModeSubstring
+	case "phrase":
+		return storage.SearchModePhrase
+	}
+	return storage.SearchModeToken
 }
 
 func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
@@ -358,7 +363,16 @@ func parseIntDefault(s string, def int) int {
 	return v
 }
 
-const logStorageNotSetUp = "Log storage is not set up on this server. Ask your administrator."
+const (
+	logStorageNotSetUp    = "Log storage is not set up on this server. Ask your administrator."
+	logStorageUnreachable = "Log storage cannot be reached. Try again later."
+)
+
+// serverError answers 500 with the message and logs its cause.
+func serverError(w http.ResponseWriter, message string, err error) {
+	log.Printf("%s: %v", message, err)
+	http.Error(w, message, http.StatusInternalServerError)
+}
 
 // logStorageError answers in JSON, because the pages hide the text of a plain 503.
 func logStorageError(w http.ResponseWriter, message string) {
@@ -371,6 +385,10 @@ func logStorageError(w http.ResponseWriter, message string) {
 }
 
 func (h *Handler) queryError(ctx context.Context, w http.ResponseWriter, err error) {
+	// The client left: there is nobody to answer and nothing went wrong.
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
 	log.Printf("log query error: %v", err)
 	if errors.Is(err, storage.ErrQueryTooLarge) {
 		http.Error(w, "query needs too much memory, choose a shorter time range", http.StatusBadRequest)
@@ -385,7 +403,7 @@ func (h *Handler) queryError(ctx context.Context, w http.ResponseWriter, err err
 		return
 	}
 	if !storage.Reachable(ctx, h.logStorage) {
-		logStorageError(w, "Log storage cannot be reached. Try again later.")
+		logStorageError(w, logStorageUnreachable)
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -439,7 +457,7 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 		role := models.ParseRole(sess.Role)
 		access, err := middleware.GetProjectAccess(ctx, sess.UserID, role, h.storage)
 		if err != nil {
-			http.Error(w, "failed to get project access", http.StatusInternalServerError)
+			serverError(w, "failed to get project access", err)
 			return
 		}
 		if err := access.ApplyToLogFilter(filter, q.Get("project_id")); err != nil {
@@ -447,7 +465,7 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "no access to project", http.StatusForbidden)
 				return
 			}
-			http.Error(w, "failed to apply project filter", http.StatusInternalServerError)
+			serverError(w, "failed to apply project filter", err)
 			return
 		}
 	}
@@ -542,7 +560,7 @@ func (h *Handler) GetProjects(w http.ResponseWriter, r *http.Request) {
 		role := models.ParseRole(sess.Role)
 		access, err := middleware.GetProjectAccess(ctx, sess.UserID, role, h.storage)
 		if err != nil {
-			http.Error(w, "failed to get project access", http.StatusInternalServerError)
+			serverError(w, "failed to get project access", err)
 			return
 		}
 
@@ -552,7 +570,7 @@ func (h *Handler) GetProjects(w http.ResponseWriter, r *http.Request) {
 			rawProjects, err = h.storage.Projects().GetProjectsForUser(ctx, sess.UserID)
 		}
 		if err != nil {
-			http.Error(w, "failed to get projects", http.StatusInternalServerError)
+			serverError(w, "failed to get projects", err)
 			return
 		}
 	}
@@ -601,6 +619,7 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 		Type:            strings.ToLower(q.Get("type")),
 		Source:          q.Get("source"),
 		MessageContains: q.Get("q"),
+		SearchMode:      searchMode(q),
 		Limit:           100,
 		OrderBy:         "timestamp",
 		OrderDesc:       false, // ASC for streaming
@@ -611,7 +630,7 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 		role := models.ParseRole(sess.Role)
 		access, err := middleware.GetProjectAccess(ctx, sess.UserID, role, h.storage)
 		if err != nil {
-			http.Error(w, "failed to get project access", http.StatusInternalServerError)
+			serverError(w, "failed to get project access", err)
 			return
 		}
 		if err := access.ApplyToLogFilter(baseFilter, projectID); err != nil {
@@ -619,13 +638,18 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "no access to project", http.StatusForbidden)
 				return
 			}
-			http.Error(w, "failed to apply project filter", http.StatusInternalServerError)
+			serverError(w, "failed to apply project filter", err)
 			return
 		}
 	}
 
 	if err := storage.CheckSearchText(baseFilter.MessageContains, baseFilter.SearchMode); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if h.logStorage == nil {
+		logStorageError(w, logStorageNotSetUp)
 		return
 	}
 
@@ -659,10 +683,6 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 			return
 
 		case <-ticker.C:
-			if h.logStorage == nil {
-				continue
-			}
-
 			// Query new logs with refreshed account and project access
 			filter := *baseFilter
 			filter.StartTime = position.Timestamp
@@ -703,9 +723,17 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 
 			result, err := h.logStorage.Logs().Query(ctx, &filter)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Printf("streaming logs query error: %v", err)
 				if errors.Is(err, storage.ErrQueryTooLarge) {
 					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"query needs too much memory, choose a shorter time range\"}\n\n")
+					flusher.Flush()
+					return
+				}
+				if !storage.Reachable(ctx, h.logStorage) {
+					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"%s\"}\n\n", logStorageUnreachable)
 					flusher.Flush()
 					return
 				}
