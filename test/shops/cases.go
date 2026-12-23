@@ -90,7 +90,7 @@ var cases = []testCase{
 			deep := c.meanwhile(20, 2, 80*time.Second, "deep", to) // long entries, so that some are cut by the rotation
 			for range 4 {
 				time.Sleep(15 * time.Second)
-				c.rotate(renameScript)
+				c.rotate(renameScript, to)
 			}
 			wait()
 			deep()
@@ -101,14 +101,15 @@ var cases = []testCase{
 			wait := c.meanwhile(200, 4, 80*time.Second, "exception", to)
 			for range 4 {
 				time.Sleep(15 * time.Second)
-				c.rotate(copyScript)
+				c.rotate(copyScript, to)
 			}
 			wait()
 		}
 	}, false},
 	{"T6-grow", "a truncated file that outgrows its old size at once", func(c *run) {
+		c.many(10, 2, "warning", "")
 		time.Sleep(15 * time.Second)
-		c.rotate(copyScript)
+		c.rotate(copyScript, "")
 		c.many(3, 1, "warning", "")
 		time.Sleep(5 * time.Second)
 		size := func() (n int) {
@@ -122,7 +123,7 @@ var cases = []testCase{
 				c.fail("the new file has %d bytes, not more than the old one with %d", now, old)
 			}
 		}()
-		c.rotate(copyScript)
+		c.rotate(copyScript, "")
 		c.many(20, 1, "deep", "") // one by one: WooCommerce overwrites its own files when two requests rotate them
 	}, false},
 	{"T7", "a new file at midnight and at 5 MB", func(c *run) {
@@ -194,8 +195,10 @@ var cases = []testCase{
 		if !strings.Contains(memory, "killed for memory: false, restarts: 0") {
 			c.fail("the agent did not keep its memory limit")
 		}
-		if after := len(must(c.blazelog.rows(old))); after != before {
-			panic(fmt.Sprintf("the old content was read again: %d entries of that time are stored instead of %d", after, before))
+		c.after = func() {
+			if after := len(must(c.blazelog.rows(old))); after != before {
+				c.fail("the old content was read again: %d entries of that time are stored instead of %d", after, before)
+			}
 		}
 	}, true},
 }
@@ -207,7 +210,7 @@ const (
 
 // rotate does the steps of logrotate for each log that has one fixed file. As there, a renamed log of
 // Apache gets lines until Apache was told.
-func (c *run) rotate(script string) {
+func (c *run) rotate(script, to string) {
 	number := fmt.Sprint(time.Now().Unix())
 	rotated := ""
 	for _, src := range c.platform.Sources {
@@ -215,7 +218,7 @@ func (c *run) rotate(script string) {
 			rotated += must(c.shop.sh("shop", `[ ! -s "$1" ] || { `+script+`; echo "$1"; }`, src.Path, number))
 		}
 	}
-	if !strings.Contains(rotated, c.platform.Sources[c.platform.Outputs[""]].Path) {
+	if !strings.Contains(rotated, c.platform.Sources[c.platform.Outputs[to]].Path) {
 		c.fail("the log was empty at a rotation")
 	}
 	if script == renameScript {
@@ -242,6 +245,7 @@ func (c *run) halves(first, second string) {
 func (c *run) clockChange(from time.Time) {
 	defer func() { check(c.shop.setClock(time.Time{})) }()
 	c.at(from, 30*time.Minute)
+	c.cause("exception", "")                                                  // alone: of two at once in a new day WooCommerce once wrote only one
 	c.windows = []window{{from.Add(-2 * time.Hour), from.Add(2 * time.Hour)}} // finds a time that is an hour off too
 	waits := make([]func(), 0, 3)
 	for _, to := range []string{"", "php", "apache"} {

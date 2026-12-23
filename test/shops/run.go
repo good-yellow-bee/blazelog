@@ -57,6 +57,7 @@ type run struct {
 	windows  []window      // times the errors may have; empty: now
 	notes    []string
 	failed   bool
+	after    func()          // runs when the entries were compared
 	omit     map[string]bool // sources this case says nothing about
 
 	expect   map[string]map[string]string // source: ID: level
@@ -234,6 +235,9 @@ func (c *run) compare() []*result {
 		}
 	}
 
+	if len(c.expect) == 0 {
+		c.fail("nothing was compared")
+	}
 	c.written = c.readFiles()
 	if len(c.windows) == 0 {
 		begin := time.Now()
@@ -373,6 +377,9 @@ func (d *driver) runCase(tc testCase) {
 		}()
 		tc.run(c)
 		results = c.compare()
+		if c.after != nil {
+			c.after()
+		}
 	}()
 	if len(results) == 0 || len(c.notes) > 0 {
 		results = append(results, &result{Case: tc.name, Notes: c.notes, Failed: c.failed})

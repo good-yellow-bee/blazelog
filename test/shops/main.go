@@ -102,7 +102,7 @@ func trial(platformName, version string) (ok bool, err error) {
 		}
 		if !afterAudit {
 			if err := d.audit(); err != nil {
-				return false, err
+				d.add([]*result{{Case: "all entries", Notes: []string{err.Error()}, Failed: true}})
 			}
 		}
 	}

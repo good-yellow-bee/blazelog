@@ -54,6 +54,7 @@ func TestSameShown(t *testing.T) {
 		{"request", web, webLine, Row{Message: "GET /a?x=[query]&y=[query] 500"}, ""},
 		{"request cut", web, webLine, Row{Message: "GET /a?x=[query] 500"}, "message differs"},
 		{"line number masked", php, phpHead + message, Row{Message: strings.Replace(masked, "php:3", "php:[order]", 1)}, `masked "3" as [order]`},
+		{"order in words", php, phpHead + "Order nr 123, zamówieniu 456 failed", Row{Message: "Order nr [order], zamówieniu [order] failed"}, ""},
 		{"path as query", php, phpHead + "x in /srv/a.php:3", Row{Message: "x in [query]:3"}, `masked "/srv/a.php" as [query]`},
 		{"class as query", php, phpHead + "Uncaught A: x", Row{Message: "Uncaught [query]: x"}, `masked "A" as [query]`},
 		{"anonymous class as email", php, phpHead + "Call to A@anonymous::pay()", Row{Message: "Call to [email]()"}, "as [email]"},

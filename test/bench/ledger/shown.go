@@ -18,7 +18,7 @@ var (
 	placeholder  = regexp.MustCompile(`\[(?:email|ip|token|secret|card|name|address|phone|order|query)\]`)
 	emailPattern = regexp.MustCompile(`^[^\s@/\\:]+@[\w-]+(\.[\w-]+)+$`)
 	numberOnly   = regexp.MustCompile(`^[\d-]+$`)
-	orderBefore  = regexp.MustCompile(`(?i)\b(order|order_id|zam[óo]wieni[ea])["\s:=#]*$`)
+	orderBefore  = regexp.MustCompile(`(?i)\b(orders?|zam[\pL]*|increment)[\s._-]*(nr|no|number|id|received)?["\s.:=#/]*$`)
 	queryBefore  = regexp.MustCompile(`[?&][\w.%\[\]-]+=$`)
 	wordAtEnd    = regexp.MustCompile(`[\pL\d_]$`)
 	wordAtBegin  = regexp.MustCompile(`^[\pL\d_]`)
@@ -218,9 +218,6 @@ func checkCut(stored string, size, missing int) string {
 	if size <= maxText {
 		return "cut although it is short"
 	}
-	if len(stored) < maxText/2 {
-		return "cut much shorter than needed"
-	}
 	mark := markPattern.FindString(stored)
 	var left int
 	if _, err := fmt.Sscanf(mark, " [cut by blazelog: %d", &left); err != nil {
@@ -228,6 +225,9 @@ func checkCut(stored string, size, missing int) string {
 	}
 	if off := missing - left; off < -1 || off > 1 {
 		return fmt.Sprintf("the mark says %d bytes are missing, it is %d", left, missing)
+	}
+	if size-left < maxText/2 {
+		return "cut much shorter than needed"
 	}
 	return ""
 }

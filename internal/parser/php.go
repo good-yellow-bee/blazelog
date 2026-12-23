@@ -25,7 +25,7 @@ var (
 	phpColon  = regexp.MustCompile(` in (\S+\.php):(\d+)`)
 	// PHP writes the place at the end of the line; places before it belong to the text. A path may
 	// have spaces in its folders. The greedy start finds the last " in /".
-	phpEnd = regexp.MustCompile(`^.* in ((?:/|[A-Za-z]:\\)(?:.*[/\\])?\S+\.php)(?::| on line )(\d+)\s*$`)
+	phpEnd = regexp.MustCompile(`^.* in ((?:/|[A-Za-z]:\\)(?:[^:,]*[/\\])?[^\s:]+\.php)(?::| on line )(\d+)\s*$`)
 
 	fpmLevel = regexp.MustCompile(`^(DEBUG|NOTICE|WARNING|ERROR|ALERT): (.*)$`)
 	// fpmCaller is what log_level = debug puts before a text: "pid 8, fpm_init(), line 83: "
@@ -99,6 +99,9 @@ func setPHPLocation(entry *models.LogEntry, lines []string) {
 	for _, line := range lines {
 		for _, regex := range []*regexp.Regexp{phpEnd, phpInLine, phpColon} {
 			if m := regex.FindStringSubmatch(line); m != nil {
+				if strings.Contains(m[1], ".php ") {
+					continue // two places
+				}
 				entry.SetField("php_file", m[1])
 				entry.SetField("php_line", m[2])
 				return

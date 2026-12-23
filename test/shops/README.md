@@ -15,7 +15,7 @@ where personal data stood, and damage where a class name, a path or a number did
 
 At the end an audit waits longer than the agent needs to send something again, judges all cases once
 more and compares the number of all entries in each log with the number of stored ones ("all entries"),
-so that late copies and torn pieces without an ID are found too. T4-line and T11 run after it: they
+so that late copies and torn pieces without an ID are found too (one of each in the same log would cancel out). T4-line and T11 run after it: they
 tear entries or start a new agent.
 
 ## Run
