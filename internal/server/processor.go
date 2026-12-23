@@ -2,12 +2,14 @@
 package server
 
 import (
+	"errors"
 	"log"
 	"time"
 	"unicode/utf8"
 
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/google/uuid"
+	"golang.org/x/time/rate"
 )
 
 // Size limits for LogEntry fields.
@@ -18,10 +20,16 @@ const (
 	maxFilePathLen = 1024
 )
 
+// errStorageOff is what agents are told while the server has no log storage.
+var errStorageOff = errors.New("log storage is off on the server (clickhouse.enabled is false)")
+
+const storageOffNote = "log storage is off (clickhouse.enabled is false): no entries are stored, agents keep them and send them again"
+
 // Processor handles log processing and output.
 type Processor struct {
 	verbose   bool
-	logBuffer LogBuffer // nil if ClickHouse disabled
+	logBuffer LogBuffer      // nil if ClickHouse disabled
+	offNote   rate.Sometimes // repeats that nothing is stored
 }
 
 // NewProcessor creates a new log processor.
@@ -29,6 +37,7 @@ func NewProcessor(verbose bool, logBuffer LogBuffer) *Processor {
 	return &Processor{
 		verbose:   verbose,
 		logBuffer: logBuffer,
+		offNote:   rate.Sometimes{Interval: 10 * time.Minute},
 	}
 }
 
@@ -36,13 +45,12 @@ func NewProcessor(verbose bool, logBuffer LogBuffer) *Processor {
 //
 // The batch carries the ID and project that Handler.admit gave it.
 //
-// The channel gets one result: nil once the entries are stored (at once without a
-// log buffer), or why they are not.
+// The channel gets one result: nil once the entries are stored, or why they are
+// not. Without a log buffer they never are.
 func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) <-chan error {
 	if p.logBuffer == nil {
-		done := make(chan error, 1)
-		done <- nil
-		return done
+		p.offNote.Do(func() { log.Printf("WARNING: %s", storageOffNote) })
+		return failed(errStorageOff)
 	}
 	return p.logBuffer.AddBatch(p.convertToRecords(batch))
 }

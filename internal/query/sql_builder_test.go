@@ -19,7 +19,7 @@ func TestSQLBuilder_Build(t *testing.T) {
 		{
 			name:     "simple equality",
 			expr:     `level == "error"`,
-			wantSQL:  "(lower(level) = ?)",
+			wantSQL:  "(lowerUTF8(level) = ?)",
 			wantArgs: []any{"error"},
 		},
 		{
@@ -37,31 +37,31 @@ func TestSQLBuilder_Build(t *testing.T) {
 		{
 			name:     "contains",
 			expr:     `message contains "timeout"`,
-			wantSQL:  "position(lower(message), ?) > 0",
+			wantSQL:  "position(lowerUTF8(message), ?) > 0",
 			wantArgs: []any{"timeout"},
 		},
 		{
 			name:     "startsWith",
 			expr:     `uri startsWith "/api/"`,
-			wantSQL:  "startsWith(lower(uri), ?)",
+			wantSQL:  "startsWith(lowerUTF8(uri), ?)",
 			wantArgs: []any{"/api/"},
 		},
 		{
 			name:     "and logic",
 			expr:     `level == "error" and http_status >= 500`,
-			wantSQL:  "((lower(level) = ?) AND (http_status >= ?))",
+			wantSQL:  "((lowerUTF8(level) = ?) AND (http_status >= ?))",
 			wantArgs: []any{"error", 500},
 		},
 		{
 			name:     "or logic",
 			expr:     `level == "error" or level == "fatal"`,
-			wantSQL:  "((lower(level) = ?) OR (lower(level) = ?))",
+			wantSQL:  "((lowerUTF8(level) = ?) OR (lowerUTF8(level) = ?))",
 			wantArgs: []any{"error", "fatal"},
 		},
 		{
 			name:     "not operator",
 			expr:     `not (level == "debug")`,
-			wantSQL:  "NOT ((lower(level) = ?))",
+			wantSQL:  "NOT ((lowerUTF8(level) = ?))",
 			wantArgs: []any{"debug"},
 		},
 	}
@@ -101,12 +101,12 @@ func TestSQLBuilder_JSONFields(t *testing.T) {
 		{
 			name:    "json field access",
 			expr:    `fields.status == "200"`,
-			wantSQL: "(JSONExtractString(fields, 'status') = ?)",
+			wantSQL: "(lowerUTF8(JSONExtractString(fields, 'status')) = ?)",
 		},
 		{
 			name:    "labels access",
 			expr:    `labels.env == "production"`,
-			wantSQL: "(JSONExtractString(labels, 'env') = ?)",
+			wantSQL: "(lowerUTF8(JSONExtractString(labels, 'env')) = ?)",
 		},
 	}
 

@@ -40,11 +40,11 @@ Choose the **Range** (15 minutes to 30 days, at first 24 hours) and how often th
 
 | Search mode | Finds messages with |
 |-------------|---------------------|
-| Token (default) | This one whole word |
-| Phrase | All of these whole words, in any order |
+| Token (default) | Every word you typed, in any order, as whole words |
+| Phrase | The text exactly as written, not cutting a word at either end |
 | Substring | This text anywhere, also inside words. Slower |
 
-All three distinguish upper and lower case. In Token and Phrase a word has only letters and digits: `payment_failed`, a path or a class name gives an error, so use Substring for them.
+All three distinguish upper and lower case.
 
 ### Live
 

@@ -90,7 +90,7 @@ api "$URL/api/v1/logs?start=$START&type=nginx&q=checkout&page=2"
 | `type` | `nginx`, `apache`, `magento`, `prestashop`, `wordpress`, `woocommerce`, `shopware`, `php`, `unknown` |
 | `source`, `agent_id`, `file_path` | Exact value |
 | `q` | Text in the message; upper and lower case differ |
-| `search_mode` | `token` (default): `q` is one whole word of letters and digits. `phrase`: several such words, in any order. `substring`: any text |
+| `search_mode` | `token` (default): every word of `q`, in any order, as whole words. `phrase`: `q` exactly as written, not cutting a word at either end. `substring`: any part of the text |
 | `filter` | An expression, see below |
 | `page`, `per_page` | From 1; 50 entries per page, at most 1000 |
 | `order`, `order_dir` | `timestamp` (default) or `level`; `desc` (default) or `asc` |
@@ -152,11 +152,12 @@ api -G "$URL/api/v1/logs" --data-urlencode "start=$START" \
 | `source` | `==`, `!=`, `in`, `contains` |
 | `message`, `uri` | `==`, `!=`, `contains`, `startsWith`, `endsWith`, `matches` |
 | `file_path` | `==`, `!=`, `contains`, `startsWith`, `endsWith` |
-| `http_status` | `==`, `!=`, `>`, `>=`, `<`, `<=` |
+| `http_status` | `==`, `!=`, `>`, `>=`, `<`, `<=`, `in` (a list, or a range like `400..499`) |
 | `timestamp` | `>`, `>=`, `<`, `<=`, for example `timestamp > now() - duration("1h")` |
-| `fields.<name>`, `labels.<name>` | `==`, `!=`, `in`, `contains`, always with a text: `fields.status == "502"` |
+| `fields.<name>` | `==`, `!=`, `>`, `>=`, `<`, `<=`, `in`, `contains`; compared with a number as a number, with a text as a text |
+| `labels.<name>` | `==`, `!=`, `in`, `contains` |
 
-Join conditions with `and`, `or`, `not` and brackets. Upper and lower case are the same here, except that `in`, and `==` and `!=` with `fields` or `labels`, find only values without capital letters: write `fields.method contains "GET"`, not `==`. Give `duration` whole minutes below an hour, whole hours below a day, or whole days (`48h`).
+Join conditions with `and`, `or`, `not` and brackets. Upper and lower case are the same here. An entry without the field, or whose value is no number, matches no number, except with `!=`. `duration` takes `ms`, `s`, `m` and `h`, such as `90m` or `48h`.
 
 ### Statistics
 
@@ -187,6 +188,8 @@ api "$URL/api/v1/logs/stats?start=$START&interval=hour"
 ```bash
 api "$URL/api/v1/logs/<entry id>/context?before=10&after=10"
 ```
+
+An entry id that is not a UUID is answered with 400.
 
 Returns `target`, `before` and `after`: entries of the same agent and project, at most 50 on each side and one hour away. If `has_more_before` or `has_more_after` is true, send `before_cursor` or `after_cursor` back for the next ones.
 
