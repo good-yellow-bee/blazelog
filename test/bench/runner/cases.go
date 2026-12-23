@@ -262,6 +262,7 @@ var cases = []testCase{
 	}},
 	{"database-outage", false, func(e *env) {
 		w := e.file("magento")
+		e.quiet = storeRetry
 		e.up()
 		w.burst(100)
 		e.store.cut()
@@ -271,6 +272,7 @@ var cases = []testCase{
 	}},
 	{"database-outage-long", false, func(e *env) {
 		w := e.file("magento")
+		e.quiet = storeRetry
 		e.server.maxBuffer = 2000 // a long outage in short time
 		e.up()
 		e.store.cut()
@@ -280,6 +282,7 @@ var cases = []testCase{
 	}},
 	{"database-outage-server-stop", false, func(e *env) {
 		w := e.file("magento")
+		e.quiet = storeRetry
 		e.up()
 		e.store.cut()
 		w.burst(500)
@@ -601,6 +604,9 @@ func (e *env) serverStop(sig syscall.Signal, before, during int) {
 	e.server.flush = "1s"
 	check(e.server.start())
 }
+
+// storeRetry is longer than the agent waits before it tries again when the server cannot store.
+const storeRetry = 15 * time.Second
 
 // defaults takes the product's own settings instead of the quick ones.
 func (e *env) defaults() *writer {
