@@ -11,6 +11,12 @@ import (
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 )
 
+// registerTimeout ends a registration on a connection that has gone silent.
+const registerTimeout = 15 * time.Second
+
+// repeatLogAfter is how often a failure that lasts is logged again.
+const repeatLogAfter = time.Minute
+
 // ConnState represents the connection state.
 type ConnState int32
 
@@ -77,7 +83,7 @@ type ConnManager struct {
 
 	// Internal
 	mu          sync.Mutex
-	reconnectCh chan struct{}
+	reconnectCh chan *Client // the client to replace
 	stopCh      chan struct{}
 }
 
@@ -91,7 +97,7 @@ func NewConnManager(config ConnManagerConfig) *ConnManager {
 			2.0,
 			0.1,
 		),
-		reconnectCh: make(chan struct{}, 1),
+		reconnectCh: make(chan *Client, 1),
 		stopCh:      make(chan struct{}),
 	}
 	cm.state.Store(int32(ConnStateDisconnected))
@@ -142,6 +148,7 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	cm.setState(ConnStateConnecting)
 
 	attempts := 0
+	var logged time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -155,6 +162,9 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 			cm.backoff.Reset()
 			cm.setState(ConnStateConnected)
 			cm.logf("connected successfully, agent_id=%s", cm.agentID)
+			if attempts > 0 {
+				log.Printf("[agent] connected to %s after %d failed attempts", cm.config.ServerAddress, attempts)
+			}
 			if cm.onConnected != nil {
 				cm.onConnected()
 			}
@@ -167,6 +177,10 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 			return fmt.Errorf("max retries (%d) exceeded: %w", cm.config.MaxRetries, err)
 		}
 
+		if time.Since(logged) >= repeatLogAfter && ctx.Err() == nil {
+			logged = time.Now()
+			log.Printf("[agent] cannot connect to %s, trying again: %v", cm.config.ServerAddress, err)
+		}
 		delay := cm.backoff.Next()
 		cm.logf("connect failed (attempt %d): %v, retrying in %v", attempts, err, delay)
 
@@ -179,13 +193,22 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	}
 }
 
-// TriggerReconnect signals that a reconnection is needed.
-func (cm *ConnManager) TriggerReconnect() {
+// TriggerReconnect signals that the connection of the broken client has to be
+// replaced. It does nothing if that has happened already.
+func (cm *ConnManager) TriggerReconnect(broken *Client) {
 	select {
-	case cm.reconnectCh <- struct{}{}:
+	case cm.reconnectCh <- broken:
 	default:
 		// Already pending
 	}
+}
+
+// Run keeps a connection open until ctx ends or Close is called.
+func (cm *ConnManager) Run(ctx context.Context) {
+	if err := cm.Connect(ctx); err != nil {
+		cm.logf("connect: %v", err)
+	}
+	cm.RunReconnectLoop(ctx)
 }
 
 // RunReconnectLoop runs the reconnection loop until context is canceled.
@@ -196,8 +219,10 @@ func (cm *ConnManager) RunReconnectLoop(ctx context.Context) {
 			return
 		case <-cm.stopCh:
 			return
-		case <-cm.reconnectCh:
-			cm.handleReconnect(ctx)
+		case broken := <-cm.reconnectCh:
+			if broken == cm.Client() { // else it was replaced meanwhile
+				cm.handleReconnect(ctx)
+			}
 		}
 	}
 }
@@ -259,7 +284,9 @@ func (cm *ConnManager) doConnect(ctx context.Context) error {
 
 	// Register
 	cm.setState(ConnStateRegistering)
-	resp, err := client.Register(ctx, cm.config.AgentInfo)
+	registerCtx, cancel := context.WithTimeout(ctx, registerTimeout)
+	defer cancel()
+	resp, err := client.Register(registerCtx, cm.config.AgentInfo)
 	if err != nil {
 		return fmt.Errorf("register: %w", err)
 	}

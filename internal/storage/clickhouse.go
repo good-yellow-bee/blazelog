@@ -9,9 +9,11 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/ext"
 	"github.com/google/uuid"
 )
 
@@ -253,13 +255,141 @@ func (s *ClickHouseStorage) Logs() LogRepository {
 type clickhouseLogRepo struct {
 	db        *sql.DB
 	readSlots chan struct{} // holds one element per running read query
+
+	insertMu sync.Mutex
+	settled  bool // no insert with an unknown outcome is left, under insertMu
 }
 
-// InsertBatch inserts multiple log entries using batch insert.
+// InsertBatch stores the entries that are not in the table yet, so a batch
+// can be repeated after any error. It relies on being the table's only writer:
+// calls run one at a time.
 func (r *clickhouseLogRepo) InsertBatch(ctx context.Context, entries []*LogRecord) error {
 	if len(entries) == 0 {
 		return nil
 	}
+
+	r.insertMu.Lock()
+	defer r.insertMu.Unlock()
+
+	if !r.settled {
+		if err := r.awaitRunningInserts(ctx); err != nil {
+			return fmt.Errorf("wait for earlier inserts: %w", err)
+		}
+	}
+	entries, err := r.withoutStored(ctx, entries)
+	if err != nil {
+		return fmt.Errorf("look up stored entries: %w", err)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+
+	r.settled = false
+	if err := r.insert(ctx, entries); err != nil {
+		return err
+	}
+	r.settled = true
+	return nil
+}
+
+// insertQueryPrefix starts the query ID of every insert into the logs table.
+const insertQueryPrefix = "blazelog-insert-"
+
+const codeAccessDenied = 497
+
+// awaitRunningInserts waits for the inserts ClickHouse is still working on after
+// their client went away: a lookup made before they end would miss their entries.
+func (r *clickhouseLogRepo) awaitRunningInserts(ctx context.Context) error {
+	for {
+		var running int
+		err := r.db.QueryRowContext(ctx,
+			"SELECT toInt64(count()) FROM system.processes WHERE startsWith(query_id, ?) AND current_database = currentDatabase()", insertQueryPrefix).Scan(&running)
+		var exception *clickhouse.Exception
+		if errors.As(err, &exception) && exception.Code == codeAccessDenied {
+			log.Printf("warning: cannot see running inserts, entries resent after a crash may be stored twice; "+
+				"grant SELECT ON system.processes to the ClickHouse user: %v", err)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if running == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%d still running: %w", running, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// entryKey is what makes an entry the same one: IDs count per project.
+type entryKey struct{ projectID, id string }
+
+// withoutStored returns the entries that are neither in the table nor repeated in the batch.
+func (r *clickhouseLogRepo) withoutStored(ctx context.Context, entries []*LogRecord) ([]*LogRecord, error) {
+	sent, err := ext.NewTable("sent", ext.Column("project", "String"), ext.Column("ts", "DateTime64(3, 'UTC')"), ext.Column("id", "UUID"))
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[entryKey]bool, len(entries))
+	var first, last time.Time
+	for _, entry := range entries {
+		key := entryKey{entry.ProjectID, entry.ID}
+		if entry.ID == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if err := sent.Append(entry.ProjectID, entry.Timestamp, entry.ID); err != nil {
+			return nil, err
+		}
+		if first.IsZero() || entry.Timestamp.Before(first) {
+			first = entry.Timestamp
+		}
+		if entry.Timestamp.After(last) {
+			last = entry.Timestamp
+		}
+	}
+	if len(seen) == 0 {
+		return entries, nil
+	}
+
+	// A repeated entry has the same timestamp, which lets the primary key narrow the search.
+	rows, err := r.db.QueryContext(clickhouse.Context(ctx, clickhouse.WithExternalTable(sent)), `
+		SELECT project_id, toString(id) FROM logs
+		WHERE timestamp >= fromUnixTimestamp64Milli(?) AND timestamp <= fromUnixTimestamp64Milli(?)
+			AND (project_id, timestamp, id) IN (SELECT project, ts, id FROM sent)
+	`, first.UnixMilli(), last.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key entryKey
+		if err := rows.Scan(&key.projectID, &key.id); err != nil {
+			return nil, err
+		}
+		delete(seen, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	fresh := make([]*LogRecord, 0, len(entries))
+	for _, entry := range entries {
+		key := entryKey{entry.ProjectID, entry.ID}
+		if entry.ID == "" || seen[key] {
+			fresh = append(fresh, entry)
+			delete(seen, key)
+		}
+	}
+	return fresh, nil
+}
+
+// insert writes the entries in one ClickHouse insert.
+func (r *clickhouseLogRepo) insert(ctx context.Context, entries []*LogRecord) error {
+	ctx = clickhouse.Context(ctx, clickhouse.WithQueryID(insertQueryPrefix+uuid.NewString()))
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -2,8 +2,16 @@
 package agent
 
 import (
+	"log"
+	"strings"
+	"time"
+	"unicode/utf8"
+
 	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/position"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -14,27 +22,108 @@ func ToProtoLogEntry(entry *models.LogEntry) *blazelogv1.LogEntry {
 		return nil
 	}
 
+	timestamp := entry.Timestamp
+	if year := timestamp.Year(); year < 1970 || year > 2105 {
+		timestamp = time.Now() // missing, or one the database cannot hold
+	}
 	protoEntry := &blazelogv1.LogEntry{
-		Timestamp:  timestamppb.New(entry.Timestamp),
+		Timestamp:  timestamppb.New(timestamp),
 		Level:      ToProtoLogLevel(entry.Level),
-		Message:    entry.Message,
-		Source:     entry.Source,
+		Message:    fitText(entry.Message, maxMessageBytes),
+		Source:     fitText(entry.Source, maxMessageBytes),
 		Type:       ToProtoLogType(entry.Type),
-		Raw:        entry.Raw,
-		Labels:     entry.Labels,
+		Raw:        fitText(entry.Raw, maxRawBytes),
 		LineNumber: entry.LineNumber,
-		FilePath:   entry.FilePath,
+		FilePath:   fitText(entry.FilePath, maxMessageBytes),
 	}
 
-	// Convert Fields map to protobuf Struct
+	if len(entry.Labels) > 0 {
+		protoEntry.Labels = make(map[string]string, len(entry.Labels))
+		for k, v := range entry.Labels {
+			protoEntry.Labels[fitText(k, maxMessageBytes)] = fitText(v, maxMessageBytes)
+		}
+	}
+
 	if len(entry.Fields) > 0 {
-		fields, err := structpb.NewStruct(entry.Fields)
-		if err == nil {
-			protoEntry.Fields = fields
+		protoEntry.Fields = &structpb.Struct{Fields: make(map[string]*structpb.Value, len(entry.Fields))}
+		for k, v := range entry.Fields {
+			value, err := structpb.NewValue(fitValue(v))
+			if err != nil {
+				log.Printf("[agent] warning: left out field %q of an entry from %s: %v", k, entry.Source, err)
+				continue
+			}
+			protoEntry.Fields.Fields[fitText(k, maxMessageBytes)] = value
 		}
 	}
 
 	return protoEntry
+}
+
+// marshalEntry encodes an entry, without its fields if they make it too large.
+func marshalEntry(entry *blazelogv1.LogEntry) ([]byte, error) {
+	data, err := proto.Marshal(entry)
+	if err != nil || len(data) <= maxEntryBytes || entry.Fields == nil {
+		return data, err
+	}
+	log.Printf("[agent] warning: left out the fields of an entry from %s, its %d bytes are over the limit of %d", entry.Source, len(data), maxEntryBytes)
+	entry.Fields = nil
+	return proto.Marshal(entry)
+}
+
+// The server cuts message and raw to these lengths. Together with the limit on
+// an entry they keep it well under the size of a gRPC message.
+const (
+	maxMessageBytes = 64 * 1024
+	maxRawBytes     = 128 * 1024
+	maxEntryBytes   = 1024 * 1024
+)
+
+// fitText makes text fit for protobuf, which takes only valid UTF-8, and cuts it
+// at a character to at most limit bytes.
+func fitText(text string, limit int) string {
+	text = strings.ToValidUTF8(text, "\uFFFD")
+	if len(text) <= limit {
+		return text
+	}
+	for !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
+}
+
+// fitValue applies fitText to all texts in a field value.
+func fitValue(value interface{}) interface{} {
+	switch v := value.(type) {
+	case string:
+		return fitText(v, maxMessageBytes)
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i := range v {
+			out[i] = fitValue(v[i])
+		}
+		return out
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for k := range v {
+			out[fitText(k, maxMessageBytes)] = fitValue(v[k])
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+// entryNamespace is the UUID namespace of entry IDs. Changing it would make an
+// entry that is read again look new.
+var entryNamespace = uuid.MustParse("5f0f2f0e-3a55-4c52-9d0c-0f6f3b7c1c1a")
+
+// entryID returns the ID of the entry that ends at pos: the same one each time the
+// agent reads it.
+func entryID(agentID string, pos *position.Position) string {
+	if pos == nil {
+		return uuid.NewString()
+	}
+	return uuid.NewSHA1(entryNamespace, []byte(agentID+"\x00"+pos.Key())).String()
 }
 
 // ToProtoLogLevel converts a models.LogLevel to a protobuf LogLevel.
