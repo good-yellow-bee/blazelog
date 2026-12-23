@@ -78,8 +78,13 @@ func TestWrappedSource(t *testing.T) {
 	text := wrap + `NOTICE: PHP message: PHP Fatal error:  Uncaught A: x"` + "\n" + wrap + `say "no""`
 	want := `[01-Jul-2026 12:00:00] WARNING: [pool quiet] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught A: x` +
 		"\n" + `say "no"`
-	if got := p.Sources["fpm"].unwrap(text); got != want {
-		t.Errorf("got %q, want %q", got, want)
+	if got, err := p.Sources["fpm"].unwrap(text); err != nil || got != want {
+		t.Errorf("got %q, %v, want %q", got, err, want)
+	}
+	for _, other := range []string{strings.Replace(wrap, "child 7", "child 8", 1), strings.Replace(wrap, "12:00:00", "13:00:00", 1)} {
+		if _, err := p.Sources["fpm"].unwrap(text + "\n" + other + `#1"`); err == nil {
+			t.Errorf("a line after %q passed", other)
+		}
 	}
 	levels := map[string]string{"fpm": "info"}
 	if got := p.levels("text", "fpm"); !maps.Equal(got, levels) {
@@ -241,7 +246,7 @@ kinds:
 		{"down without outage", base + "  down: {app: fatal}\n", "trigger.outage"},
 		{"outage without start", base + "  down: {app: fatal}\ntrigger:\n  outage: {service: a, stop: [x]}\n", "trigger.outage"},
 		{"bad wrapped", strings.Replace(base, "  glob:", "    wrapped: '('\n  glob:", 1), "wrapped of app"},
-		{"wrapped without group", strings.Replace(base, "  glob:", "    wrapped: x\n  glob:", 1), "one group"},
+		{"wrapped without group", strings.Replace(base, "  glob:", "    wrapped: x\n  glob:", 1), "no group time"},
 		{"unknown yaml key", base + "cases:\n  t_15: [exception]\n", "not found"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

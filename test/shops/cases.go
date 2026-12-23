@@ -423,6 +423,9 @@ func (d *driver) saveLogs() {
 	}
 	if d.shop != nil {
 		save(&d.shop.project, "shop")
+		if service := d.platform.Trigger.Outage.Service; service != "" {
+			save(&d.shop.project, service)
+		}
 	}
 	if d.blazelog != nil {
 		save(&d.blazelog.project, "agent")

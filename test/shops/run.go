@@ -172,7 +172,7 @@ func (c *run) outage(n int) {
 		id, req := c.add("down", "")
 		req.fact = fact{ID: id, Time: time.Now().Unix()}
 		c.request(req, expandTemplate(c.platform.Trigger.Request, id, "down", ""))
-		if req.status < http.StatusInternalServerError {
+		if req.status != http.StatusBadGateway {
 			c.fail("%s: answered %d without %s", id, req.status, o.Service)
 		}
 	}
@@ -353,7 +353,10 @@ func (c *run) judge(rows []shownRow) []*result {
 
 // problem says what is wrong with a stored row, if anything.
 func (c *run) problem(src *source, level string, req *request, text string, row *ledger.Row) string {
-	text = src.unwrap(text)
+	text, err := src.unwrap(text)
+	if err != nil {
+		return err.Error()
+	}
 	known := src.head.MatchString(text)
 	head := src.head
 	if !known && level == "unknown" { // a line in no known format is stored as it stands

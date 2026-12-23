@@ -81,7 +81,7 @@ type source struct {
 	Layout   string            // of the group "time" in Head
 	Place    bool              // the entries have php_file and php_line
 	Levels   map[string]string // what the source shows instead of the level of a kind
-	Wrapped  string            // form of a line wrapped in quotes; its group is the line as written
+	Wrapped  string            // form of a line wrapped in quotes: groups time, who wrote it, line
 
 	start, head, wrapped *regexp.Regexp
 	zone                 *time.Location
@@ -114,8 +114,10 @@ func loadPlatform(dir string) (*platform, error) {
 			if s.wrapped, err = regexp.Compile(s.Wrapped); err != nil {
 				return nil, fmt.Errorf("wrapped of %s: %w", name, err)
 			}
-			if s.wrapped.NumSubexp() != 1 {
-				return nil, fmt.Errorf("wrapped of %s needs one group", name)
+			for _, group := range []string{"time", "who", "line"} {
+				if s.wrapped.SubexpIndex(group) < 0 {
+					return nil, fmt.Errorf("wrapped of %s has no group %s", name, group)
+				}
 			}
 		}
 		if s.zone, err = time.LoadLocation(s.Timezone); err != nil {
@@ -300,18 +302,38 @@ func (s *source) storedType() string {
 }
 
 // unwrap takes off a written entry what stands around its lines besides the head of the first one.
-func (s *source) unwrap(text string) string {
+// Lines of another worker or moment fail: taken off, nobody would see that they are glued in.
+func (s *source) unwrap(text string) (string, error) {
 	if s.wrapped == nil {
-		return text
+		return text, nil
 	}
 	lines := strings.Split(text, "\n")
-	if s.wrapped.MatchString(lines[0]) {
-		lines[0] = strings.TrimSuffix(lines[0], `"`)
+	first := s.wrapped.FindStringSubmatch(lines[0])
+	if first != nil {
+		lines[0] = strings.TrimSuffix(strings.TrimSuffix(lines[0], ", pipe is closed"), `"`)
 	}
+	group := func(m []string, name string) string { return m[s.wrapped.SubexpIndex(name)] }
 	for i := 1; i < len(lines); i++ {
-		lines[i] = s.wrapped.ReplaceAllString(lines[i], "$1")
+		m := s.wrapped.FindStringSubmatch(lines[i])
+		if m == nil {
+			continue
+		}
+		if first != nil {
+			began, err := time.Parse(s.Layout, group(first, "time"))
+			if err != nil {
+				return "", err
+			}
+			at, err := time.Parse(s.Layout, group(m, "time"))
+			if err != nil {
+				return "", err
+			}
+			if group(m, "who") != group(first, "who") || at.Sub(began).Abs() > 2*time.Second {
+				return "", fmt.Errorf("a line of another worker or moment is in the entry: %.120q", lines[i])
+			}
+		}
+		lines[i] = group(m, "line")
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), nil
 }
 
 // writtenTime reads the time of an entry as it stands in the log.

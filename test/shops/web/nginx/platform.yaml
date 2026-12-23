@@ -5,6 +5,7 @@ versions:
 
 volumes: {logs: /logs}
 
+# nginx and PHP-FPM cut a long message, so "deep" and "big" are short entries here.
 # levels: what the source shows instead of the level of the kind.
 # wrapped: the form of each line of a message that PHP-FPM wraps; its group is the line of PHP.
 sources:
@@ -36,10 +37,10 @@ sources:
     path: /logs/fpm/php-fpm.log
     files: "/logs/fpm/php-fpm.log*"
     timezone: Europe/Warsaw
-    start: '^\[[^\]]+\] (?:NOTICE: |WARNING: [^"]*"NOTICE: PHP message: )'
+    start: '^\[[^\]]+\] (?:NOTICE: |ERROR: |ALERT: |WARNING: \[pool \w+\] (?:server |seems |child \d+(?: exited|, ))|WARNING: [^"]*"NOTICE: PHP message: )'
     head: '^\[(?P<time>[\w-]+ [\d:]{8})\] (?:WARNING: \[pool \w+\] child \d+ said into stderr: "NOTICE: PHP message: (?:PHP [A-Z][a-z]+(?: error)?: +)?|NOTICE: )'
     layout: "02-Jan-2006 15:04:05"
-    wrapped: '^\[[^\]]+\] WARNING: \[pool \w+\] child \d+ said into stderr: "(.*)"$'
+    wrapped: '^\[(?P<time>[\w-]+ [\d:]{8})\] WARNING: (?P<who>\[pool \w+\] child \d+) said into stderr: "(?P<line>.*)"(?:, pipe is closed)?$'
     levels: {unknown: info}
     place: true
 
