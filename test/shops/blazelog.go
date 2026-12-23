@@ -44,7 +44,7 @@ func installBlazelog(repo, dir, name string, port int, subnet string, shop *proj
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(to, data, 0o600); err != nil { //nolint:gosec // a folder of this run
+		if err := os.WriteFile(to, data, 0o600); err != nil { // #nosec G703 -- fixed names in a folder of this run
 			return nil, err
 		}
 	}
