@@ -98,8 +98,9 @@ labels:
 | `extra` | array | Extra data |
 | `is_exception` | bool | The context holds an exception |
 | `prestashop_version` | string | Version (exception file) |
-| `exception_file`, `exception_line` | string, int | Place of the error (exception file) |
-| `stack_trace` | string | Lines after the first one |
+| `exception_class` | string | Class of the outer exception (from `context.exception`) |
+| `exception_file`, `exception_line` | string, int | Place of the error |
+| `stack_trace` | string | Trace and previous exceptions; `message` holds the whole text of the exception |
 
 ### Log Level Mapping
 

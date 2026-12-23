@@ -1,9 +1,2 @@
 # Checks of a captured sample that fail on the current code, as <sample>/<check>.
 # A check that starts to pass must be taken off, else the test fails.
-
-magento-2.3.7-exception/origin
-magento-2.4.6-exception/origin
-magento-2.4.8-exception/origin
-prestashop-1.7.8.11-prod/origin
-prestashop-8.0.5-prod/origin
-prestashop-8.2.9-prod/origin

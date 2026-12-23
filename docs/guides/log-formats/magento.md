@@ -21,6 +21,14 @@ Examples:
 [2024-01-15T10:30:00.123456+00:00] main.INFO: Order placed {"order_id":12345} []
 ```
 
+### Exceptions
+
+`message` holds the whole text of an exception, with its line breaks and without the JSON behind it.
+`exception_class`, `exception_file` and `exception_line` belong to the outer exception and are read
+from `context.exception`, which stays as written. Previous exceptions and the trace are in
+`stack_trace`. For any other entry with several lines
+`message` is the text before the trace, or the first line if there is no trace.
+
 ### Stack Traces (Multiline)
 
 BlazeLog handles multiline stack traces automatically:

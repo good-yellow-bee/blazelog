@@ -10,6 +10,5 @@ func NewShopwareParser(opts *Options) Parser {
 		BaseParser: NewBaseParser(opts),
 		name:       "shopware",
 		logType:    models.LogTypeShopware,
-		whole:      true,
 	}
 }
