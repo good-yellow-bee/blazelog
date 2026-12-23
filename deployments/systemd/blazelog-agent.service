@@ -14,7 +14,7 @@ Group=blazelog
 # Binary and config
 ExecStart=/usr/local/bin/blazelog-agent -c /etc/blazelog/agent.yaml
 
-# Working directory (for buffer storage)
+# The disk buffer is in /var/lib/blazelog/buffer (reliability.buffer_dir)
 WorkingDirectory=/var/lib/blazelog
 StateDirectory=blazelog
 StateDirectoryMode=0750

@@ -12,7 +12,7 @@ changed, cut, reordered or foreign text, without a whole message, or with a wron
 
 ## Run
 
-Needs Docker only. Everything runs in containers of its own project; no port is published.
+Needs Docker with Compose, and `openssl`. Everything runs in containers of its own project; no port is published.
 
 ```bash
 test/bench/run.sh fast                       # no shop, about two minutes

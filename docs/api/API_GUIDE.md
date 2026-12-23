@@ -1,518 +1,318 @@
 # REST API Guide
 
-This guide covers using the BlazeLog REST API for programmatic access.
+Every route, parameter and answer is in [openapi.yaml](openapi.yaml). This guide shows how to sign in and the calls used most.
 
----
+## Sign in
 
-## Overview
-
-| Property | Value |
-|----------|-------|
-| Base URL | `http://your-server:8080/api/v1` |
-| Authentication | JWT Bearer Token |
-| Content-Type | `application/json` |
-| Full Spec | [openapi.yaml](openapi.yaml) |
-
----
-
-## Authentication
-
-### Login
+The API is under `/api/v1` on the address of the web UI. The commands below work in `deployments/docker` after the [Docker install](../guides/first-run.md). With a certificate from a public CA leave out `--cacert`; see [Certificates](../DEPLOYMENT.md#certificates).
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/auth/login \
+URL=https://localhost:8080
+api() { curl -sS --cacert certs/ca/ca.crt -H "Authorization: Bearer $TOKEN" "$@"; }
+
+curl -sS --cacert certs/ca/ca.crt "$URL/api/v1/auth/login" \
   -H "Content-Type: application/json" \
   -d '{"username": "admin", "password": "your-password"}'
 ```
 
-Response:
 ```json
 {
   "data": {
-    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-    "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-    "token_type": "Bearer",
-    "expires_in": 900
+    "access_token": "eyJhbGciOi...",
+    "refresh_token": "Q_Zp0CPF4m...",
+    "expires_in": 900,
+    "token_type": "Bearer"
   }
 }
 ```
 
-### Using the Token
-
-Include the access token in all subsequent requests:
+Put the access token in `TOKEN`; `api` sends it with every call:
 
 ```bash
-curl http://localhost:8080/api/v1/logs \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
-  -H "Content-Type: application/json"
+TOKEN=eyJhbGciOi...
+api "$URL/api/v1/users/me"
 ```
 
-### Token Refresh
-
-Access tokens expire after 15 minutes by default. Use the refresh token to get a new pair:
+The access token is valid for `expires_in` seconds. Get a new pair with the refresh token, which works once:
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/auth/refresh \
-  -H "Content-Type: application/json" \
-  -d '{"refresh_token": "YOUR_REFRESH_TOKEN"}'
+curl -sS --cacert certs/ca/ca.crt "$URL/api/v1/auth/refresh" \
+  -H "Content-Type: application/json" -d '{"refresh_token": "Q_Zp0CPF4m..."}'
 ```
 
-### Logout
+`POST /api/v1/auth/logout` with the same body and the access token revokes the refresh token and answers 204.
 
-Revoke the refresh token:
+What an account may see and change depends on its [role and projects](../SECURITY.md#roles).
 
-```bash
-curl -X POST http://localhost:8080/api/v1/auth/logout \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"refresh_token": "YOUR_REFRESH_TOKEN"}'
-```
+## Answers
 
----
-
-## Response Format
-
-### Success Response
+Results are in `data`, errors in `error`:
 
 ```json
-{
-  "data": { ... }
-}
+{"error": {"code": "BAD_REQUEST", "message": "start time is required"}}
 ```
 
-### Paginated Response
+| Status | Code | Meaning |
+|--------|------|---------|
+| 200, 201 | | Done, with `data` |
+| 204 | | Done, no body |
+| 400 | `BAD_REQUEST`, `VALIDATION_FAILED` | The message says what to correct |
+| 401 | `UNAUTHORIZED` | Wrong password, or the token is missing or expired |
+| 403 | `FORBIDDEN` | The role does not allow it, or the account has no access to the project |
+| 404 | `NOT_FOUND` | No such record |
+| 409 | `CONFLICT` | The name, email or ID is taken |
+| 429 | `RATE_LIMITED` | Too many requests |
+| 429 | `ACCOUNT_LOCKED` | Too many failed logins of this account |
+| 500 | `INTERNAL_ERROR` | See the server log |
+| 501 | `NOT_AVAILABLE` | [Switched off](../future-features.md#switched-off) in this version |
+| 503 | `INTERNAL_ERROR`, `LOG_STORAGE_NOT_CONFIGURED`, `LOG_STORAGE_UNAVAILABLE` | The log database is not set up or cannot be reached |
+| 504 | `TIMEOUT` | The query took longer than `api.query_timeout`: narrow the time range or filter |
 
-```json
-{
-  "data": {
-    "items": [ ... ],
-    "total": 1234,
-    "page": 1,
-    "per_page": 50,
-    "total_pages": 25
-  }
-}
-```
-
-### Error Response
-
-```json
-{
-  "error": {
-    "code": "invalid_request",
-    "message": "Start time is required"
-  }
-}
-```
-
-### HTTP Status Codes
-
-| Code | Description |
-|------|-------------|
-| 200 | Success |
-| 201 | Created |
-| 204 | No Content (success, no body) |
-| 400 | Bad Request |
-| 401 | Unauthorized |
-| 403 | Forbidden |
-| 404 | Not Found |
-| 409 | Conflict |
-| 429 | Rate Limited / Account Locked |
-| 500 | Internal Server Error |
-| 501 | Not available in this version |
-
----
+The limits behind 429 are settings, see [Login and Request Limits](../CONFIGURATION.md#login-and-request-limits). There are no headers with the remaining number of requests: after a 429 wait before the next call.
 
 ## Logs
 
-### Query Logs
+### Search
 
 ```bash
-# Basic query - one day
-curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&end=2024-01-02T00:00:00Z" \
-  -H "Authorization: Bearer TOKEN"
+START=$(date -u +%Y-%m-%dT00:00:00Z)   # today, 00:00 UTC
 
-# With filters
-curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&end=2024-01-02T00:00:00Z&level=error&type=nginx&q=500" \
-  -H "Authorization: Bearer TOKEN"
-
-# Pagination
-curl "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&end=2024-01-02T00:00:00Z&page=2&per_page=100" \
-  -H "Authorization: Bearer TOKEN"
+api "$URL/api/v1/logs?start=$START&levels=error,fatal&per_page=100"
+api "$URL/api/v1/logs?start=$START&type=nginx&q=checkout&page=2"
 ```
 
-**Query Parameters:**
+| Parameter | Meaning |
+|-----------|---------|
+| `start` | Required, RFC 3339 with a time zone. Write `+` as `%2B` |
+| `end` | Default: now. At most `api.max_query_range` (7 days) after `start`; read a longer time in several calls |
+| `project_id` | One project |
+| `level`, `levels` | One level, or several with commas: `debug`, `info`, `warning`, `error`, `fatal`, `unknown` |
+| `type` | `nginx`, `apache`, `magento`, `prestashop`, `wordpress`, `woocommerce`, `shopware`, `php`, `unknown` |
+| `source`, `agent_id`, `file_path` | Exact value |
+| `q` | Text in the message; upper and lower case differ |
+| `search_mode` | `token` (default): `q` is one whole word of letters and digits. `phrase`: several such words, in any order. `substring`: any text |
+| `filter` | An expression, see below |
+| `page`, `per_page` | From 1; 50 entries per page, at most 1000 |
+| `order`, `order_dir` | `timestamp` (default) or `level`; `desc` (default) or `asc` |
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `start` | datetime | Start time (required, RFC3339) |
-| `end` | datetime | End time (default: now) |
-| `agent_id` | string | Filter by agent ID |
-| `level` | string | Filter by level (debug, info, warning, error, fatal) |
-| `levels` | string | Comma-separated levels |
-| `type` | string | Filter by log type |
-| `source` | string | Filter by source |
-| `q` | string | Search query |
-| `search_mode` | string | token, substring, or phrase |
-| `page` | integer | Page number (default: 1) |
-| `per_page` | integer | Results per page (default: 50, max: 1000) |
-| `order` | string | Sort field (timestamp, level) |
-| `order_dir` | string | Sort direction (asc, desc) |
-
-The window from `start` to `end` is limited by `api.max_query_range` (default 7 days). Entries with equal sort values are ordered by `id`. A query that needs too much memory is answered with 400: narrow the time range or filter.
-
-### Get Log Statistics
-
-```bash
-curl "http://localhost:8080/api/v1/logs/stats?start=2024-01-01T00:00:00Z&end=2024-01-02T00:00:00Z&interval=hour" \
-  -H "Authorization: Bearer TOKEN"
-```
-
-Response:
 ```json
 {
   "data": {
-    "total_logs": 15234,
-    "error_count": 42,
-    "warning_count": 156,
-    "fatal_count": 0,
-    "volume": [
-      {"timestamp": "2024-01-01T00:00:00Z", "total_count": 120, "error_count": 5},
-      {"timestamp": "2024-01-01T01:00:00Z", "total_count": 98, "error_count": 2}
+    "items": [
+      {
+        "id": "5c06c78b-9148-5790-ab80-f19be9eb530a",
+        "project_id": "9832a350-e06d-4b15-bc9d-0e1bc8e5b0a7",
+        "timestamp": "2026-12-23T02:17:25Z",
+        "level": "error",
+        "message": "GET /checkout?mail=[email] 502",
+        "source": "nginx-access",
+        "type": "nginx",
+        "agent_id": "998d8d4e-ba2d-4079-abee-8438837ded72",
+        "file_path": "/var/log/nginx/access.log",
+        "line_number": 1,
+        "fields": {
+          "body_bytes_sent": 157,
+          "http_user_agent": "curl/8.0",
+          "method": "GET",
+          "protocol": "HTTP/1.1",
+          "remote_addr": "[ip]",
+          "request_uri": "/checkout?mail=[email]",
+          "status": 502
+        },
+        "labels": {"environment": "production", "source": "nginx-access"},
+        "http_status": 502,
+        "http_method": "GET",
+        "uri": "/checkout?mail=[email]"
+      }
     ],
-    "top_sources": [
-      {"source": "nginx", "count": 8000},
-      {"source": "magento", "count": 4000}
-    ],
+    "total": 1,
+    "page": 1,
+    "per_page": 50,
+    "total_pages": 1
+  }
+}
+```
+
+- `id` stays the same between reads.
+- Empty values are left out. The [fields](../guides/log-formats/README.md#fields-of-every-entry) depend on the format; `raw` is not returned.
+- Marks such as `[email]` replace [masked data](../SECURITY.md#masking).
+
+### Filter expressions
+
+`filter` replaces `agent_id`, `level`, `levels`, `type`, `source`, `file_path` and `q`. It has at most 1000 characters. Let curl encode it:
+
+```bash
+api -G "$URL/api/v1/logs" --data-urlencode "start=$START" \
+  --data-urlencode 'filter=level in ["error", "fatal"] and message contains "timeout"'
+```
+
+| Fields | Operators |
+|--------|-----------|
+| `level`, `type`, `agent_id`, `project_id`, `http_method` | `==`, `!=`, `in` |
+| `source` | `==`, `!=`, `in`, `contains` |
+| `message`, `uri` | `==`, `!=`, `contains`, `startsWith`, `endsWith`, `matches` |
+| `file_path` | `==`, `!=`, `contains`, `startsWith`, `endsWith` |
+| `http_status` | `==`, `!=`, `>`, `>=`, `<`, `<=` |
+| `timestamp` | `>`, `>=`, `<`, `<=`, for example `timestamp > now() - duration("1h")` |
+| `fields.<name>`, `labels.<name>` | `==`, `!=`, `in`, `contains`, always with a text: `fields.status == "502"` |
+
+Join conditions with `and`, `or`, `not` and brackets. Upper and lower case are the same here, except that `in`, and `==` and `!=` with `fields` or `labels`, find only values without capital letters: write `fields.method contains "GET"`, not `==`. Give `duration` whole minutes below an hour, whole hours below a day, or whole days (`48h`).
+
+### Statistics
+
+```bash
+api "$URL/api/v1/logs/stats?start=$START&interval=hour"
+```
+
+`interval` is `minute`, `hour` (default) or `day`; `end`, `project_id`, `agent_id` and `type` work as in the search.
+
+```json
+{
+  "data": {
+    "error_rates": {"total_logs": 4, "error_count": 1, "warning_count": 0, "fatal_count": 1, "error_rate": 0.5},
+    "top_sources": [{"source": "nginx-access", "count": 3, "error_count": 1}],
+    "volume": [{"timestamp": "2026-12-23T02:00:00Z", "total_count": 4, "error_count": 2}],
     "http_stats": {
-      "total_2xx": 7500,
-      "total_3xx": 200,
-      "total_4xx": 250,
-      "total_5xx": 50
+      "total_2xx": 1, "total_3xx": 0, "total_4xx": 0, "total_5xx": 1,
+      "top_uris": [{"uri": "/cart", "count": 1}]
     }
   }
 }
 ```
 
-### Stream Logs (SSE)
+`error_rate` is the share of `error` and `fatal`, from 0 to 1. In `top_sources` and `volume`, `error_count` includes `fatal`.
+
+### Entries around an entry
 
 ```bash
-curl -N "http://localhost:8080/api/v1/logs/stream?level=error" \
-  -H "Authorization: Bearer TOKEN" \
-  -H "Accept: text/event-stream"
+api "$URL/api/v1/logs/<entry id>/context?before=10&after=10"
 ```
 
-Events:
-```
-event: log
-data: {"id":"abc123","timestamp":"2024-01-01T10:30:00Z","level":"error","message":"..."}
+Returns `target`, `before` and `after`: entries of the same agent and project, at most 50 on each side and one hour away. If `has_more_before` or `has_more_after` is true, send `before_cursor` or `after_cursor` back for the next ones.
 
-event: log
-data: {"id":"abc124","timestamp":"2024-01-01T10:30:01Z","level":"error","message":"..."}
-```
-
----
-
-## Alerts
-
-> **Not available in this version.** Every signed-in call answers `501` with the code `NOT_AVAILABLE`.
-
-### List Alerts
+### Live stream
 
 ```bash
-curl "http://localhost:8080/api/v1/alerts" \
-  -H "Authorization: Bearer TOKEN"
+api -N "$URL/api/v1/logs/stream?level=error"
 ```
 
-### Get Alert
+Server-sent events. It begins 5 minutes back, or at `start`, and takes the parameters of the search except `end`, `file_path`, `filter`, pages and order.
 
-```bash
-curl "http://localhost:8080/api/v1/alerts/123" \
-  -H "Authorization: Bearer TOKEN"
-```
-
-### Create Alert
-
-```bash
-curl -X POST "http://localhost:8080/api/v1/alerts" \
-  -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "High Error Rate",
-    "description": "Alert on high error rate",
-    "type": "threshold",
-    "condition": {
-      "field": "level",
-      "value": "error",
-      "threshold": 100,
-      "window": "5m"
-    },
-    "severity": "high",
-    "cooldown": "15m",
-    "notify": ["slack", "email"],
-    "enabled": true
-  }'
-```
-
-### Update Alert
-
-```bash
-curl -X PUT "http://localhost:8080/api/v1/alerts/123" \
-  -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "enabled": false
-  }'
-```
-
-### Delete Alert
-
-```bash
-curl -X DELETE "http://localhost:8080/api/v1/alerts/123" \
-  -H "Authorization: Bearer TOKEN"
-```
-
----
+| Event | Data |
+|-------|------|
+| `log` | An entry as in the search |
+| `heartbeat` | The time, every 15 seconds |
+| `error` | `code` and `message` |
+| `close` | The stream ended after `api.stream_max_duration` (30 minutes): connect again |
 
 ## Projects
 
-### List Projects
-
 ```bash
-curl "http://localhost:8080/api/v1/projects" \
-  -H "Authorization: Bearer TOKEN"
+api "$URL/api/v1/projects"
+
+# Admin only
+api "$URL/api/v1/projects" -H "Content-Type: application/json" \
+  -d '{"name": "shop-a", "description": "Shop A"}'
+api "$URL/api/v1/projects/<project id>/users" -H "Content-Type: application/json" \
+  -d '{"user_id": "<user id>", "role": "viewer"}'
 ```
 
-### Create Project
+### Counting and erasing logs
+
+Admin only. Without `confirm` the second call only counts the entries that contain the text; with it they are deleted for good.
 
 ```bash
-curl -X POST "http://localhost:8080/api/v1/projects" \
-  -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "production-web",
-    "description": "Production web servers"
-  }'
+api "$URL/api/v1/projects/<project id>/logs/count"
+api "$URL/api/v1/projects/<project id>/logs/erase" -H "Content-Type: application/json" \
+  -d '{"text": "jan.kowalski", "confirm": false}'
 ```
 
----
+```json
+{"data": {"project_id": "...", "text": "jan.kowalski", "matching": 3, "deleted": 0, "confirmed": false}}
+```
+
+`DELETE /api/v1/projects/<project id>` deletes the project with all its entries. Where the text is looked for and what is not covered: [Erasing logs](../SECURITY.md#erasing-logs).
+
+## Agents
+
+Admin only. What agents and keys are: [Agents](../DEPLOYMENT.md#agents).
+
+```bash
+api "$URL/api/v1/agents"
+
+# Create. The answer holds the key, which is shown only once
+api "$URL/api/v1/agents" -H "Content-Type: application/json" \
+  -d '{"name": "shop1", "project_ids": ["<project id>"]}'
+
+# Replace all its projects
+api -X PUT "$URL/api/v1/agents/<agent id>/projects" -H "Content-Type: application/json" \
+  -d '{"project_ids": ["<project id>", "<project id>"]}'
+
+# New key; the old one stops working at once
+api -X POST "$URL/api/v1/agents/<agent id>/key"
+
+# Remove; its stored entries stay
+api -X DELETE "$URL/api/v1/agents/<agent id>"
+```
 
 ## Users
 
-### Get Current User
-
 ```bash
-curl "http://localhost:8080/api/v1/users/me" \
-  -H "Authorization: Bearer TOKEN"
+api -X PUT "$URL/api/v1/users/me/password" -H "Content-Type: application/json" \
+  -d '{"current_password": "old-password", "new_password": "new-password"}'
+
+# Admin only
+api "$URL/api/v1/users"
+api "$URL/api/v1/users" -H "Content-Type: application/json" \
+  -d '{"username": "jdoe", "email": "jdoe@example.com", "password": "new-password", "role": "viewer"}'
 ```
 
-### Change Password
+Rules for passwords: [Accounts](../SECURITY.md#accounts). An admin sets a new password for an operator or viewer with `PUT /api/v1/users/<user id>/password`.
 
-```bash
-curl -X PUT "http://localhost:8080/api/v1/users/me/password" \
-  -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "current_password": "old-password",
-    "new_password": "new-password"
-  }'
-```
+## Example: read the errors of the last day
 
-### List Users (Admin)
-
-```bash
-curl "http://localhost:8080/api/v1/users" \
-  -H "Authorization: Bearer TOKEN"
-```
-
-### Create User (Admin)
-
-```bash
-curl -X POST "http://localhost:8080/api/v1/users" \
-  -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "username": "jdoe",
-    "email": "jdoe@example.com",
-    "password": "secure-password",
-    "role": "operator"
-  }'
-```
-
----
-
-## SSH Connections (Admin)
-
-> **Not available in this version.** Every signed-in call answers `501` with the code `NOT_AVAILABLE`.
-
-### List Connections
-
-```bash
-curl "http://localhost:8080/api/v1/connections" \
-  -H "Authorization: Bearer TOKEN"
-```
-
-### Create Connection
-
-```bash
-curl -X POST "http://localhost:8080/api/v1/connections" \
-  -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "web-server-1",
-    "host": "web1.example.com:22",
-    "user": "blazelog",
-    "key_file": "/etc/blazelog/ssh/web1.key",
-    "sources": [
-      {"path": "/var/log/nginx/*.log", "type": "nginx"}
-    ]
-  }'
-```
-
----
-
-## Code Examples
-
-### Go
-
-```go
-package main
-
-import (
-    "encoding/json"
-    "fmt"
-    "net/http"
-    "strings"
-)
-
-func main() {
-    // Login
-    loginBody := `{"username":"admin","password":"password"}`
-    resp, _ := http.Post(
-        "http://localhost:8080/api/v1/auth/login",
-        "application/json",
-        strings.NewReader(loginBody),
-    )
-
-    var loginResp struct {
-        Data struct {
-            AccessToken string `json:"access_token"`
-        } `json:"data"`
-    }
-    json.NewDecoder(resp.Body).Decode(&loginResp)
-    resp.Body.Close()
-
-    // Query logs
-    req, _ := http.NewRequest("GET",
-        "http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&level=error",
-        nil)
-    req.Header.Set("Authorization", "Bearer "+loginResp.Data.AccessToken)
-
-    resp, _ = http.DefaultClient.Do(req)
-    defer resp.Body.Close()
-
-    var logsResp struct {
-        Data struct {
-            Items []map[string]interface{} `json:"items"`
-            Total int                       `json:"total"`
-        } `json:"data"`
-    }
-    json.NewDecoder(resp.Body).Decode(&logsResp)
-
-    fmt.Printf("Found %d error logs\n", logsResp.Data.Total)
-}
-```
-
-### Python
+Python 3, no packages. The password comes from the variable `BLAZELOG_PASSWORD`.
 
 ```python
-import requests
+import json
+import os
+import ssl
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 
-# Login
-login_resp = requests.post(
-    "http://localhost:8080/api/v1/auth/login",
-    json={"username": "admin", "password": "password"}
-)
-token = login_resp.json()["data"]["access_token"]
+URL = "https://localhost:8080/api/v1"
+TLS = ssl.create_default_context(cafile="certs/ca/ca.crt")  # public CA: leave cafile out
 
-headers = {"Authorization": f"Bearer {token}"}
 
-# Query logs
-logs_resp = requests.get(
-    "http://localhost:8080/api/v1/logs",
-    headers=headers,
-    params={
-        "start": "2024-01-01T00:00:00Z",
-        "level": "error",
-        "per_page": 100
-    }
-)
-logs = logs_resp.json()["data"]
-print(f"Found {logs['total']} error logs")
+def call(path, token=None, body=None):
+    request = urllib.request.Request(URL + path, json.dumps(body).encode() if body else None)
+    request.add_header("Content-Type", "application/json")
+    if token:
+        request.add_header("Authorization", "Bearer " + token)
+    with urllib.request.urlopen(request, context=TLS) as response:
+        text = response.read()
+    return json.loads(text)["data"] if text else None
 
-# Stream logs (SSE)
-import sseclient
 
-response = requests.get(
-    "http://localhost:8080/api/v1/logs/stream",
-    headers={**headers, "Accept": "text/event-stream"},
-    params={"level": "error"},
-    stream=True
-)
-client = sseclient.SSEClient(response)
-for event in client.events():
-    if event.event == "log":
-        print(event.data)
-```
+login = call("/auth/login", body={"username": "admin", "password": os.environ["BLAZELOG_PASSWORD"]})
+token = login["access_token"]
 
-### JavaScript/Node.js
-
-```javascript
-const fetch = require('node-fetch');
-
-async function main() {
-    // Login
-    const loginResp = await fetch('http://localhost:8080/api/v1/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password: 'password' })
-    });
-    const { data: { access_token } } = await loginResp.json();
-
-    // Query logs
-    const logsResp = await fetch(
-        'http://localhost:8080/api/v1/logs?start=2024-01-01T00:00:00Z&level=error',
-        { headers: { 'Authorization': `Bearer ${access_token}` } }
-    );
-    const logs = await logsResp.json();
-    console.log(`Found ${logs.data.total} error logs`);
+end = datetime.now(timezone.utc)
+query = {
+    "start": (end - timedelta(days=1)).isoformat(timespec="seconds"),
+    "end": end.isoformat(timespec="seconds"),
+    "levels": "error,fatal",
+    "per_page": 1000,
 }
+page = 1
+while True:
+    result = call("/logs?" + urlencode({**query, "page": page}), token)
+    for entry in result["items"]:
+        print(entry["timestamp"], entry["level"], entry["message"])
+    if page >= result["total_pages"]:
+        break
+    page += 1
 
-main();
+call("/auth/logout", token, {"refresh_token": login["refresh_token"]})
 ```
-
----
-
-## Rate Limiting
-
-API requests are rate-limited:
-
-| Endpoint | Limit |
-|----------|-------|
-| `/auth/login` | 5 requests/minute per IP |
-| Other endpoints | 100 requests/minute per user |
-
-Rate limit headers:
-```
-X-RateLimit-Limit: 100
-X-RateLimit-Remaining: 95
-X-RateLimit-Reset: 1704067260
-```
-
----
-
-## See Also
-
-- [openapi.yaml](openapi.yaml) - Full OpenAPI specification
-- [Web UI Guide](../guides/web-ui.md) - Web interface
-- [Configuration Reference](../CONFIGURATION.md) - Server configuration

@@ -1,16 +1,18 @@
 openapi: "3.0.3"
 info:
-  title: Blazelog API
+  title: BlazeLog API
   version: "1.0.0"
-  description: Log aggregation and alerting platform REST API with JWT authentication
-  contact:
-    name: Blazelog Team
+  description: |
+    REST API of the BlazeLog server. Examples: API_GUIDE.md.
+
+    Every call that needs a token can also answer 429 `RATE_LIMITED`, and every call 500 `INTERNAL_ERROR`.
+
+    `/api/v1/alerts` and `/api/v1/connections` belong to functions that are switched off. They answer
+    501 `NOT_AVAILABLE` and are not described here.
 
 servers:
-  - url: http://localhost:8080
-    description: Local development
-  - url: https://api.blazelog.io
-    description: Production
+  - url: https://localhost:8080
+    description: Your server
 
 security:
   - bearerAuth: []
@@ -22,14 +24,12 @@ tags:
     description: User management
   - name: Logs
     description: Log query and streaming
-  - name: Alerts
-    description: Alert rules and history (not available in this version, every signed-in call answers 501)
   - name: Projects
     description: Project management
   - name: Agents
     description: Agents, their keys and projects (admin only)
-  - name: Connections
-    description: SSH connection management (not available in this version, every signed-in call answers 501)
+  - name: Health
+    description: Health checks, no account needed
 
 paths:
   # ==================== Auth ====================
@@ -53,7 +53,7 @@ paths:
                 password:
                   type: string
                   format: password
-                  example: password123
+                  example: your-password
       responses:
         '200':
           description: Login successful
@@ -69,13 +69,21 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '429':
-          $ref: '#/components/responses/AccountLocked'
+          description: Too many requests from this address (`RATE_LIMITED`) or failed logins of this account (`ACCOUNT_LOCKED`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ACCOUNT_LOCKED
+                  message: account temporarily locked due to too many failed attempts
 
   /api/v1/auth/refresh:
     post:
       tags: [Auth]
       summary: Refresh access token
-      description: Use refresh token to obtain new access and refresh tokens
+      description: Returns new access and refresh tokens. The refresh token sent stops working.
       security: []
       requestBody:
         required: true
@@ -87,7 +95,7 @@ paths:
               properties:
                 refresh_token:
                   type: string
-                  example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                  example: Q_Zp0CPF4mYI...
       responses:
         '200':
           description: Token refresh successful
@@ -102,12 +110,22 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          description: Too many requests from this address
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: RATE_LIMITED
+                  message: too many requests
 
   /api/v1/auth/logout:
     post:
       tags: [Auth]
       summary: Logout and revoke refresh token
-      description: Revoke the provided refresh token
+      description: Revokes the refresh token. An access token stays valid until it expires.
       requestBody:
         required: true
         content:
@@ -118,7 +136,7 @@ paths:
               properties:
                 refresh_token:
                   type: string
-                  example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                  example: Q_Zp0CPF4mYI...
       responses:
         '204':
           description: Logout successful
@@ -152,7 +170,7 @@ paths:
     put:
       tags: [Users]
       summary: Change password
-      description: Change current user's password
+      description: Changes the password of the current user and ends all their web sessions and refresh tokens
       requestBody:
         required: true
         content:
@@ -167,7 +185,8 @@ paths:
                 new_password:
                   type: string
                   format: password
-                  minLength: 8
+                  minLength: 12
+                  description: Uppercase, lowercase, digit and special character needed; at most 72 bytes
       responses:
         '204':
           description: Password changed successfully
@@ -212,15 +231,16 @@ paths:
               properties:
                 username:
                   type: string
-                  minLength: 3
-                  maxLength: 50
+                  pattern: '^[a-zA-Z][a-zA-Z0-9_-]{2,31}$'
                 email:
                   type: string
                   format: email
+                  maxLength: 255
                 password:
                   type: string
                   format: password
-                  minLength: 8
+                  minLength: 12
+                  description: Uppercase, lowercase, digit and special character needed; at most 72 bytes
                 role:
                   type: string
                   enum: [admin, operator, viewer]
@@ -270,7 +290,7 @@ paths:
     put:
       tags: [Users]
       summary: Update user
-      description: Update user (admin or self, role change admin only)
+      description: Admin or self. Fields left out stay as they are.
       parameters:
         - $ref: '#/components/parameters/UserID'
       requestBody:
@@ -286,7 +306,7 @@ paths:
                 role:
                   type: string
                   enum: [admin, operator, viewer]
-                  description: Admin only
+                  description: Admin only, and not for the own account
       responses:
         '200':
           description: User updated
@@ -311,7 +331,7 @@ paths:
     delete:
       tags: [Users]
       summary: Delete user
-      description: Delete user (admin only)
+      description: Admin only, and not for the own account
       parameters:
         - $ref: '#/components/parameters/UserID'
       responses:
@@ -347,7 +367,8 @@ paths:
                 password:
                   type: string
                   format: password
-                  minLength: 8
+                  minLength: 12
+                  description: Uppercase, lowercase, digit and special character needed; at most 72 bytes
       responses:
         '204':
           description: Password reset successfully, all sessions invalidated
@@ -383,9 +404,9 @@ paths:
       tags: [Logs]
       summary: Query logs
       description: |
-        Query logs with filters and pagination. Entries with equal sort values are ordered by id.
-        The window from start to end is limited by `api.max_query_range` (default 7 days).
-        A query that needs too much memory is answered with 400; narrow the time range or filter.
+        Entries with equal sort values are ordered by id.
+        The window from start to end is limited by `api.max_query_range` (default 7 days); a longer one
+        is answered with 400. So is a query that needs too much memory: narrow the time range or filter.
       parameters:
         - name: start
           in: query
@@ -406,11 +427,12 @@ paths:
           in: query
           schema:
             type: string
+        - $ref: '#/components/parameters/Project'
         - name: level
           in: query
           schema:
             type: string
-            enum: [debug, info, warning, error, fatal]
+            enum: [debug, info, warning, error, fatal, unknown]
         - name: levels
           in: query
           schema:
@@ -421,6 +443,7 @@ paths:
           in: query
           schema:
             type: string
+            enum: [nginx, apache, magento, prestashop, wordpress, woocommerce, shopware, php, unknown]
         - name: source
           in: query
           schema:
@@ -433,13 +456,16 @@ paths:
           in: query
           schema:
             type: string
-          description: Message search query
-        - name: search_mode
+          description: Text to find in the message, case-sensitive
+        - $ref: '#/components/parameters/SearchMode'
+        - name: filter
           in: query
           schema:
             type: string
-            enum: [token, substring, phrase]
-            default: token
+            maxLength: 1000
+          description: |
+            Filter expression. With it, `agent_id`, `level`, `levels`, `type`, `source`, `file_path` and `q` have no effect.
+          example: 'level in ["error", "fatal"] and message contains "timeout"'
         - name: page
           in: query
           schema:
@@ -479,12 +505,18 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NoProjectAccess'
+        '503':
+          $ref: '#/components/responses/NoLogStorage'
+        '504':
+          $ref: '#/components/responses/Timeout'
 
   /api/v1/logs/stats:
     get:
       tags: [Logs]
       summary: Get log statistics
-      description: Retrieve aggregated log statistics
+      description: The window is limited as for `/api/v1/logs`
       parameters:
         - name: start
           in: query
@@ -505,6 +537,8 @@ paths:
           in: query
           schema:
             type: string
+            enum: [nginx, apache, magento, prestashop, wordpress, woocommerce, shopware, php, unknown]
+        - $ref: '#/components/parameters/Project'
         - name: interval
           in: query
           schema:
@@ -525,19 +559,27 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NoProjectAccess'
+        '503':
+          $ref: '#/components/responses/NoLogStorage'
+        '504':
+          $ref: '#/components/responses/Timeout'
 
   /api/v1/logs/stream:
     get:
       tags: [Logs]
       summary: Stream logs via SSE
-      description: Server-Sent Events stream of matching logs
+      description: |
+        Server-Sent Events. `log` carries an entry as in `/api/v1/logs`, `heartbeat` comes every 15 seconds,
+        `error` carries a code and a message, `close` ends a stream after `api.stream_max_duration` (default 30 minutes).
       parameters:
         - name: start
           in: query
           schema:
             type: string
             format: date-time
-          description: Start time (default last 5 minutes)
+          description: Start time (default 5 minutes ago, at most `api.max_query_range` ago)
         - name: agent_id
           in: query
           schema:
@@ -554,6 +596,7 @@ paths:
           in: query
           schema:
             type: string
+            enum: [nginx, apache, magento, prestashop, wordpress, woocommerce, shopware, php, unknown]
         - name: source
           in: query
           schema:
@@ -562,12 +605,8 @@ paths:
           in: query
           schema:
             type: string
-        - name: search_mode
-          in: query
-          schema:
-            type: string
-            enum: [token, substring, phrase]
-            default: token
+        - $ref: '#/components/parameters/SearchMode'
+        - $ref: '#/components/parameters/Project'
       responses:
         '200':
           description: SSE stream
@@ -579,187 +618,70 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
-
-  # ==================== Alerts ====================
-  /api/v1/alerts:
-    get:
-      tags: [Alerts]
-      summary: List alerts
-      description: List all alert rules
-      parameters:
-        - name: project_id
-          in: query
-          schema:
-            type: string
-          description: Filter by project
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '200':
-          description: List of alerts
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/Alert'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-    post:
-      tags: [Alerts]
-      summary: Create alert
-      description: Create new alert rule (admin/operator)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AlertCreate'
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '201':
-          description: Alert created
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/Alert'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/NoProjectAccess'
+        '503':
+          $ref: '#/components/responses/NoLogStorage'
 
-  /api/v1/alerts/history:
+  /api/v1/logs/{id}/context:
     get:
-      tags: [Alerts]
-      summary: Get alert history
-      description: Retrieve alert trigger history with pagination
+      tags: [Logs]
+      summary: Get the entries around an entry
+      description: Entries of the same agent and project, at most one hour before and after
       parameters:
-        - name: alert_id
-          in: query
+        - name: id
+          in: path
+          required: true
           schema:
             type: string
-        - name: project_id
-          in: query
-          schema:
-            type: string
-        - name: page
+            format: uuid
+        - name: before
           in: query
           schema:
             type: integer
-            minimum: 1
-            default: 1
-        - name: per_page
+            default: 10
+            maximum: 50
+        - name: after
           in: query
           schema:
             type: integer
-            minimum: 1
-            maximum: 100
-            default: 50
+            default: 10
+            maximum: 50
+        - name: before_cursor
+          in: query
+          schema:
+            type: string
+          description: "`before_cursor` of the last answer, for older entries"
+        - name: after_cursor
+          in: query
+          schema:
+            type: string
+          description: "`after_cursor` of the last answer, for newer entries"
       responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
         '200':
-          description: Alert history
+          description: The entry and its neighbours
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   data:
-                    $ref: '#/components/schemas/AlertHistoryList'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-  /api/v1/alerts/{id}:
-    get:
-      tags: [Alerts]
-      summary: Get alert by ID
-      parameters:
-        - $ref: '#/components/parameters/AlertID'
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '200':
-          description: Alert details
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/Alert'
+                    $ref: '#/components/schemas/ContextResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-
-    put:
-      tags: [Alerts]
-      summary: Update alert
-      description: Update alert rule (admin/operator)
-      parameters:
-        - $ref: '#/components/parameters/AlertID'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AlertUpdate'
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '200':
-          description: Alert updated
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/Alert'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-    delete:
-      tags: [Alerts]
-      summary: Delete alert
-      description: Delete alert rule (admin only)
-      parameters:
-        - $ref: '#/components/parameters/AlertID'
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '204':
-          description: Alert deleted
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/NoLogStorage'
+        '504':
+          $ref: '#/components/responses/Timeout'
 
   # ==================== Projects ====================
   /api/v1/projects:
     get:
       tags: [Projects]
       summary: List projects
-      description: List all projects (admin sees all, others see assigned)
+      description: Admins get all projects, others their own
       responses:
         '200':
           description: List of projects
@@ -789,7 +711,7 @@ paths:
               properties:
                 name:
                   type: string
-                  minLength: 3
+                  minLength: 1
                   maxLength: 100
                 description:
                   type: string
@@ -830,13 +752,15 @@ paths:
                     $ref: '#/components/schemas/Project'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NoProjectAccess'
         '404':
           $ref: '#/components/responses/NotFound'
 
     put:
       tags: [Projects]
       summary: Update project
-      description: Update project (admin only)
+      description: Admin only. Fields left out or empty stay as they are.
       parameters:
         - $ref: '#/components/parameters/ProjectID'
       requestBody:
@@ -874,7 +798,7 @@ paths:
     delete:
       tags: [Projects]
       summary: Delete project
-      description: Delete project (admin only)
+      description: Admin only. Also deletes the stored entries of the project.
       parameters:
         - $ref: '#/components/parameters/ProjectID'
       responses:
@@ -907,6 +831,8 @@ paths:
                       $ref: '#/components/schemas/ProjectUser'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/NoProjectAccess'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -965,6 +891,96 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/projects/{id}/logs/count:
+    get:
+      tags: [Projects]
+      summary: Count the entries of a project
+      description: Admin only
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      responses:
+        '200':
+          description: Number of stored entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      project_id:
+                        type: string
+                      count:
+                        type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: Log storage is switched off (`LOG_STORAGE_NOT_CONFIGURED`) or cannot be reached (`LOG_STORAGE_UNAVAILABLE`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/projects/{id}/logs/erase:
+    post:
+      tags: [Projects]
+      summary: Count or delete the entries that contain a text
+      description: |
+        Admin only. Looks for the text in the message, raw line, URI, fields and labels, in any case.
+        Without `confirm` it only counts. Deleted entries can't be brought back.
+      parameters:
+        - $ref: '#/components/parameters/ProjectID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                confirm:
+                  type: boolean
+                  default: false
+                  description: true deletes the entries
+      responses:
+        '200':
+          description: Number of matching and deleted entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      project_id:
+                        type: string
+                      text:
+                        type: string
+                      matching:
+                        type: integer
+                      deleted:
+                        type: integer
+                      confirmed:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/NoLogStorage'
 
   # ==================== Agents ====================
   /api/v1/agents:
@@ -1123,172 +1139,6 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
-  # ==================== Connections ====================
-  /api/v1/connections:
-    get:
-      tags: [Connections]
-      summary: List connections
-      parameters:
-        - name: project_id
-          in: query
-          schema:
-            type: string
-          description: Filter by project
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '200':
-          description: List of connections
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/Connection'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
-    post:
-      tags: [Connections]
-      summary: Create connection
-      description: Create new connection (admin only)
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ConnectionCreate'
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '201':
-          description: Connection created
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/Connection'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '409':
-          $ref: '#/components/responses/Conflict'
-
-  /api/v1/connections/{id}:
-    get:
-      tags: [Connections]
-      summary: Get connection by ID
-      parameters:
-        - $ref: '#/components/parameters/ConnectionID'
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '200':
-          description: Connection details
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/Connection'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-    put:
-      tags: [Connections]
-      summary: Update connection
-      description: Update connection (admin only)
-      parameters:
-        - $ref: '#/components/parameters/ConnectionID'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ConnectionUpdate'
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '200':
-          description: Connection updated
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/Connection'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-
-    delete:
-      tags: [Connections]
-      summary: Delete connection
-      description: Delete connection (admin only)
-      parameters:
-        - $ref: '#/components/parameters/ConnectionID'
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '204':
-          description: Connection deleted
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /api/v1/connections/{id}/test:
-    post:
-      tags: [Connections]
-      summary: Test connection
-      description: Test SSH connection (admin only)
-      parameters:
-        - $ref: '#/components/parameters/ConnectionID'
-      responses:
-        '501':
-          $ref: '#/components/responses/NotAvailable'
-        '200':
-          description: Test result
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    type: object
-                    properties:
-                      success:
-                        type: boolean
-                      message:
-                        type: string
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
   # ==================== Health ====================
   /health:
     get:
@@ -1324,13 +1174,13 @@ paths:
                 properties:
                   status:
                     type: string
-                    example: ok
+                    example: live
 
   /health/ready:
     get:
       tags: [Health]
       summary: Readiness probe
-      description: Readiness check - returns 200 if ready to serve traffic
+      description: Checks the databases the server uses
       security: []
       responses:
         '200':
@@ -1338,11 +1188,13 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: string
-                    example: ok
+                $ref: '#/components/schemas/Readiness'
+        '503':
+          description: A check failed, status is `not_ready`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Readiness'
 
 components:
   securitySchemes:
@@ -1360,21 +1212,22 @@ components:
       schema:
         type: string
         format: uuid
-    AlertID:
-      name: id
-      in: path
-      required: true
+    Project:
+      name: project_id
+      in: query
       schema:
         type: string
-        format: uuid
+      description: Only entries of this project; 403 when the account has no access to it
+    SearchMode:
+      name: search_mode
+      in: query
+      schema:
+        type: string
+        enum: [token, substring, phrase]
+        default: token
+      description: |
+        How `q` is matched: `token` one whole word, `phrase` all its words in any order, `substring` any part of the text
     ProjectID:
-      name: id
-      in: path
-      required: true
-      schema:
-        type: string
-        format: uuid
-    ConnectionID:
       name: id
       in: path
       required: true
@@ -1446,18 +1299,28 @@ components:
       properties:
         id:
           type: string
+          format: uuid
+          description: Stays the same between reads
+        project_id:
+          type: string
+          description: Left out when the entry belongs to no project
         timestamp:
           type: string
           format: date-time
+          description: Without fractions of a second
         level:
           type: string
-          enum: [debug, info, warning, error, fatal]
+          enum: [debug, info, warning, error, fatal, unknown]
+          description: unknown when the line has no level or could not be parsed
         message:
           type: string
         source:
           type: string
+          description: Name of the source in the agent's settings
         type:
           type: string
+          enum: [nginx, apache, magento, prestashop, wordpress, woocommerce, shopware, php, unknown]
+          description: unknown for formats of your own
         agent_id:
           type: string
         file_path:
@@ -1467,6 +1330,9 @@ components:
         fields:
           type: object
           additionalProperties: true
+          description: |
+            What the parser found, different for each format (docs/guides/log-formats).
+            `stack_trace` holds the further lines of an entry, at most 64 KiB.
         labels:
           type: object
           additionalProperties:
@@ -1499,6 +1365,7 @@ components:
       properties:
         error_rates:
           type: object
+          description: error_rate is (error_count + fatal_count) / total_logs, from 0 to 1
           properties:
             total_logs:
               type: integer
@@ -1513,6 +1380,7 @@ components:
               format: float
         top_sources:
           type: array
+          description: The 10 sources with the most entries. error_count includes fatal.
           items:
             type: object
             properties:
@@ -1524,6 +1392,7 @@ components:
                 type: integer
         volume:
           type: array
+          description: error_count includes fatal
           items:
             type: object
             properties:
@@ -1555,153 +1424,41 @@ components:
                   count:
                     type: integer
 
-    # Alert schemas
-    Alert:
+    ContextResponse:
       type: object
       properties:
-        id:
-          type: string
-          format: uuid
-        name:
-          type: string
-        description:
-          type: string
-        type:
-          type: string
-          enum: [error_rate, log_match, threshold]
-        condition:
-          type: string
-          description: Alert condition expression
-        severity:
-          type: string
-          enum: [info, warning, critical]
-        window:
-          type: string
-          description: Time window duration (e.g., "5m", "1h")
-        cooldown:
-          type: string
-          description: Cooldown duration (e.g., "10m", "1h")
-        notify:
+        target:
+          $ref: '#/components/schemas/Log'
+        before:
           type: array
           items:
-            type: string
-          description: Notification channel names
-        enabled:
+            $ref: '#/components/schemas/Log'
+        after:
+          type: array
+          items:
+            $ref: '#/components/schemas/Log'
+        has_more_before:
           type: boolean
-        project_id:
-          type: string
-          format: uuid
-        created_at:
-          type: string
-          format: date-time
-        updated_at:
-          type: string
-          format: date-time
-
-    AlertCreate:
-      type: object
-      required: [name, type, condition, severity, window, cooldown, enabled]
-      properties:
-        name:
-          type: string
-          minLength: 3
-          maxLength: 100
-        description:
-          type: string
-        type:
-          type: string
-          enum: [error_rate, log_match, threshold]
-        condition:
-          type: string
-        severity:
-          type: string
-          enum: [info, warning, critical]
-        window:
-          type: string
-          example: "5m"
-        cooldown:
-          type: string
-          example: "10m"
-        notify:
-          type: array
-          items:
-            type: string
-          default: []
-        enabled:
+        has_more_after:
           type: boolean
-        project_id:
+        before_cursor:
           type: string
-          format: uuid
+        after_cursor:
+          type: string
 
-    AlertUpdate:
+    Readiness:
       type: object
       properties:
-        name:
+        status:
           type: string
-        description:
-          type: string
-        type:
-          type: string
-          enum: [error_rate, log_match, threshold]
-        condition:
-          type: string
-        severity:
-          type: string
-          enum: [info, warning, critical]
-        window:
-          type: string
-        cooldown:
-          type: string
-        notify:
-          type: array
-          items:
+          enum: [ready, not_ready]
+        checks:
+          type: object
+          additionalProperties:
             type: string
-        enabled:
-          type: boolean
-        project_id:
-          type: string
-
-    AlertHistory:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-        alert_id:
-          type: string
-          format: uuid
-        alert_name:
-          type: string
-        severity:
-          type: string
-          enum: [info, warning, critical]
-        message:
-          type: string
-        matched_logs:
-          type: integer
-        notified_at:
-          type: string
-          format: date-time
-        project_id:
-          type: string
-          format: uuid
-        created_at:
-          type: string
-          format: date-time
-
-    AlertHistoryList:
-      type: object
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/AlertHistory'
-        total:
-          type: integer
-        page:
-          type: integer
-        per_page:
-          type: integer
+          example:
+            sqlite: ok
+            clickhouse: ok
 
     # Project schemas
     Project:
@@ -1736,80 +1493,6 @@ components:
           type: string
           enum: [admin, operator, viewer]
 
-    # Connection schemas
-    Connection:
-      type: object
-      properties:
-        id:
-          type: string
-          format: uuid
-        name:
-          type: string
-        type:
-          type: string
-          enum: [ssh]
-        host:
-          type: string
-        port:
-          type: integer
-        user:
-          type: string
-        status:
-          type: string
-          enum: [unknown, connected, disconnected, error]
-        last_tested_at:
-          type: string
-          format: date-time
-          nullable: true
-        project_id:
-          type: string
-          format: uuid
-        created_at:
-          type: string
-          format: date-time
-        updated_at:
-          type: string
-          format: date-time
-
-    ConnectionCreate:
-      type: object
-      required: [name, type, host, user]
-      properties:
-        name:
-          type: string
-          minLength: 3
-          maxLength: 100
-        type:
-          type: string
-          enum: [ssh]
-        host:
-          type: string
-          description: Hostname or IP address
-        port:
-          type: integer
-          default: 22
-          minimum: 1
-          maximum: 65535
-        user:
-          type: string
-        project_id:
-          type: string
-          format: uuid
-
-    ConnectionUpdate:
-      type: object
-      properties:
-        name:
-          type: string
-        host:
-          type: string
-        port:
-          type: integer
-        user:
-          type: string
-        project_id:
-          type: string
-
     # Error schemas
     Error:
       type: object
@@ -1827,18 +1510,16 @@ components:
                 - NOT_FOUND
                 - CONFLICT
                 - ACCOUNT_LOCKED
+                - RATE_LIMITED
+                - NOT_AVAILABLE
+                - TIMEOUT
+                - LOG_STORAGE_NOT_CONFIGURED
+                - LOG_STORAGE_UNAVAILABLE
                 - INTERNAL_ERROR
             message:
               type: string
 
   responses:
-    NotAvailable:
-      description: The function is not available in this version
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-
     BadRequest:
       description: Bad request
       content:
@@ -1894,13 +1575,35 @@ components:
               code: CONFLICT
               message: resource already exists
 
-    AccountLocked:
-      description: Account locked
+    NoProjectAccess:
+      description: The account has no access to this project
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           example:
             error:
-              code: ACCOUNT_LOCKED
-              message: account temporarily locked due to too many failed attempts
+              code: FORBIDDEN
+              message: no access to project
+
+    NoLogStorage:
+      description: The server runs without log storage
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: log storage not configured
+
+    Timeout:
+      description: The query took longer than `api.query_timeout` (default 10 seconds)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: TIMEOUT
+              message: request timed out

@@ -1,253 +1,191 @@
-# BlazeLog Configuration Reference
+# Configuration Reference
+
+The server and the agent each read one YAML file, named with `-c`. The Docker install uses `deployments/docker/config/server.yaml` and `agent.yaml`; examples for an install without Docker are `configs/server.yaml` and `configs/agent.yaml`. Changes count after a restart.
+
+At start both programs log every key in the file that they do not know or do not use. Durations are written like `30s`, `15m` or `168h`; there is no unit for days.
+
+- [Environment variables](#environment-variables)
+- [Server](#server): [log retention](#log-retention), [login and request limits](#login-and-request-limits)
+- [Agent](#agent): [source types](#source-types), [time zones](#time-zones), [how files are read](#how-files-are-read)
 
 ## Environment Variables
 
-See [Secrets](DEPLOYMENT.md#secrets) for the variables the server needs, their rules and how to make good values.
+The secrets of the server, their rules and how to make good values: [Secrets](DEPLOYMENT.md#secrets). Variables of the Docker install: [Settings and data](DEPLOYMENT.md#settings-and-data).
 
-| Optional variable | Description | Default |
-|-------------------|-------------|---------|
-| `BLAZELOG_WEB_UI_ENABLED` | Enable Web UI (`true`/`false`) | `true` |
+| Variable | Read by | Meaning |
+|----------|---------|---------|
+| `BLAZELOG_WEB_UI_ENABLED` | server | `false` turns the web UI off: its pages answer 404, the API and `/health` stay. Any other value leaves it on |
+| `BLAZELOG_AGENT_KEY` | agent | The agent's key, used without `agent.key_file` |
 
-### Disabling Web UI
+Variables of the command line tool: [CLI](CLI.md).
 
-To run BlazeLog in API-only mode (for security or CLI-only deployments):
+## Server
 
-```bash
-export BLAZELOG_WEB_UI_ENABLED=false
-./blazelog-server
-```
-
-When disabled:
-- All `/api/v1/*` endpoints remain available
-- Web UI routes return 404
-- CLI management still works via `blazectl`
-
----
-
-## Server Configuration
-
-Location: `/etc/blazelog/server.yaml`
-
-### Full Reference
+Every key, with its default unless the comment says otherwise. The example files set some of them differently.
 
 ```yaml
-# Server network settings
 server:
-  # gRPC listen address for agent connections
-  grpc_address: ":9443"  # default
+  grpc_address: ":9443"  # agents
+  http_address: ":8080"  # API and web UI
 
-  # HTTP listen address for REST API and Web UI
-  http_address: ":8080"  # default
+  # Encryption is required. true allows to turn off tls and http_tls, for a trial on one machine only
+  allow_insecure: false
 
-  # Allow running without encryption (trial on one machine only)
-  allow_insecure: false  # default
-
-  # HTTPS configuration for HTTP API
-  http_tls:
-    enabled: true  # required unless allow_insecure is true
-    cert_file: "/etc/blazelog/certs/web.crt"
-    key_file: "/etc/blazelog/certs/web.key"
-
-  # TLS/mTLS configuration
+  # Connections of the agents. Default: off, so it must be set
   tls:
-    # Enable mTLS
-    enabled: true  # required unless allow_insecure is true
-
-    # Server certificate
-    cert_file: "/etc/blazelog/certs/server.crt"
-
-    # Server private key
-    key_file: "/etc/blazelog/certs/server.key"
-
-    # CA certificate for client verification
+    enabled: true
+    cert_file: "/etc/blazelog/certs/server.crt"  # no default
+    key_file: "/etc/blazelog/certs/server.key"   # no default
+    # CA of the agents' certificates. Empty (default): agents show no certificate, only their key
     client_ca_file: "/etc/blazelog/certs/ca.crt"
 
+  # HTTPS of the API and web UI. Default: off, so it must be set
+  http_tls:
+    enabled: true
+    cert_file: "/etc/blazelog/certs/web.crt"  # no default
+    key_file: "/etc/blazelog/certs/web.key"   # no default
+
 api:
-  # Maximum query range for /api/v1/logs and /api/v1/logs/stats,
-  # and how far back start may lie for /api/v1/logs/stream
+  # Longest time range of a query or its statistics, and how far back a live stream may start
   max_query_range: "168h"
+  query_timeout: "10s"          # for each query of the log database
+  stream_max_duration: "30m"    # a live stream ends after this time
+  stream_poll_interval: "1s"    # how often a live stream looks for new entries
 
-  # Timeout for storage-backed queries
-  query_timeout: "10s"
-
-  # Maximum SSE stream duration for /api/v1/logs/stream
-  stream_max_duration: "30m"
-
-  # SSE poll interval
-  stream_poll_interval: "1s"
-
-# Metrics endpoint configuration
 metrics:
-  # Enable Prometheus metrics (default: true)
   enabled: true
+  address: ":9090"  # plain HTTP without login: limit it to this machine with "127.0.0.1:9090"
 
-  # Metrics server address (separate from main API)
-  address: ":9090"  # default
-
-# SQLite database (metadata, users, connections)
+# SQLite file with users, projects and agents. It is not encrypted, see SECURITY.md
 database:
-  # Database file path
-  path: "./data/blazelog.db"  # default
-
-# ClickHouse log storage
-clickhouse:
-  enabled: true
-  addresses:
-    - "localhost:9000"
-  database: "blazelog"
-  username: "blazelog"
-  password_env: "CLICKHOUSE_PASSWORD"
-  batch_size: 1000
-  flush_interval: "5s"
-  max_buffer_size: 100000
-  # Log retention in days (default: 30). Applied on every server start to `logs`
-  # and its summary views. Lowering retention_days deletes older logs; the server
-  # logs every TTL change at startup. The shipped production settings had 90 days before:
-  # set that explicitly to keep logs longer.
-  retention_days: 30
-
-# Authentication settings
-auth:
-  # JWT secret environment variable name
-  jwt_secret_env: "BLAZELOG_JWT_SECRET"
-
-  # CSRF secret environment variable name (Web UI)
-  csrf_secret_env: "BLAZELOG_CSRF_SECRET"
-
-  # Access token TTL (default: 15m)
-  access_token_ttl: "15m"
-
-  # Refresh token TTL (default: 168h / 7 days)
-  refresh_token_ttl: "168h"
-
-  # Login rate limit per IP (default: 5/15m)
-  rate_limit_per_ip: 5
-
-  # API rate limit per user (default: 100/min)
-  rate_limit_per_user: 100
-
-  # Failed attempts before lockout (default: 5)
-  lockout_threshold: 5
-
-  # Lockout duration (default: 30m)
-  lockout_duration: "30m"
-
-  # Session cookies only over HTTPS. Always on with http_tls, set it behind an HTTPS proxy
-  use_secure_cookies: false
+  path: "./data/blazelog.db"
 
 # Log storage
 clickhouse:
+  # Default: false. Without ClickHouse the server stores no logs: what agents send is lost
   enabled: true
   addresses: ["localhost:9000"]
   database: "blazelog"
-  username: "blazelog"
-  password_env: "CLICKHOUSE_PASSWORD"
-  retention_days: 30
+  username: "blazelog"                 # default: "default"
+  password_env: "CLICKHOUSE_PASSWORD"  # variable with the password, no default
+  # password: ""                       # the password itself, used without password_env
+  max_open_conns: 5
+  batch_size: 1000         # waiting entries that start an insert, at most 10000
+  flush_interval: "5s"     # longest wait before an insert. Keep it under 1 minute, agents wait 2 for an answer
+  # Entries waiting in memory. At the limit agents are asked to send again later.
+  # At least 15000; better 15000 for each agent
+  max_buffer_size: 100000
+  retention_days: 30       # older logs are deleted, see "Log Retention" below
+
+auth:
+  jwt_secret_env: "BLAZELOG_JWT_SECRET"    # names of the variables with the secrets
+  csrf_secret_env: "BLAZELOG_CSRF_SECRET"
+  access_token_ttl: "15m"
+  refresh_token_ttl: "168h"
+  rate_limit_per_ip: 5       # see "Login and Request Limits" below
+  rate_limit_per_user: 100
+  lockout_threshold: 5
+  lockout_duration: "30m"
+  # Addresses or networks of proxies in front of the server. Their X-Forwarded-For, X-Real-IP
+  # and X-Forwarded-Proto headers are believed, those of others are not
+  trusted_proxies: []
+  # Cookies only over HTTPS. Always on with http_tls. When a proxy ends HTTPS: set it, name the
+  # proxy in trusted_proxies and let it send "X-Forwarded-Proto: https"
+  use_secure_cookies: false
 ```
 
-At start the server and the agent log every key in the file that they do not know or do not use.
+### Log Retention
 
----
+`clickhouse.retention_days` is the age in days at which logs are deleted, 30 by default. The server applies it to all stored logs, not only new ones, at every start, and logs each change. **A lower value deletes the older logs for good.**
 
-## Agent Configuration
+**Updating an older install:** its production settings kept logs for 90 days, the ones shipped now keep 30, so the first start of the new version deletes everything older than 30 days. To keep it, set `retention_days: 90` **before** that start.
 
-Location: `/etc/blazelog/agent.yaml`
+ClickHouse deletes in the background, so old entries can stay visible for some time.
 
-### Full Reference
+### Login and Request Limits
+
+| Key | Default | Shipped configs | Counts |
+|-----|---------|-----------------|--------|
+| `rate_limit_per_ip` | 5 | 100 | Calls of `/api/v1/auth/login` and `/refresh` from one address in 15 minutes |
+| `rate_limit_per_user` | 100 | 1000 | All other API calls of one user in a minute, those of the web UI included |
+| `lockout_threshold` | 5 | 5 | Failed logins to the API before the account is locked |
+| `lockout_duration` | 30m | 15m | How long it stays locked |
+
+The login page of the web UI always locks after 5 failed logins for 15 minutes. A restart of the server ends every lock.
+
+## Agent
+
+Every key, with its default unless the comment says otherwise.
 
 ```yaml
-# Server connection
 server:
-  # BlazeLog server address (host:port)
-  address: "localhost:9443"
-
-  # TLS configuration
+  address: "logs.example.com:9443"  # host:port, no default
   tls:
-    # Enable mTLS, false only for a trial on one machine
-    enabled: true  # default
-
-    # Agent certificate
+    enabled: true  # false only for a trial on one machine
+    ca_file: "/etc/blazelog/certs/ca.crt"  # CA of the server's certificate, no default
+    # The agent's certificate. No default; needed when the server has a client_ca_file
     cert_file: "/etc/blazelog/certs/agent.crt"
-
-    # Agent private key
     key_file: "/etc/blazelog/certs/agent.key"
+    insecure_skip_verify: false  # true: accept any server certificate, for a trial only
 
-    # CA certificate for server verification
-    ca_file: "/etc/blazelog/certs/ca.crt"
-
-    # Skip server certificate verification (dev only!)
-    insecure_skip_verify: false
-
-# Agent settings
 agent:
-  # Unique ID of the agent. If empty, one is made at the first start and kept in
-  # buffer_dir. Do not change it: entries read again after a crash are recognized by it.
+  # Unique ID. If empty, one is made at the first start and kept in buffer_dir.
+  # Do not change it: entries read again after a crash are recognized by it.
   id: ""
-
-  # Agent name (defaults to hostname)
-  name: "my-server"
-
-  # File with the agent's key, from "blazectl agent create".
-  # Without it, the variable BLAZELOG_AGENT_KEY is used.
+  name: ""  # empty: host name
+  # File with the agent's key, see DEPLOYMENT.md, "Agents". No default: BLAZELOG_AGENT_KEY is used
   key_file: "/etc/blazelog/certs/blazelog-key"
+  # ID of the project of all sources that name none. Not needed when the agent has one project
+  project_id: ""
+  batch_size: 100     # entries sent at once, at most 100
+  flush_interval: 1s  # longest wait before entries are written to disk and sent
 
-  # ID of the project of all sources that name none.
-  # Not needed when the agent has one project.
-  # project_id: ""
-
-  # Entries per batch, 1 to 100
-  batch_size: 100  # default
-
-  # Longest wait before entries are written to disk and sent
-  flush_interval: 1s  # default
-
-# Entries stay here until the server has stored them
+# Entries stay on disk until the server has stored them
 reliability:
-  # Holds the entries, the read positions and the generated agent ID
-  # and belongs to one agent. Give an absolute path. Default: .blazelog/buffer in the home directory
+  # Holds the entries, the read positions and the generated ID, and belongs to one agent.
+  # Give an absolute path. Default: .blazelog/buffer in the home directory
   buffer_dir: "/var/lib/blazelog/buffer"
-
   # Entries waiting for the server. When this is reached, nothing is dropped: reading waits.
-  # Counts for each project of the agent. Plan three times this size of free disk for each, at least 50 MB: the file is rewritten now and then
-  buffer_max_size: "100MB"  # default
+  # Counts for each project of the agent. Plan three times this size of free disk for each,
+  # at least 50 MB: the file is rewritten now and then
+  buffer_max_size: "100MB"  # B, KB, MB or GB
+  heartbeat_interval: 15s   # how often the agent sends its status
+  reconnect_initial: 1s     # wait before the first new attempt to connect
+  reconnect_max: 30s        # longest wait between attempts
 
-# Personal data masking (enabled by default before entries touch disk).
-# What was masked cannot be brought back.
+# Personal data is masked before entries touch the disk, see SECURITY.md
 masking:
-  enabled: true  # default
-  patterns:
-    # Optional custom patterns applied after built-in rules
+  enabled: true
+  patterns:  # your own, applied after the built-in rules. Default: none
     - name: "tax-id"
       pattern: '\bNIP-\d{10}\b'
-      replacement: "[nip]"  # defaults to [secret]
+      replacement: "[nip]"  # default: [secret]
 
-# Log sources to collect
+# Your own log formats, see guides/log-formats/custom.md. Default: none
+parsers: []
+
+# At least one. name, type and path are required
 sources:
-  # Nginx logs
   - name: "nginx-access"
     type: "nginx"
     path: "/var/log/nginx/access.log"
-    follow: true
-    # masking: false  # explicitly disable masking for this source only
+    # masking: false  # not for this source
 
   - name: "nginx-error"
     type: "nginx-error"
     path: "/var/log/nginx/error.log"
-    follow: true
-    timezone: "Europe/Warsaw"  # zone of times that do not name one (default: UTC)
+    timezone: "Europe/Warsaw"  # zone of times that do not name one. Default: UTC
 
   # A path pattern: new files, such as one per day, are picked up while running
   - name: "prestashop"
     type: "prestashop"
     path: "/var/www/prestashop/var/logs/*.log"
-    start_at: "end"  # first start only: "end" (default) or "beginning"
+    start_at: "end"   # first start only: "end" (default) or "beginning"
     # project_id: ""  # ID of this source's project, when the agent has several
 
-# Labels for categorization
+# Added to every entry. Default: none
 labels:
   environment: "production"
-  project: "my-project"
-  team: "ops"
 ```
 
 ### Source Types
@@ -340,112 +278,12 @@ text is cut at a character and ends with `[cut by blazelog: N bytes left out]`. 
 are not valid UTF-8 are replaced with `�`.
 
 **Lines that are not understood** are kept with level `unknown` and their raw text. The
-agent logs their number per source, and sends it with its status. The server does not show
-it yet.
-
----
-
-## Log Source Types
-
-| Type | Description | Examples |
-|------|-------------|----------|
-| `nginx` | Nginx access/error logs | combined, common, error |
-| `apache` | Apache httpd logs | access, error |
-| `magento` | Magento 2 logs | system.log, exception.log |
-| `prestashop` | PrestaShop logs | var/logs/*.log |
-| `wordpress` | WordPress debug logs | debug.log |
-| `auto` | Auto-detect format | Any log type |
-
----
-
-## TLS/mTLS Setup
-
-### Certificate Generation
-
-```bash
-# deployments/docker/setup.sh does this for the Docker install.
-blazelog ca init --output-dir ca
-blazelog cert server --ca-dir ca --name server --out server --hosts server.example.com,10.0.0.1
-blazelog cert server --ca-dir ca --name web --out server --hosts server.example.com,10.0.0.1
-blazelog cert agent --ca-dir ca --name agent --out agent
-```
-
-### Certificate Files
-
-| File | Purpose | Location |
-|------|---------|----------|
-| `ca.crt` | CA certificate | All nodes |
-| `server.crt` | Server certificate | Server only |
-| `server.key` | Server private key | Server only |
-| `agent.crt` | Agent certificate | Agent only |
-| `agent.key` | Agent private key | Agent only |
-
-### TLS Versions
-
-BlazeLog enforces TLS 1.3 minimum for all connections.
-
----
-
-## Rate Limiting
-
-Built-in rate limiting is enabled by default:
-
-| Endpoint | Limit | Window |
-|----------|-------|--------|
-| `/api/auth/login` | 5 attempts | 15 minutes |
-| `/api/auth/login` (failed) | Lockout after 5 failures | 30 minutes |
-| API endpoints | 100 requests | per minute |
-
----
-
-## Storage Backends
-
-### SQLite (Default)
-
-```yaml
-database:
-  path: "./data/blazelog.db"
-```
-
-- Used for: metadata, users, connections, tokens
-- Good for: development, small deployments
-- The file is not encrypted; see [Encryption at Rest](SECURITY.md#encryption-at-rest)
-
-### ClickHouse (Production)
-
-Part of the Docker Compose install. For your own ClickHouse:
-
-```yaml
-clickhouse:
-  enabled: true
-  addresses: ["localhost:9000"]
-  database: "blazelog"
-  username: "blazelog"
-  password_env: "CLICKHOUSE_PASSWORD"
-
-  # Waiting entries that start an insert (default: 1000, at most 10000)
-  batch_size: 1000
-
-  # Longest wait before an insert. Keep it under 1 minute, agents wait 2 for an answer
-  flush_interval: "5s"  # default
-
-  # Entries waiting in memory; at the limit agents are asked to send again
-  # later. Older agents cannot do that: their oldest entries are dropped. At least 15000;
-  # better 15000 for each agent
-  max_buffer_size: 100000  # default
-```
-
-- Used for: log storage, high-volume queries
-- Good for: production, large-scale deployments
-
----
+agent logs their number per source.
 
 ## See Also
 
-- [CLI Reference](CLI.md) - Full CLI command documentation
-- [Alert Rules Reference](guides/alerts.md) - Alert configuration details
-- [Notification Setup](guides/notifications.md) - Email/Slack/Teams configuration
-- [Log Formats](guides/log-formats/README.md) - Supported log formats
-- [mTLS Guide](guides/mtls.md) - Certificate configuration
-- [Deployment Guide](DEPLOYMENT.md) - Installation and deployment
-- [Troubleshooting](TROUBLESHOOTING.md) - Common issues
+- [Deployment Guide](DEPLOYMENT.md): installation, agents, backup, upgrades
+- [mTLS Guide](guides/mtls.md): certificates
+- [Security Guide](SECURITY.md): masking, access, erasing logs
+- [Log Formats](guides/log-formats/README.md): fields of each format
+- [Troubleshooting](TROUBLESHOOTING.md)

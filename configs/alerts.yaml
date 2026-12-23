@@ -1,6 +1,6 @@
-# BlazeLog Alert Rules Configuration
+# Alert rules for "blazelog tail --alert-rules". The server does not read this file:
+# its alerts are switched off, see docs/future-features.md
 #
-# This file defines alert rules that are evaluated against log entries.
 # Rules can be pattern-based (regex matching) or threshold-based (count in time window).
 #
 # Rule Schema:

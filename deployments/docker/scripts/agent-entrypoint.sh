@@ -5,7 +5,7 @@
 
 set -e
 
-# Wait for server to be ready (optional)
+# Optional: with BLAZELOG_WAIT_FOR_SERVER set, wait for BLAZELOG_SERVER_ADDRESS (host:port)
 if [ -n "$BLAZELOG_WAIT_FOR_SERVER" ]; then
     echo "Waiting for server at $BLAZELOG_SERVER_ADDRESS..."
 
