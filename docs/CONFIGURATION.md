@@ -142,7 +142,7 @@ clickhouse:
   database: "blazelog"
   username: "blazelog"
   password_env: "CLICKHOUSE_PASSWORD"
-  retention_days: 90
+  retention_days: 30
 ```
 
 At start the server and the agent log every key in the file that they do not know or do not use.
@@ -187,6 +187,14 @@ agent:
   # Agent name (defaults to hostname)
   name: "my-server"
 
+  # File with the agent's key, from "blazectl agent create".
+  # Without it, the variable BLAZELOG_AGENT_KEY is used.
+  key_file: "/etc/blazelog/certs/blazelog-key"
+
+  # ID of the project of all sources that name none.
+  # Not needed when the agent has one project.
+  # project_id: ""
+
   # Entries per batch, 1 to 100
   batch_size: 100  # default
 
@@ -200,7 +208,7 @@ reliability:
   buffer_dir: "/var/lib/blazelog/buffer"
 
   # Entries waiting for the server. When this is reached, nothing is dropped: reading waits.
-  # Plan three times this size of free disk, at least 50 MB: the file is rewritten now and then
+  # Counts for each project of the agent. Plan three times this size of free disk for each, at least 50 MB: the file is rewritten now and then
   buffer_max_size: "100MB"  # default
 
 # Personal data masking (enabled by default before entries touch disk).
@@ -233,6 +241,7 @@ sources:
     type: "prestashop"
     path: "/var/www/prestashop/var/logs/*.log"
     start_at: "end"  # first start only: "end" (default) or "beginning"
+    # project_id: ""  # ID of this source's project, when the agent has several
 
 # Labels for categorization
 labels:

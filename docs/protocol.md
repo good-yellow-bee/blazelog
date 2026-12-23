@@ -67,9 +67,9 @@ Collection of LogEntries for efficient streaming:
 | Field | Type | Description |
 |-------|------|-------------|
 | entries | repeated LogEntry | Array of log entries |
-| agent_id | string | Sending agent ID |
+| agent_id | string | Sending agent ID, informational |
 | sequence | uint64 | Number of the batch in this stream, for the acknowledgement |
-| project_id | string | Project of all entries |
+| project_id | string | Project of all entries, see [Projects](#projects) |
 
 A batch has at most `max_batch_size` entries, and a message at most 4 MB.
 
@@ -149,10 +149,10 @@ Default configuration (server can override via StreamConfig):
 ### Entry IDs
 
 - The agent makes the ID from its own ID, the source, the file's identity and the position in the file, so an entry read or sent again has the same ID
-- The server stores an entry only if the table has no entry with its ID in the same project yet
+- The server stores the entry under an ID made from the registered agent, the project and this one, and only if the project has no entry with that ID yet. So the IDs of different agents and projects never meet
 - Entries without an ID, from older agents, get one from the server. Such agents do not resend, so the server acknowledges their batches at once and keeps them in memory until they are stored
 - Changing an agent's `id` changes the IDs of entries it reads from then on; entries in its disk buffer keep theirs
-- Entries waiting in the disk buffer go to the project the agent is configured for when it sends them. Let the buffer empty before changing `project_id`
+- Entries waiting in the disk buffer go to the project their source has at the agent's next start
 
 ## Heartbeat Protocol
 
@@ -242,12 +242,20 @@ with one batch after 1 to 10 seconds until the server stores entries again.
 
 ## Security
 
-mTLS will be added in Milestone 15:
+- Every call carries the agent's key as metadata: `authorization: Bearer <key>`. Without a valid key it ends with `UNAUTHENTICATED`.
+- The key travels over TLS, unless TLS is turned off for a local trial. Client certificates (mTLS) can be required in addition.
+- The key decides which agent is speaking; `agent_id` in a message does not.
+- Key and projects are checked for every batch, so a change works on an open stream too.
 
-- Mutual TLS authentication
-- Certificate-based agent identity
-- Encrypted transport
-- Certificate rotation support
+### Projects
+
+`LogSource.project_id` and `LogBatch.project_id` name the project. Empty means the agent's only project. The server never stores a batch in a project the agent does not have:
+
+| When | Answer |
+|------|--------|
+| `Register` | Success; `refused_sources` names each source whose project is refused, and why |
+| `StreamLogs` | `StreamResponse` with `error` and `retry = true`: the agent keeps the batch and sends it again later |
+| Key unknown or agent removed, any call | `UNAUTHENTICATED`; the agent keeps its entries and connects again |
 
 ## Proto Files
 

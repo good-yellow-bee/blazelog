@@ -4,6 +4,7 @@
 #
 # Usage: ./setup.sh [name or IP address of this server ...]
 #        ./setup.sh --agent <name>    certificate for one more agent, in certs/<name>/
+#        ./setup.sh --agent-key <name> <project>    key for an agent, in certs/<name>/ (server must run)
 
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -36,6 +37,32 @@ if [ "${1:-}" = "--agent" ]; then
         cp ca/ca.crt "$AGENT/"
         chown -R "$OWNER" "$AGENT"'
     echo "certs/$AGENT is ready: copy this folder to the machine of the agent"
+    exit 0
+fi
+
+if [ "${1:-}" = "--agent-key" ]; then
+    AGENT=${2:-} PROJECT=${3:-}
+    if [ -z "$AGENT" ] || [ -z "$PROJECT" ]; then
+        echo "usage: ./setup.sh --agent-key <name> <project>" >&2
+        exit 1
+    fi
+    if [ ! -d "certs/$AGENT" ]; then
+        echo "certs/$AGENT is missing: run ./setup.sh --agent $AGENT first" >&2
+        exit 1
+    fi
+    if [ -e "certs/$AGENT/blazelog-key" ]; then
+        echo "certs/$AGENT/blazelog-key exists already" >&2
+        exit 1
+    fi
+    blazelog() { docker compose exec -T server /blazelog "$@"; }
+    blazelog project show --name "$PROJECT" >/dev/null 2>&1 || blazelog project show --id "$PROJECT" >/dev/null 2>&1 || blazelog project create --name "$PROJECT"
+    umask 077
+    key=$(blazelog agent create --name "$AGENT" --project "$PROJECT")
+    printf '%s\n' "$key" > "certs/$AGENT/blazelog-key"
+    if [ "$AGENT" = agent ]; then # runs here: the user of the agent image has to read it
+        in_server_image 'chown 1000 "$AGENT/blazelog-key"'
+    fi
+    echo "certs/$AGENT/blazelog-key is ready"
     exit 0
 fi
 
@@ -109,7 +136,8 @@ in_server_image '
     issue agent agent agent
     chown -R "$OWNER" ca server agent
     chown 65532 server/*.key # user of the server image
-    chown 1000 agent/*.key   # user of the agent image'
+    chown 1000 agent/*.key   # user of the agent image
+    [ ! -f agent/blazelog-key ] || chown 1000 agent/blazelog-key'
 
 echo
 echo "Ready. Next: docker compose up -d --build --wait"

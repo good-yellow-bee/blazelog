@@ -105,23 +105,31 @@ func TestStreamLogs_AcknowledgesAfterStoring(t *testing.T) {
 }
 
 func TestConvertToRecords(t *testing.T) {
-	const id = "3d5c1e53-6c1f-4f6e-9d59-3a1c8f2f7e10"
 	at := func(year int) *timestamppb.Timestamp {
 		return timestamppb.New(time.Date(year, 1, 2, 3, 4, 5, 0, time.UTC))
 	}
-	batch := &blazelogv1.LogBatch{Entries: []*blazelogv1.LogEntry{
-		{Id: id, Timestamp: at(2026), Message: strings.Repeat("a", maxMessageLen-1) + "żółw"},
+	batch := &blazelogv1.LogBatch{AgentId: "agent-1", ProjectId: "shop-a", Entries: []*blazelogv1.LogEntry{
+		{Id: "3d5c1e53-6c1f-4f6e-9d59-3a1c8f2f7e10", Timestamp: at(2026), Message: strings.Repeat("a", maxMessageLen-1) + "żółw"},
 		{Id: "not a UUID", Timestamp: at(1)},
 		{Timestamp: at(9999)},
 	}}
 	p := NewProcessor(false, nil)
 	got, again := p.convertToRecords(batch), p.convertToRecords(batch)
+	batch.AgentId = "agent-2"
+	other := p.convertToRecords(batch)
+	batch.AgentId, batch.ProjectId = "agent-1", "shop-b"
+	moved := p.convertToRecords(batch)
 
-	if got[0].ID != id || got[2].ID != "" {
-		t.Errorf("IDs %q and %q, want the agent's and none", got[0].ID, got[2].ID)
+	for i := range 2 {
+		if len(got[i].ID) != 36 || got[i].ID != again[i].ID || got[i].ID == other[i].ID || got[i].ID == moved[i].ID {
+			t.Errorf("IDs %q, sent again %q, from another agent %q, in another project %q", got[i].ID, again[i].ID, other[i].ID, moved[i].ID)
+		}
 	}
-	if len(got[1].ID) != 36 || got[1].ID != again[1].ID {
-		t.Errorf("ID %q for an invalid one, then %q", got[1].ID, again[1].ID)
+	if got[0].ID != "c744df2a-3cff-528b-b8dc-1da0c72e3fb9" {
+		t.Errorf("ID %q changed: entries sent again would be stored twice", got[0].ID)
+	}
+	if got[2].ID != "" {
+		t.Errorf("ID %q for an entry without one", got[2].ID)
 	}
 	if m := got[0].Message; !utf8.ValidString(m) || len(m) != maxMessageLen-1 {
 		t.Errorf("message cut to %d bytes, valid UTF-8: %v", len(m), utf8.ValidString(m))

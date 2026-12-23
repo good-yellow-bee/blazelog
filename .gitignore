@@ -63,6 +63,8 @@ temp/
 # Security - certificates and keys (never commit!)
 *.pem
 *.key
+blazelog-key
+agent-key
 *.crt
 *.p12
 *.pfx

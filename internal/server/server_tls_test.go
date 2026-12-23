@@ -43,6 +43,7 @@ func TestServerClientMTLS(t *testing.T) {
 	// Create server with TLS
 	serverCfg := &Config{
 		GRPCAddress: addr,
+		Agents:      newFakeAgents("shop-a"),
 		Verbose:     true,
 		TLS: &TLSConfig{
 			CertFile:     filepath.Join(tmpDir, "server.crt"),
@@ -75,7 +76,7 @@ func TestServerClientMTLS(t *testing.T) {
 		CAFile:   filepath.Join(tmpDir, "ca.crt"),
 	}
 
-	client, err := agent.NewClient(addr, clientTLS)
+	client, err := agent.NewClient(addr, clientTLS, agent.Key{Value: testKey})
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}
@@ -153,6 +154,7 @@ func TestServerRejectsInvalidClientCert(t *testing.T) {
 	// Create server with TLS (using first CA)
 	serverCfg := &Config{
 		GRPCAddress: addr,
+		Agents:      newFakeAgents("shop-a"),
 		Verbose:     false,
 		TLS: &TLSConfig{
 			CertFile:     filepath.Join(tmpDir, "server.crt"),
@@ -185,7 +187,7 @@ func TestServerRejectsInvalidClientCert(t *testing.T) {
 		InsecureSkipVerify: true,                            // Skip server verification for this test
 	}
 
-	client, err := agent.NewClient(addr, clientTLS)
+	client, err := agent.NewClient(addr, clientTLS, agent.Key{Value: testKey})
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}
@@ -224,6 +226,7 @@ func TestServerInsecureMode(t *testing.T) {
 	// Create server WITHOUT TLS
 	serverCfg := &Config{
 		GRPCAddress: addr,
+		Agents:      newFakeAgents("shop-a"),
 		Verbose:     false,
 		TLS:         nil, // No TLS
 	}
@@ -245,7 +248,7 @@ func TestServerInsecureMode(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	// Create client WITHOUT TLS
-	client, err := agent.NewClient(addr, nil)
+	client, err := agent.NewClient(addr, nil, agent.Key{Value: testKey})
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}

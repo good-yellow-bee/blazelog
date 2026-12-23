@@ -7,7 +7,8 @@ server:
 
 agent:
   name: "dev"  # empty: host name
-  # project_id: ""  # ID of the project the logs belong to
+  key_file: "./data/agent-key"  # written by blazelog-start.sh
+  # project_id: ""  # ID of the project; not needed when the agent has one
   batch_size: 100
   flush_interval: 1s
 

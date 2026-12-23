@@ -22,6 +22,8 @@ BlazeLog uses mutual TLS for agent-server authentication:
 - **Agents authenticate to server** via client certificates
 - **Both verify the other** using the shared CA certificate
 
+The certificate secures the connection. Which agent is speaking, and which projects it may write to, is decided by its key, see [Agents](../DEPLOYMENT.md#agents).
+
 ---
 
 ## Certificate Hierarchy

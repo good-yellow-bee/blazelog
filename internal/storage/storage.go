@@ -26,6 +26,7 @@ type Storage interface {
 	Connections() ConnectionRepository
 	Tokens() TokenRepository
 	AlertHistory() AlertHistoryRepository
+	Agents() AgentRepository
 }
 
 // UserRepository defines operations for user management.
@@ -98,4 +99,16 @@ type AlertHistoryRepository interface {
 	ListByAlert(ctx context.Context, alertID string, limit, offset int) ([]*models.AlertHistory, int64, error)
 	ListByProject(ctx context.Context, projectID string, limit, offset int) ([]*models.AlertHistory, int64, error)
 	DeleteBefore(ctx context.Context, before time.Time) (int64, error)
+}
+
+// AgentRepository defines operations for agents and the projects they serve.
+type AgentRepository interface {
+	Create(ctx context.Context, agent *models.Agent) error
+	GetByID(ctx context.Context, id string) (*models.Agent, error)
+	GetByName(ctx context.Context, name string) (*models.Agent, error)
+	GetByKeyHash(ctx context.Context, keyHash string) (*models.Agent, error)
+	List(ctx context.Context) ([]*models.Agent, error)
+	SetProjects(ctx context.Context, id string, projectIDs []string) error
+	SetKeyHash(ctx context.Context, id, keyHash string) error
+	Delete(ctx context.Context, id string) error
 }

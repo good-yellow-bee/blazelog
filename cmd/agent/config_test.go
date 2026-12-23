@@ -4,9 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/good-yellow-bee/blazelog/internal/agent"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -63,6 +67,62 @@ labels:
 	}
 	if cfg.Labels["env"] != "test" {
 		t.Errorf("Labels[env] = %v, want 'test'", cfg.Labels["env"])
+	}
+}
+
+func TestAgentConfig(t *testing.T) {
+	configFile := filepath.Join(t.TempDir(), "agent.yaml")
+	content := `
+server:
+  address: "server:9443"
+  tls: {ca_file: "ca.crt"}
+agent: {id: "a", name: "n", project_id: "shop-a", key_file: "key", batch_size: 50, flush_interval: 2s}
+reliability: {buffer_dir: "buf", buffer_max_size: "2KB", heartbeat_interval: 3s, reconnect_initial: 4s, reconnect_max: 5s}
+sources:
+  - {name: "one", type: "nginx", path: "one.log"}
+  - {name: "two", type: "nginx", path: "two.log", project_id: "shop-b", start_at: "beginning", timezone: "Europe/Warsaw", masking: true}
+masking: {enabled: false}
+labels: {env: "test"}
+`
+	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BLAZELOG_AGENT_KEY", "from the environment")
+	cfg, err := LoadConfig(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := cfg.agentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	warsaw, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, off := true, false
+	want := &agent.Config{
+		ID:            "a",
+		Name:          "n",
+		ProjectID:     "shop-a",
+		Key:           agent.Key{File: "key", Value: "from the environment"},
+		ServerAddress: "server:9443",
+		BatchSize:     50,
+		FlushInterval: 2 * time.Second,
+		Sources: []agent.SourceConfig{
+			{Name: "one", Type: "nginx", Path: "one.log", Follow: true, Location: time.UTC, Masking: &off, Masker: privacy.Default()},
+			{Name: "two", Type: "nginx", Path: "two.log", Follow: true, ProjectID: "shop-b", StartAt: "beginning", Location: warsaw, Masking: &on, Masker: privacy.Default()},
+		},
+		Labels:            map[string]string{"env": "test"},
+		TLS:               &agent.TLSConfig{CAFile: "ca.crt"},
+		BufferDir:         "buf",
+		BufferMaxSize:     2048,
+		HeartbeatInterval: 3 * time.Second,
+		ReconnectInitial:  4 * time.Second,
+		ReconnectMax:      5 * time.Second,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
 }
 
@@ -170,6 +230,16 @@ func TestLoadConfigValidation(t *testing.T) {
 			config:  "server:\n  address: localhost:9443\n  tls: {enabled: false}\nsources:\n  - name: test\n    path: /tmp/test.log",
 			wantErr: "sources[0].type is required",
 		},
+		{
+			name:    "certificate without its key",
+			config:  "server:\n  address: localhost:9443\n  tls: {ca_file: ca.crt, cert_file: agent.crt}\nsources:\n  - {name: a, type: nginx, path: a.log}",
+			wantErr: "belong together",
+		},
+		{
+			name:    "one source name for two projects",
+			config:  "server:\n  address: localhost:9443\n  tls: {enabled: false}\nsources:\n  - {name: a, type: nginx, path: a.log, project_id: one}\n  - {name: a, type: nginx, path: b.log, project_id: two}",
+			wantErr: "used twice with different project_id",
+		},
 	}
 
 	for _, tt := range tests {
@@ -194,8 +264,8 @@ func TestLoadConfigValidation(t *testing.T) {
 
 func TestLoadConfigEncryptsByDefault(t *testing.T) {
 	_, err := loadConfig(t, "server:\n  address: localhost:9443\nsources:\n  - {name: a, type: nginx, path: /tmp/a.log}")
-	if err == nil || !strings.Contains(err.Error(), "server.tls.cert_file is required") {
-		t.Fatalf("error = %v, want a missing certificate", err)
+	if err == nil || !strings.Contains(err.Error(), "server.tls.ca_file is required") {
+		t.Fatalf("error = %v, want a missing CA", err)
 	}
 }
 

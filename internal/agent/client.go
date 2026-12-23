@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"sync"
-	"sync/atomic"
 
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/good-yellow-bee/blazelog/internal/security"
@@ -24,22 +23,19 @@ type TLSConfig struct {
 
 // Client is a gRPC client for the BlazeLog server.
 type Client struct {
-	conn      *grpc.ClientConn
-	client    blazelogv1.LogServiceClient
-	stream    blazelogv1.LogService_StreamLogsClient
-	agentID   string
-	projectID string
-	maxBatch  int
-	sequence  uint64
+	conn     *grpc.ClientConn
+	client   blazelogv1.LogServiceClient
+	agentID  string
+	maxBatch int
 
 	mu     sync.Mutex
 	closed bool
 }
 
 // NewClient creates a new gRPC client for the given server address.
-// If tlsConfig is nil, uses insecure connection.
-func NewClient(address string, tlsConfig *TLSConfig) (*Client, error) {
-	var opts []grpc.DialOption
+// The key goes with every call. If tlsConfig is nil, uses insecure connection.
+func NewClient(address string, tlsConfig *TLSConfig, key Key) (*Client, error) {
+	opts := []grpc.DialOption{grpc.WithPerRPCCredentials(keyCredentials{key: key, tls: tlsConfig != nil})}
 
 	// Configure TLS if enabled
 	if tlsConfig != nil {
@@ -54,7 +50,7 @@ func NewClient(address string, tlsConfig *TLSConfig) (*Client, error) {
 			return nil, fmt.Errorf("load client TLS: %w", err)
 		}
 		opts = append(opts, grpc.WithTransportCredentials(creds))
-		log.Printf("mTLS enabled for gRPC client")
+		log.Printf("TLS enabled for gRPC client")
 	} else {
 		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		log.Printf("WARNING: gRPC client running in insecure mode (no TLS)")
@@ -87,23 +83,8 @@ func (c *Client) Register(ctx context.Context, info *blazelogv1.AgentInfo) (*bla
 	}
 
 	c.agentID = resp.AgentId
-	c.projectID = info.ProjectId
 	c.maxBatch = int(resp.GetConfig().GetMaxBatchSize())
 	return resp, nil
-}
-
-// StartStream starts the bidirectional log streaming.
-func (c *Client) StartStream(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	stream, err := c.client.StreamLogs(ctx)
-	if err != nil {
-		return fmt.Errorf("start stream: %w", err)
-	}
-
-	c.stream = stream
-	return nil
 }
 
 // MaxBatchSize returns the most entries the server takes in one batch, or 0 if it did not say.
@@ -111,31 +92,37 @@ func (c *Client) MaxBatchSize() int {
 	return c.maxBatch
 }
 
-// SendBatch sends a batch of marshaled log entries to the server and returns its
-// sequence number. The server's response with this number says whether they are stored.
-func (c *Client) SendBatch(entries [][]byte) (uint64, error) {
-	c.mu.Lock()
-	stream := c.stream
-	c.mu.Unlock()
+// Stream sends log batches and receives the server's answers.
+type Stream struct {
+	stream   blazelogv1.LogService_StreamLogsClient
+	agentID  string
+	sequence uint64
+}
 
-	if stream == nil {
-		return 0, fmt.Errorf("stream not started")
+// OpenStream starts the bidirectional log streaming. It ends with ctx.
+func (c *Client) OpenStream(ctx context.Context) (*Stream, error) {
+	stream, err := c.client.StreamLogs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("start stream: %w", err)
 	}
+	return &Stream{stream: stream, agentID: c.agentID}, nil
+}
 
-	seq := atomic.AddUint64(&c.sequence, 1)
+// Send sends a batch of marshaled log entries of one project and returns its sequence
+// number. The server's response with this number says whether they are stored.
+func (s *Stream) Send(projectID string, entries [][]byte) (uint64, error) {
+	s.sequence++
 	batch := &blazelogv1.LogBatch{
-		AgentId:   c.agentID,
-		ProjectId: c.projectID,
-		Sequence:  seq,
+		AgentId:   s.agentID,
+		ProjectId: projectID,
+		Sequence:  s.sequence,
 	}
 	// Marshaling copies unknown fields as they are, so the entries need not be decoded for it.
 	batch.ProtoReflect().SetUnknown(entriesField(entries))
-
-	if err := stream.Send(batch); err != nil {
+	if err := s.stream.Send(batch); err != nil {
 		return 0, fmt.Errorf("send batch: %w", err)
 	}
-
-	return seq, nil
+	return s.sequence, nil
 }
 
 // entriesNumber is the field number of LogBatch.entries.
@@ -154,9 +141,8 @@ func entriesField(entries [][]byte) []byte {
 	return field
 }
 
-// ReceiveResponses starts receiving responses from the server.
-// Returns a channel for StreamResponse messages.
-func (c *Client) ReceiveResponses(ctx context.Context) (<-chan *blazelogv1.StreamResponse, <-chan error) {
+// Responses starts receiving responses from the server.
+func (s *Stream) Responses(ctx context.Context) (<-chan *blazelogv1.StreamResponse, <-chan error) {
 	responses := make(chan *blazelogv1.StreamResponse, 10)
 	errs := make(chan error, 1)
 
@@ -164,30 +150,16 @@ func (c *Client) ReceiveResponses(ctx context.Context) (<-chan *blazelogv1.Strea
 		defer close(responses)
 		defer close(errs)
 
-		c.mu.Lock()
-		stream := c.stream
-		c.mu.Unlock()
-
-		if stream == nil {
-			errs <- fmt.Errorf("stream not started")
-			return
-		}
-
 		for {
+			resp, err := s.stream.Recv()
+			if err != nil {
+				errs <- err
+				return
+			}
 			select {
+			case responses <- resp:
 			case <-ctx.Done():
 				return
-			default:
-				resp, err := stream.Recv()
-				if err != nil {
-					errs <- err
-					return
-				}
-				select {
-				case responses <- resp:
-				case <-ctx.Done():
-					return
-				}
 			}
 		}
 	}()

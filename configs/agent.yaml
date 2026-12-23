@@ -10,14 +10,15 @@ server:
 
 agent:
   name: ""  # empty: host name
-  # project_id: ""  # ID of the project the logs belong to
+  key_file: "/etc/blazelog/certs/blazelog-key"  # the agent's key, see docs/DEPLOYMENT.md#agents
+  # project_id: ""  # ID of the project; not needed when the agent has one
   # entries per batch, default and maximum: 100
   batch_size: 100
   flush_interval: 1s
 
-# Entries wait here until the server has stored them, together with the read positions.
-# Keep the directory across restarts. When it is full, reading waits and nothing is dropped.
 reliability:
+  # Entries wait here until the server has stored them, together with the read positions.
+  # Keep the directory across restarts. When it is full, reading waits and nothing is dropped.
   buffer_dir: "/var/lib/blazelog/buffer"
   buffer_max_size: "100MB"
 
@@ -43,6 +44,7 @@ sources:
     type: "nginx"
     path: "/var/log/nginx/access.log"
     # start_at: "beginning"
+    # project_id: ""  # needed for each source when the agent has several projects
 
   # More examples. A missing file is waited for.
   # - name: "magento-system"

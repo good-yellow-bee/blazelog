@@ -129,7 +129,7 @@ func TestCollector(t *testing.T) {
 		Path:   logFile,
 		Follow: false,
 	}
-	collector, err := NewCollector(src, map[string]string{"test": "true"}, nil)
+	collector, err := NewCollector(&src, map[string]string{"test": "true"}, nil)
 	if err != nil {
 		t.Fatalf("NewCollector: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestCollectorUnknownParser(t *testing.T) {
 		Type: "nonexistent-parser-type",
 		Path: "/tmp/test.log",
 	}
-	_, err := NewCollector(src, nil, nil)
+	_, err := NewCollector(&src, nil, nil)
 	if err == nil {
 		t.Fatal("expected error for unknown parser type")
 	}
@@ -229,7 +229,7 @@ func TestClientRegister(t *testing.T) {
 	defer server.Stop()
 
 	// Create client
-	client, err := NewClient(lis.Addr().String(), nil)
+	client, err := NewClient(lis.Addr().String(), nil, Key{Value: "k"})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -312,19 +312,23 @@ func TestClientSendBatch(t *testing.T) {
 	}
 
 	// Start stream
-	if err := client.StartStream(ctx); err != nil {
-		t.Fatalf("StartStream: %v", err)
+	stream, err := client.OpenStream(ctx)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
 	}
 
 	// Send batch
 	entries := marshalEntries(t, &blazelogv1.LogEntry{Message: "test log 1"}, &blazelogv1.LogEntry{Message: "test log 2"})
-	if _, err := client.SendBatch(entries); err != nil {
-		t.Fatalf("SendBatch: %v", err)
+	if _, err := stream.Send("shop-a", entries); err != nil {
+		t.Fatalf("Send: %v", err)
 	}
 
 	// Verify batch was received
 	select {
 	case batch := <-mockServer.batches:
+		if batch.ProjectId != "shop-a" {
+			t.Errorf("project = %q, want shop-a", batch.ProjectId)
+		}
 		if len(batch.Entries) != 2 {
 			t.Errorf("batch size = %d, want 2", len(batch.Entries))
 		}
@@ -354,7 +358,7 @@ func TestAgentConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer agent.buffer.Close()
+	defer closeLanes(agent.lanes)
 
 	// Check defaults
 	if agent.config.BatchSize != 100 {

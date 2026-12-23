@@ -19,6 +19,8 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/position"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -26,16 +28,20 @@ import (
 type storeServer struct {
 	blazelogv1.UnimplementedLogServiceServer
 
-	mu       sync.Mutex
-	answer   func(batch *blazelogv1.LogBatch) *blazelogv1.StreamResponse // nil response: the stream breaks
-	stored   map[string]int                                              // how often each message came with a stored batch
-	ids      map[string]string                                           // message to ID
-	largest  int
-	maxBatch int32
+	mu            sync.Mutex
+	answer        func(batch *blazelogv1.LogBatch) *blazelogv1.StreamResponse // nil response: the stream breaks
+	stored        map[string]int                                              // how often each message came with a stored batch
+	ids           map[string]string                                           // message to ID
+	projects      map[string]string                                           // message to project
+	key           string                                                      // the key agents need, if any
+	idle          time.Duration                                               // how long a stream may be quiet, 0 for ever
+	registrations int
+	largest       int
+	maxBatch      int32
 }
 
 func newStoreServer() *storeServer {
-	return &storeServer{stored: map[string]int{}, ids: map[string]string{}, maxBatch: 100}
+	return &storeServer{stored: map[string]int{}, ids: map[string]string{}, projects: map[string]string{}, maxBatch: 100}
 }
 
 func (s *storeServer) serve(t *testing.T, addr string) (string, *grpc.Server) {
@@ -57,16 +63,49 @@ func serve(t *testing.T, service blazelogv1.LogServiceServer, addr string) (stri
 	return lis.Addr().String(), server
 }
 
-func (s *storeServer) Register(_ context.Context, req *blazelogv1.RegisterRequest) (*blazelogv1.RegisterResponse, error) {
+func (s *storeServer) Register(ctx context.Context, req *blazelogv1.RegisterRequest) (*blazelogv1.RegisterResponse, error) {
+	if err := s.checkKey(ctx); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.registrations++
 	return &blazelogv1.RegisterResponse{Success: true, AgentId: req.Agent.AgentId,
 		Config: &blazelogv1.StreamConfig{MaxBatchSize: s.maxBatch}}, nil
 }
 
 func (s *storeServer) StreamLogs(stream blazelogv1.LogService_StreamLogsServer) error {
+	if err := s.checkKey(stream.Context()); err != nil {
+		return err
+	}
+	received := make(chan *blazelogv1.LogBatch)
+	failed := make(chan error, 1)
+	go func() {
+		for {
+			batch, err := stream.Recv()
+			if err != nil {
+				failed <- err
+				return
+			}
+			select {
+			case received <- batch:
+			case <-stream.Context().Done():
+				return
+			}
+		}
+	}()
 	for {
-		batch, err := stream.Recv()
-		if err != nil {
+		var quiet <-chan time.Time
+		if s.idle > 0 {
+			quiet = time.After(s.idle)
+		}
+		var batch *blazelogv1.LogBatch
+		select {
+		case batch = <-received:
+		case err := <-failed:
 			return err
+		case <-quiet:
+			return status.Error(codes.DeadlineExceeded, "stream idle timeout")
 		}
 		s.mu.Lock()
 		resp := &blazelogv1.StreamResponse{}
@@ -76,6 +115,7 @@ func (s *storeServer) StreamLogs(stream blazelogv1.LogService_StreamLogsServer) 
 		if resp != nil && resp.Error == "" {
 			for _, entry := range batch.Entries {
 				s.stored[entry.Message]++
+				s.projects[entry.Message] = batch.ProjectId
 				if id := s.ids[entry.Message]; id != "" && id != entry.Id {
 					s.ids[entry.Message] = "different IDs"
 				} else {
@@ -136,6 +176,7 @@ func newTestAgent(t *testing.T, addr string) *testAgent {
 	a.cfg = Config{
 		ID:               "agent-1",
 		ServerAddress:    addr,
+		Key:              Key{Value: "k"},
 		FlushInterval:    20 * time.Millisecond,
 		Sources:          []SourceConfig{{Name: "app", Type: "magento", Path: a.log, Follow: true}},
 		BufferDir:        filepath.Join(dir, "buffer"),
@@ -166,7 +207,14 @@ func (a *testAgent) start(t *testing.T) {
 		})
 	}
 	t.Cleanup(a.stop)
-	time.Sleep(100 * time.Millisecond) // the file is open for reading
+	eventually(t, "reading of every source has begun", func() bool {
+		for i := range cfg.Sources {
+			if _, begun := agent.positions.Files(cfg.Sources[i].Name, cfg.Sources[i].Path); !begun {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func (a *testAgent) write(t *testing.T, from, to int) {
@@ -386,7 +434,14 @@ func TestAgent_StopWhileBufferIsFull(t *testing.T) {
 }
 
 func TestAgent_CrashBeforePositionsAreSaved(t *testing.T) {
+	for name, project := range map[string]string{"the agent's project": "", "a project of the source": "shop-b"} {
+		t.Run(name, func(t *testing.T) { crashBeforePositionsAreSaved(t, project) })
+	}
+}
+
+func crashBeforePositionsAreSaved(t *testing.T, project string) {
 	a := newTestAgent(t, freeAddr(t))
+	a.cfg.Sources[0].ProjectID = project
 	positions := filepath.Join(a.cfg.BufferDir, "positions.json")
 	a.start(t)
 	a.write(t, 0, 10)
@@ -561,7 +616,7 @@ func TestNew_KeepsGeneratedID(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.buffer.Close()
+		closeLanes(a.lanes)
 		ids = append(ids, a.config.ID)
 	}
 	if ids[0] == "" || ids[0] != ids[1] {
@@ -650,7 +705,7 @@ func TestToProtoLogEntry_AlwaysFitsInAMessage(t *testing.T) {
 func TestConnManager_KeepsAConnectionThatReplacedTheBrokenOne(t *testing.T) {
 	server := newStoreServer()
 	addr, _ := server.serve(t, "127.0.0.1:0")
-	cm := NewConnManager(ConnManagerConfig{ServerAddress: addr, AgentInfo: &blazelogv1.AgentInfo{AgentId: "a"},
+	cm := NewConnManager(&ConnManagerConfig{ServerAddress: addr, Key: Key{Value: "k"}, AgentInfo: &blazelogv1.AgentInfo{AgentId: "a"},
 		InitialBackoff: 10 * time.Millisecond, MaxBackoff: 20 * time.Millisecond})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

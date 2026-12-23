@@ -49,6 +49,10 @@ message LogSource {
 
   // Whether tailing is enabled.
   bool follow = 4;
+
+  // Project the entries of this source belong to. An agent with one project
+  // need not name it.
+  string project_id = 5;
 }
 
 // RegisterRequest is sent when an agent connects.
@@ -69,6 +73,9 @@ message RegisterResponse {
 
   // Stream configuration from server.
   StreamConfig config = 4;
+
+  // Sources whose entries the server will not store, each with the reason.
+  repeated string refused_sources = 5;
 }
 
 // StreamConfig contains server-side stream configuration.

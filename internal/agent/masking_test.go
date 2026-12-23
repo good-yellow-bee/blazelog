@@ -21,7 +21,7 @@ func collectWithConfig(t *testing.T, src SourceConfig, content string) []*models
 		t.Fatal(err)
 	}
 	src.Path = path
-	c, err := NewCollector(src, nil, nil)
+	c, err := NewCollector(&src, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestEntryIDDoesNotDependOnText(t *testing.T) {
 	}
 
 	readOne := func(masking *bool) *models.LogEntry {
-		c, err := NewCollector(SourceConfig{Name: "shop", Type: "magento", Path: path, Masking: masking}, nil, nil)
+		c, err := NewCollector(&SourceConfig{Name: "shop", Type: "magento", Path: path, Masking: masking}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

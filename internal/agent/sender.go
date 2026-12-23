@@ -39,28 +39,41 @@ var ackTimeout = 2 * time.Minute
 
 // sentBatch is a batch waiting for the server's response.
 type sentBatch struct {
-	buffer.Batch
 	sequence uint64
 	entries  int
+	batch    buffer.Batch
 }
 
-// sendEntries sends the buffered entries until ctx ends, over one connection after another.
-func (a *Agent) sendEntries(ctx context.Context) {
+// errReadBuffer is a failure of the disk, not of the connection.
+var errReadBuffer = errors.New("cannot read the disk buffer")
+
+// sendEntries sends the buffered entries of a lane until ctx ends, over one connection
+// after another.
+func (a *Agent) sendEntries(ctx context.Context, l *lane) {
 	var broken *Client
 	for {
 		wait := 100 * time.Millisecond
 		client := a.connMgr.Client()
-		if client != nil && client != broken {
-			// The server ends a stream that was quiet for some minutes: that is no failure.
-			if err := a.sendOver(ctx, client); status.Code(err) != codes.DeadlineExceeded && ctx.Err() == nil {
-				log.Printf("[agent] connection to the server failed, %d entries wait on disk: %v", a.buffer.Len(), err)
+		switch {
+		case client == nil:
+		case client == broken:
+			a.connMgr.TriggerReconnect(broken) // again until it is replaced
+		case l.buffer.Len() > 0:
+			err := a.sendOver(ctx, l, client)
+			// The server ends a stream that was quiet for some minutes: only open a new one.
+			switch {
+			case status.Code(err) == codes.DeadlineExceeded || ctx.Err() != nil:
+			case errors.Is(err, errReadBuffer):
+				log.Printf("[agent] ERROR: entries of %s wait on disk: %v", l, err)
 				atomic.AddUint64(&a.errorCount, 1)
+				wait = retryMax
+			default:
+				log.Printf("[agent] connection to the server failed, %d entries of %s wait on disk: %v", l.buffer.Len(), l, err)
+				atomic.AddUint64(&a.errorCount, 1)
+				broken = client
+				a.connMgr.TriggerReconnect(broken)
 				wait = a.config.ReconnectInitial
 			}
-			broken = client
-		}
-		if client != nil {
-			a.connMgr.TriggerReconnect(broken) // again until it is replaced
 		}
 		select {
 		case <-ctx.Done():
@@ -70,12 +83,17 @@ func (a *Agent) sendEntries(ctx context.Context) {
 	}
 }
 
-// sendOver sends over one connection until it fails, beginning with the first entry
-// that is not acknowledged. Entries leave the buffer only when the server has stored them.
-func (a *Agent) sendOver(ctx context.Context, client *Client) error {
+// sendOver sends a lane's entries over one connection until it fails, beginning with the
+// first entry that is not acknowledged. Entries leave the buffer only when the server has
+// stored them.
+func (a *Agent) sendOver(ctx context.Context, l *lane, client *Client) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	responses, errs := client.ReceiveResponses(ctx)
+	stream, err := client.OpenStream(ctx)
+	if err != nil {
+		return err
+	}
+	responses, errs := stream.Responses(ctx)
 
 	batchSize := a.config.BatchSize
 	if limit := client.MaxBatchSize(); limit > 0 && limit < batchSize {
@@ -93,7 +111,7 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 	overdue := time.NewTimer(ackTimeout)
 	defer overdue.Stop()
 
-	a.buffer.Rewind()
+	l.buffer.Rewind()
 	for {
 		room := len(sent) < windowBatches && sentEntries+batchSize <= windowEntries && sentBytes < windowBytes
 		if refusing {
@@ -102,22 +120,22 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 
 		idle := !room || pause != nil
 		if !idle {
-			batch, err := a.buffer.Next(batchSize, maxBatchBytes)
+			batch, err := l.buffer.Next(batchSize, maxBatchBytes)
 			if err != nil {
-				return fmt.Errorf("read buffer: %w", err)
+				return fmt.Errorf("%w: %w", errReadBuffer, err)
 			}
 			if len(batch.Entries) > 0 {
 				if len(sent) == 0 {
 					overdue.Reset(ackTimeout)
 				}
-				sequence, err := client.SendBatch(batch.Entries)
+				sequence, err := stream.Send(l.project, batch.Entries)
 				if err != nil {
 					return streamError(err, responses, errs)
 				}
-				n := len(batch.Entries)
+				count := len(batch.Entries)
 				batch.Entries = nil // they are on disk, no need to hold them in memory
-				sent = append(sent, sentBatch{batch, sequence, n})
-				sentEntries += n
+				sent = append(sent, sentBatch{sequence: sequence, entries: count, batch: batch})
+				sentEntries += count
 				sentBytes += batch.Size
 			}
 			idle = batch.Size == 0
@@ -133,7 +151,7 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-more:
-		case <-a.stored:
+		case <-l.stored:
 		case <-pause:
 			pause = nil
 		case <-overdue.C:
@@ -158,12 +176,13 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 			overdue.Reset(ackTimeout)
 
 			if resp.Error != "" && resp.Retry {
-				if !refusing {
-					log.Printf("[agent] the server cannot store entries now, %d wait on disk: %s", a.buffer.Len(), resp.Error)
+				if known := l.refusal.Load(); known == nil || *known != resp.Error {
+					log.Printf("[agent] the server does not store entries of %s now, %d wait on disk: %s", l, l.buffer.Len(), resp.Error)
 				}
+				l.refusal.Store(&resp.Error)
 				refusing = true
 				sent, sentEntries, sentBytes = nil, 0, 0
-				a.buffer.Rewind()
+				l.buffer.Rewind()
 				pause = time.After(retry.Next())
 				continue
 			}
@@ -171,23 +190,25 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 			batch := sent[0]
 			sent = sent[1:]
 			sentEntries -= batch.entries
-			sentBytes -= batch.Size
+			sentBytes -= batch.batch.Size
 			if resp.Error != "" {
 				total := atomic.AddUint64(&a.entriesRefused, uint64(batch.entries))
 				atomic.AddUint64(&a.errorCount, 1)
 				log.Printf("[agent] ERROR: the server refused %d entries for good, %d since start: %s", batch.entries, total, resp.Error)
 			} else {
-				if refusing {
-					log.Printf("[agent] the server stores entries again")
-					refusing = false
-					retry.Reset()
-				}
 				atomic.AddUint64(&a.entriesSent, uint64(batch.entries))
 			}
-			if err := a.buffer.Ack(batch.Batch); err != nil {
+			if l.refusal.Swap(nil) != nil {
+				log.Printf("[agent] the server takes entries of %s again", l)
+			}
+			if refusing {
+				refusing = false
+				retry.Reset()
+			}
+			if err := l.buffer.Ack(batch.batch); err != nil {
 				log.Printf("[agent] %v", err)
 			}
-			notify(a.freed)
+			notify(l.freed)
 		}
 	}
 }

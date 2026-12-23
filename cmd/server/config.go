@@ -88,16 +88,16 @@ type ServerConfig struct {
 	GRPCAddress   string        `yaml:"grpc_address"`   // gRPC listen address (default: :9443)
 	HTTPAddress   string        `yaml:"http_address"`   // HTTP listen address (default: :8080)
 	AllowInsecure bool          `yaml:"allow_insecure"` // Explicitly allow non-TLS operation (development only)
-	TLS           TLSConfig     `yaml:"tls"`            // TLS configuration for mTLS
+	TLS           TLSConfig     `yaml:"tls"`            // TLS configuration for agents
 	HTTPTLS       HTTPTLSConfig `yaml:"http_tls"`       // TLS configuration for HTTP API
 }
 
 // TLSConfig contains TLS settings for the server.
 type TLSConfig struct {
-	Enabled      bool   `yaml:"enabled"`        // Enable mTLS
+	Enabled      bool   `yaml:"enabled"`        // Enable TLS for agents
 	CertFile     string `yaml:"cert_file"`      // Server certificate file
 	KeyFile      string `yaml:"key_file"`       // Server private key file
-	ClientCAFile string `yaml:"client_ca_file"` // CA certificate for verifying client certs
+	ClientCAFile string `yaml:"client_ca_file"` // CA of the agents' certificates; empty: agents need only their key
 }
 
 // HTTPTLSConfig contains TLS settings for the HTTP API.
@@ -264,9 +264,6 @@ func (c *Config) Validate() error {
 		}
 		if c.Server.TLS.KeyFile == "" {
 			return fmt.Errorf("server.tls.key_file is required when TLS is enabled")
-		}
-		if c.Server.TLS.ClientCAFile == "" {
-			return fmt.Errorf("server.tls.client_ca_file is required when TLS is enabled")
 		}
 	}
 	if c.Server.HTTPTLS.Enabled {

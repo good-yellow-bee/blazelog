@@ -226,10 +226,36 @@ func (s *server) start() error {
 			return fmt.Errorf("server exited: %s", tail(s.logPath()))
 		}
 		if c, err := net.DialTimeout("tcp", s.grpc, time.Second); err == nil {
-			return c.Close()
+			_ = c.Close()
+			return s.registerAgent()
 		}
 	}
 	return errors.New("server does not listen after 60 s")
+}
+
+func keyPath(dir string) string { return filepath.Join(dir, "agent.key") }
+
+// registerAgent makes the key of the agent at the first start of its server.
+func (s *server) registerAgent() error {
+	if _, err := os.Stat(keyPath(s.dir)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var key []byte
+	for _, args := range [][]string{
+		{"project", "create", "--name", "bench"},
+		{"agent", "create", "--name", "bench", "--id", "bench", "--project", "bench"},
+	} {
+		cmd := exec.Command(filepath.Join(binDir, "blazectl"), append(args, "--db", filepath.Join(s.dir, "server.db"))...)
+		var err error
+		if key, err = cmd.Output(); err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				return fmt.Errorf("%s: %w: %s", strings.Join(args, " "), err, exit.Stderr)
+			}
+			return err
+		}
+	}
+	return os.WriteFile(keyPath(s.dir), key, 0o600)
 }
 
 type source struct{ typ, path string }
@@ -249,7 +275,7 @@ func (a *agent) logPath() string    { return filepath.Join(a.dir, "agent.log") }
 func (a *agent) bufferPath() string { return filepath.Join(a.dir, "buffer", "buffer.dat") }
 
 func (a *agent) start() error {
-	cfg := fmt.Sprintf("server: {address: %q, tls: {enabled: false}}\nagent:\n  id: bench\n  name: bench\n", a.server)
+	cfg := fmt.Sprintf("server: {address: %q, tls: {enabled: false}}\nagent:\n  id: bench\n  name: bench\n  key_file: %q\n", a.server, keyPath(a.dir))
 	if a.batch > 0 {
 		cfg += fmt.Sprintf("  batch_size: %d\n", a.batch)
 	}

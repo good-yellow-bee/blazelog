@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -424,6 +425,16 @@ func (b *DiskBuffer) replaceFile(writeRecords func(io.Writer) error) error {
 // buffer: all of it or, on an error, nothing. When it returns nil they are on disk.
 // Next returns the entries after Release.
 func (b *DiskBuffer) Write(entries [][]byte, note []byte) error {
+	return b.write(entries, note, b.config.MaxSize)
+}
+
+// Take adds entries that come from another buffer, also over the maximum size:
+// they took up their room before.
+func (b *DiskBuffer) Take(entries [][]byte) error {
+	return b.write(entries, nil, math.MaxInt64)
+}
+
+func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64) error {
 	size := recordHeaderSize + len(note)
 	for _, data := range entries {
 		if len(data) == 0 {
@@ -444,7 +455,7 @@ func (b *DiskBuffer) Write(entries [][]byte, note []byte) error {
 		return ErrBufferClosed
 	}
 	used := b.end - b.acked
-	if used > 0 && used+int64(len(records)) > b.config.MaxSize {
+	if used > 0 && used+int64(len(records)) > maxSize {
 		return ErrBufferFull
 	}
 
@@ -515,6 +526,19 @@ func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 		return batch, b.reset()
 	}
 	return batch, nil
+}
+
+// Sync makes sure that acknowledged entries do not come back after a power failure.
+func (b *DiskBuffer) Sync() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return ErrBufferClosed
+	}
+	if err := b.file.Sync(); err != nil {
+		return fmt.Errorf("sync buffer: %w", err)
+	}
+	return nil
 }
 
 // Rewind makes Next start again at the first entry that is not acknowledged.

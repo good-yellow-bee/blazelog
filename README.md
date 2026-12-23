@@ -58,7 +58,9 @@ You need Docker with Compose, `git`, `curl` and `openssl`.
 git clone https://github.com/good-yellow-bee/blazelog.git
 cd blazelog/deployments/docker
 ./setup.sh                                            # random secrets, certificates
-docker compose --profile agent up -d --build --wait   # server, database, agent
+docker compose up -d --build --wait                   # server, database
+./setup.sh --agent-key agent my-shop                  # project and key for the agent
+docker compose --profile agent up -d --build --wait   # agent
 ./check-install.sh                                    # a log line through the API over HTTPS
 ```
 
