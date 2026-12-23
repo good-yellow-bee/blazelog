@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -48,20 +50,20 @@ var versionCmd = &cobra.Command{
 
 var healthCmd = &cobra.Command{
 	Use:   "health",
-	Short: "Check server health (for Docker/k8s probes)",
+	Short: "Check server health (for container health checks)",
 	RunE:  runHealthCheck,
 }
 
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "config file path (optional)")
 	rootCmd.PersistentFlags().StringVarP(&profile, "profile", "p", "", "config profile (dev, prod) - loads configs/server-{profile}.yaml")
-	rootCmd.PersistentFlags().StringVarP(&grpcAddr, "address", "a", ":9443", "gRPC listen address")
+	rootCmd.PersistentFlags().StringVarP(&grpcAddr, "address", "a", "", "gRPC listen address (overrides config, default \":9443\")")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(healthCmd)
 
-	healthCmd.Flags().String("url", "http://localhost:8080/health/ready", "health endpoint URL")
+	healthCmd.Flags().String("url", "", "health endpoint URL (default: this machine, port and scheme from --config)")
 }
 
 func main() {
@@ -70,9 +72,22 @@ func main() {
 	}
 }
 
-// runHealthCheck performs HTTP health check for Docker/k8s probes.
+// runHealthCheck asks a running server for its health.
 func runHealthCheck(cmd *cobra.Command, args []string) error {
 	url, _ := cmd.Flags().GetString("url")
+	if url == "" {
+		cfg := &Config{}
+		cfg.setDefaults()
+		var err error
+		if configFile != "" {
+			if cfg, err = LoadConfig(configFile); err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+		}
+		if url, err = localHealthURL(cfg); err != nil {
+			return err
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -83,6 +98,10 @@ func runHealthCheck(cmd *cobra.Command, args []string) error {
 	}
 
 	client := &http.Client{}
+	if isLoopback(req.URL.Hostname()) {
+		// The certificate names the public address, which this check does not use.
+		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("health check failed: %w", err)
@@ -97,10 +116,33 @@ func runHealthCheck(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// localHealthURL returns the readiness URL of the server that runs with cfg on this machine.
+func localHealthURL(cfg *Config) (string, error) {
+	host, port, err := net.SplitHostPort(cfg.Server.HTTPAddress)
+	if err != nil {
+		return "", fmt.Errorf("server.http_address: %w", err)
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	scheme := "http"
+	if cfg.Server.HTTPTLS.Enabled {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s/health/ready", scheme, net.JoinHostPort(host, port)), nil
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
 // profilePattern validates profile names (alphanumeric and hyphens only).
 var profilePattern = regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
 
 func runServer(cmd *cobra.Command, args []string) error {
+	cmd.SilenceUsage = true // the usage text would bury the error
+
 	var cfg *Config
 
 	// Validate flag combinations
@@ -151,16 +193,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	// Log security warnings for insecure configuration
 	cfg.WarnSecurityIssues(log.Printf)
+	cfg.WarnIgnoredSettings(log.Printf)
 
-	// Get master key from environment
+	if err := checkSecrets(cfg); err != nil {
+		return fmt.Errorf("check secrets:\n%w", err)
+	}
 	masterKey := os.Getenv("BLAZELOG_MASTER_KEY")
-	if masterKey == "" {
-		return fmt.Errorf("BLAZELOG_MASTER_KEY environment variable is required")
-	}
 	dbKey := os.Getenv("BLAZELOG_DB_KEY")
-	if dbKey == "" {
-		return fmt.Errorf("BLAZELOG_DB_KEY environment variable is required")
-	}
 
 	// Auto-create data directory
 	dbDir := filepath.Dir(cfg.Database.Path)
@@ -203,6 +242,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	serverCfg := &server.Config{
 		GRPCAddress: cfg.Server.GRPCAddress,
 		Verbose:     cfg.Verbose,
+		Agents:      store.Agents(),
 	}
 
 	// Pass LogBuffer to server if ClickHouse enabled
@@ -322,21 +362,6 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 // initAPIServer initializes the HTTP API server.
 func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStorage) (*api.Server, error) {
-	// Get JWT secret
-	jwtSecret := os.Getenv(cfg.Auth.JWTSecretEnv)
-	if jwtSecret == "" {
-		return nil, fmt.Errorf("%s environment variable is required", cfg.Auth.JWTSecretEnv)
-	}
-
-	// Get CSRF secret (optional, for web UI)
-	csrfSecret := ""
-	if cfg.Auth.CSRFSecretEnv != "" {
-		csrfSecret = os.Getenv(cfg.Auth.CSRFSecretEnv)
-	}
-
-	// Check if Web UI is enabled (default: true)
-	webUIEnabled := os.Getenv("BLAZELOG_WEB_UI_ENABLED") != "false"
-
 	// Parse durations
 	accessTTL, err := time.ParseDuration(cfg.Auth.AccessTokenTTL)
 	if err != nil {
@@ -369,12 +394,11 @@ func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStora
 
 	apiConfig := &api.Config{
 		Address:            cfg.Server.HTTPAddress,
-		JWTSecret:          []byte(jwtSecret),
-		CSRFSecret:         csrfSecret,
-		TrustedOrigins:     cfg.Auth.TrustedOrigins,
+		JWTSecret:          []byte(os.Getenv(cfg.Auth.JWTSecretEnv)),
+		CSRFSecret:         os.Getenv(cfg.Auth.CSRFSecretEnv),
 		TrustedProxies:     cfg.Auth.TrustedProxies,
-		WebUIEnabled:       webUIEnabled,
-		UseSecureCookies:   cfg.Auth.UseSecureCookies,
+		WebUIEnabled:       webUIEnabled(),
+		UseSecureCookies:   cfg.secureCookies(),
 		HTTPTLSEnabled:     cfg.Server.HTTPTLS.Enabled,
 		HTTPTLSCertFile:    cfg.Server.HTTPTLS.CertFile,
 		HTTPTLSKeyFile:     cfg.Server.HTTPTLS.KeyFile,

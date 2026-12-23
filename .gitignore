@@ -63,6 +63,8 @@ temp/
 # Security - certificates and keys (never commit!)
 *.pem
 *.key
+blazelog-key
+agent-key
 *.crt
 *.p12
 *.pfx
@@ -84,7 +86,8 @@ data/*.db-journal
 .history
 
 # Local/machine-specific configs
-configs/agent-inpost.yaml
+configs/agent-*.yaml
+!configs/agent-local.yaml
 configs/server-dev.yaml
 
 # Built binaries (root level only)

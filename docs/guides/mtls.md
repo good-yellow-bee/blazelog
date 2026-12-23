@@ -22,6 +22,8 @@ BlazeLog uses mutual TLS for agent-server authentication:
 - **Agents authenticate to server** via client certificates
 - **Both verify the other** using the shared CA certificate
 
+The certificate secures the connection. Which agent is speaking, and which projects it may write to, is decided by its key, see [Agents](../DEPLOYMENT.md#agents).
+
 ---
 
 ## Certificate Hierarchy
@@ -323,19 +325,6 @@ services:
       - ./certs/ca.crt:/etc/blazelog/ca.crt:ro
       - ./certs/agent.crt:/etc/blazelog/agent.crt:ro
       - ./certs/agent.key:/etc/blazelog/agent.key:ro
-```
-
-### Kubernetes Secrets
-
-```bash
-# Create TLS secret for server
-kubectl create secret tls blazelog-server-tls \
-  --cert=/etc/blazelog/server.crt \
-  --key=/etc/blazelog/server.key
-
-# Create generic secret for CA
-kubectl create secret generic blazelog-ca \
-  --from-file=ca.crt=/etc/blazelog/ca/ca.crt
 ```
 
 ---

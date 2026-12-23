@@ -13,7 +13,6 @@ import (
 
 	"github.com/good-yellow-bee/blazelog/internal/metrics"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
-	"github.com/google/uuid"
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -39,6 +38,7 @@ type Handler struct {
 	blazelogv1.UnimplementedLogServiceServer
 
 	processor *Processor
+	registry  AgentStore
 	agents    sync.Map // agent_id -> *agentEntry
 	verbose   bool
 
@@ -49,6 +49,7 @@ type Handler struct {
 
 	// Rate limiters
 	registerLimiter *rate.Limiter // 10/sec with burst of 50
+	refusalLog      *rate.Limiter // log lines about refused agents
 
 	// Cleanup
 	agentTTL time.Duration
@@ -57,12 +58,14 @@ type Handler struct {
 }
 
 // NewHandler creates a new gRPC handler.
-func NewHandler(processor *Processor, verbose bool) *Handler {
+func NewHandler(processor *Processor, registry AgentStore, verbose bool) *Handler {
 	h := &Handler{
 		processor:       processor,
+		registry:        registry,
 		verbose:         verbose,
 		registerLimiter: rate.NewLimiter(10, 50), // 10/sec with burst of 50
-		agentTTL:        30 * time.Minute,        // Agents inactive for 30 min are removed
+		refusalLog:      rate.NewLimiter(1, 10),
+		agentTTL:        30 * time.Minute, // Agents inactive for 30 min are removed
 		stopCh:          make(chan struct{}),
 	}
 	go h.cleanupLoop()
@@ -113,6 +116,11 @@ func (h *Handler) Stop() {
 
 // Register handles agent registration.
 func (h *Handler) Register(ctx context.Context, req *blazelogv1.RegisterRequest) (*blazelogv1.RegisterResponse, error) {
+	identity, err := h.authenticate(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// Rate limit registration requests
 	if !h.registerLimiter.Allow() {
 		return &blazelogv1.RegisterResponse{
@@ -149,35 +157,33 @@ func (h *Handler) Register(ctx context.Context, req *blazelogv1.RegisterRequest)
 		}, nil
 	}
 
-	// Generate agent ID if not provided
-	agentID := agent.AgentId
-	if agentID == "" {
-		agentID = uuid.New().String()
-	}
-
 	// Store agent info with activity timestamp
 	entry := &agentEntry{info: agent}
 	entry.lastActive.Store(time.Now())
-	h.agents.Store(agentID, entry)
+	h.agents.Store(identity.ID, entry)
 	metrics.GRPCAgentsRegistered.Inc()
 
-	projectID := agent.ProjectId
-	if projectID != "" {
-		log.Printf("agent registered: id=%s name=%s hostname=%s project=%s sources=%d",
-			agentID, agent.Name, agent.Hostname, projectID, len(agent.Sources))
-	} else {
-		log.Printf("agent registered: id=%s name=%s hostname=%s sources=%d (no project)",
-			agentID, agent.Name, agent.Hostname, len(agent.Sources))
+	log.Printf("agent registered: id=%s name=%s hostname=%s projects=%d sources=%d",
+		identity.ID, identity.Name, agent.Hostname, len(identity.ProjectIDs), len(agent.Sources))
+
+	var refused []string
+	for _, src := range agent.Sources {
+		if _, err := identity.ResolveProject(src.ProjectId); err != nil {
+			refusal := fmt.Sprintf("source %q is refused: %v", src.Name, err)
+			refused = append(refused, refusal)
+			log.Printf("agent %s: %s", identity.Name, refusal)
+		}
 	}
 
 	return &blazelogv1.RegisterResponse{
 		Success: true,
-		AgentId: agentID,
+		AgentId: identity.ID,
 		Config: &blazelogv1.StreamConfig{
 			MaxBatchSize:       100,
 			FlushIntervalMs:    1000,
 			CompressionEnabled: false,
 		},
+		RefusedSources: refused,
 	}, nil
 }
 
@@ -208,6 +214,7 @@ type receivedBatch struct {
 // without an error once its entries are stored, with one if they are not. The
 // server keeps no state per agent. An agent sends again what was not
 // acknowledged, and the entry IDs keep a repeated entry from being stored twice.
+// Each batch is checked against the agent's current key and projects.
 func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch, blazelogv1.StreamResponse]) error {
 	atomic.AddInt32(&h.activeStreams, 1)
 	metrics.GRPCStreamsActive.Inc()
@@ -220,7 +227,11 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 		log.Printf("stream started, active streams: %d", atomic.LoadInt32(&h.activeStreams))
 	}
 
+	if _, err := h.authenticate(stream.Context()); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(stream.Context())
+	lastRefusal := ""
 	received := make(chan receivedBatch, maxUnackedBatches)
 	ackErr := make(chan error, 1)
 	acksDone := make(chan struct{})
@@ -294,13 +305,24 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 			}
 			idleTimer.Reset(streamIdleTimeout)
 
+			err := h.admit(ctx, batch)
+			if status.Code(err) == codes.Unauthenticated {
+				return err
+			}
 			next := receivedBatch{sequence: batch.Sequence, entries: len(batch.Entries)}
-			if len(batch.Entries) > maxBatchSize {
-				refusal := make(chan error, 1)
-				refusal <- fmt.Errorf("batch size %d exceeds maximum %d", len(batch.Entries), maxBatchSize)
-				next.result, next.refused = refusal, true
+			switch {
+			case err != nil:
+				next.result = failed(err)
+				if err.Error() != lastRefusal {
+					lastRefusal = err.Error()
+					log.Printf("refused entries, the agent keeps them: %s", lastRefusal)
+				}
+			case len(batch.Entries) > maxBatchSize:
+				next.result = failed(fmt.Errorf("batch size %d exceeds maximum %d", len(batch.Entries), maxBatchSize))
+				next.refused = true
 				log.Printf("refused a batch from agent %s: %d entries, maximum %d", batch.AgentId, len(batch.Entries), maxBatchSize)
-			} else {
+			default:
+				lastRefusal = ""
 				next.result = h.processor.ProcessBatch(batch)
 			}
 
@@ -315,6 +337,13 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 			}
 		}
 	}
+}
+
+// failed is the result of a batch that was not handed on for storing.
+func failed(err error) <-chan error {
+	result := make(chan error, 1)
+	result <- err
+	return result
 }
 
 // sendResults answers the received batches in order, as their results come in.
@@ -353,15 +382,18 @@ func (h *Handler) sendResults(ctx context.Context, stream grpc.BidiStreamingServ
 
 // Heartbeat handles agent heartbeat messages.
 func (h *Handler) Heartbeat(ctx context.Context, req *blazelogv1.HeartbeatRequest) (*blazelogv1.HeartbeatResponse, error) {
+	identity, err := h.authenticate(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// Update agent's last active time
-	if req.AgentId != "" {
-		if entry, ok := h.agents.Load(req.AgentId); ok {
-			e := entry.(*agentEntry)
-			e.lastActive.Store(time.Now())
-			problems := truncateString(strings.Join(req.GetStatus().GetErrors(), "; "), maxProblemsLen)
-			if old := e.problems.Swap(problems); problems != "" && problems != old {
-				log.Printf("agent %q reports: %q", req.AgentId, problems)
-			}
+	if entry, ok := h.agents.Load(identity.ID); ok {
+		e := entry.(*agentEntry)
+		e.lastActive.Store(time.Now())
+		problems := truncateString(strings.Join(req.GetStatus().GetErrors(), "; "), maxProblemsLen)
+		if old := e.problems.Swap(problems); problems != "" && problems != old {
+			log.Printf("agent %q reports: %q", identity.Name, problems)
 		}
 	}
 
@@ -369,9 +401,9 @@ func (h *Handler) Heartbeat(ctx context.Context, req *blazelogv1.HeartbeatReques
 		reqStatus := req.Status
 		if reqStatus != nil {
 			log.Printf("heartbeat from %s: processed=%d buffer=%d sources=%d",
-				req.AgentId, reqStatus.EntriesProcessed, reqStatus.BufferSize, reqStatus.ActiveSources)
+				identity.Name, reqStatus.EntriesProcessed, reqStatus.BufferSize, reqStatus.ActiveSources)
 		} else {
-			log.Printf("heartbeat from %s", req.AgentId)
+			log.Printf("heartbeat from %s", identity.Name)
 		}
 	}
 

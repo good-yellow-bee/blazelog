@@ -140,6 +140,30 @@ var migrations = []Migration{
 			CREATE INDEX IF NOT EXISTS idx_alert_history_created_at ON alert_history(created_at);
 		`,
 	},
+	{
+		Version: 4,
+		Name:    "add_agents",
+		Up: `
+			-- Agents authenticate with a key; only its hash is stored
+			CREATE TABLE IF NOT EXISTS agents (
+				id TEXT PRIMARY KEY,
+				name TEXT UNIQUE NOT NULL,
+				key_hash TEXT UNIQUE NOT NULL,
+				created_at DATETIME NOT NULL,
+				updated_at DATETIME NOT NULL
+			);
+
+			-- Projects an agent may store entries in
+			CREATE TABLE IF NOT EXISTS agent_projects (
+				agent_id TEXT NOT NULL,
+				project_id TEXT NOT NULL,
+				PRIMARY KEY (agent_id, project_id),
+				FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE,
+				FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+			);
+			CREATE INDEX IF NOT EXISTS idx_agent_projects_project ON agent_projects(project_id);
+		`,
+	},
 }
 
 // runMigrations applies all pending migrations.

@@ -133,7 +133,7 @@ func (s *shop) deleteOldest() {
 func (s *shop) start() {
 	store, err := position.Open(filepath.Join(filepath.Dir(s.path), "positions.json"))
 	s.must(err)
-	c, err := NewCollector(s.src, nil, store)
+	c, err := NewCollector(&s.src, nil, store)
 	s.must(err)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.must(c.Start(ctx))

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,14 +17,9 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 )
 
-// defaultDBPath is the default database path, can be overridden via BLAZELOG_DB_PATH env var
-var defaultDBPath = "/data/blazelog.db"
-
-func init() {
-	if envPath := os.Getenv("BLAZELOG_DB_PATH"); envPath != "" {
-		defaultDBPath = envPath
-	}
-}
+// defaultDBPath is the default database path, can be overridden via BLAZELOG_DB_PATH env var.
+// It is ready before any init, where the commands take it.
+var defaultDBPath = cmp.Or(os.Getenv("BLAZELOG_DB_PATH"), "/data/blazelog.db")
 
 var (
 	projectDBPath     string

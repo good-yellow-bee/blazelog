@@ -1,45 +1,26 @@
-# BlazeLog Agent Configuration
-# Copy this file and modify for your environment
+# BlazeLog agent. All keys: docs/CONFIGURATION.md
 
-# Server connection settings
 server:
-  # BlazeLog server address (host:port)
-  address: "localhost:9443"
-
-  # TLS configuration for mTLS (mutual TLS)
-  # Generate certificates with: blazelog ca init && blazelog cert agent
+  address: "blazelog.example.com:9443"
   tls:
-    # Enable mTLS (set to false for insecure mode during development)
-    enabled: false
+    enabled: true  # false only for a trial on one machine
+    cert_file: "/etc/blazelog/certs/agent.crt"
+    key_file: "/etc/blazelog/certs/agent.key"
+    ca_file: "/etc/blazelog/certs/ca.crt"
 
-    # Agent certificate file
-    # cert_file: "/etc/blazelog/certs/agent.crt"
-
-    # Agent private key file
-    # key_file: "/etc/blazelog/certs/agent.key"
-
-    # CA certificate for verifying server certificate
-    # ca_file: "/etc/blazelog/certs/ca.crt"
-
-    # Skip server certificate verification (dev only, NOT recommended for production)
-    # insecure_skip_verify: false
-
-# Agent settings
 agent:
-  # Agent name (defaults to hostname if empty)
-  name: "my-server"
-
-  # Number of log entries per batch (default and maximum: 100)
+  name: ""  # empty: host name
+  key_file: "/etc/blazelog/certs/blazelog-key"  # the agent's key, see docs/DEPLOYMENT.md#agents
+  # project_id: ""  # ID of the project; not needed when the agent has one
+  # entries per batch, default and maximum: 100
   batch_size: 100
-
-  # Interval to flush batches (default: 1s)
   flush_interval: 1s
 
-# Entries wait here until the server has stored them, together with the read positions.
-# Keep the directory across restarts. When it is full, reading waits and nothing is dropped.
-# reliability:
-#   buffer_dir: "/var/lib/blazelog/buffer"  # default: ~/.blazelog/buffer
-#   buffer_max_size: "100MB"                # default
+reliability:
+  # Entries wait here until the server has stored them, together with the read positions.
+  # Keep the directory across restarts. When it is full, reading waits and nothing is dropped.
+  buffer_dir: "/var/lib/blazelog/buffer"
+  buffer_max_size: "100MB"
 
 # Personal data masking (enabled by default before entries touch disk).
 # Masked values cannot be brought back.
@@ -59,78 +40,43 @@ agent:
 # PrestaShop before 9 and its exception file, and the PHP-FPM log.
 # masking: set to false on a source to disable masking for that source only.
 sources:
-  # Nginx access logs
   - name: "nginx-access"
     type: "nginx"
     path: "/var/log/nginx/access.log"
-    follow: true
     # start_at: "beginning"
+    # project_id: ""  # needed for each source when the agent has several projects
 
-  # Nginx error logs
-  - name: "nginx-error"
-    type: "nginx-error"
-    path: "/var/log/nginx/error.log"
-    follow: true
-    # timezone: "Europe/Warsaw"
-
-  # Magento system logs
+  # More examples. A missing file is waited for.
   # - name: "magento-system"
   #   type: "magento"
   #   path: "/var/www/html/var/log/system.log"
-  #   follow: true
-
-  # Magento exception logs
-  # - name: "magento-exception"
-  #   type: "magento"
-  #   path: "/var/www/html/var/log/exception.log"
-  #   follow: true
-
-  # PrestaShop logs
-  # - name: "prestashop-logs"
+  # - name: "prestashop"
   #   type: "prestashop"
-  #   path: "/var/www/prestashop/var/logs/*.log"
+  #   path: "/var/www/prestashop/var/logs/prod.log"
   #   timezone: "Europe/Warsaw"
-  #   follow: true
-
-  # Shopware logs
   # - name: "shopware"
   #   type: "shopware"
   #   path: "/var/www/shopware/var/log/*.log"
-  #   follow: true
-
-  # WordPress debug logs
-  # - name: "wordpress-debug"
+  # - name: "wordpress"
   #   type: "wordpress"
   #   path: "/var/www/wordpress/wp-content/debug.log"
-  #   follow: true
-
-  # WooCommerce logs
   # - name: "woocommerce"
   #   type: "woocommerce"
   #   path: "/var/www/wordpress/wp-content/uploads/wc-logs/*.log"
-  #   follow: true
-
-  # PHP error log or PHP-FPM log
   # - name: "php-errors"
   #   type: "php"
   #   path: "/var/log/php_errors.log"
-  #   follow: true
-
-  # Apache access logs
   # - name: "apache-access"
   #   type: "apache"
   #   path: "/var/log/apache2/access.log"
-  #   follow: true
-
-  # Apache error logs
+  # - name: "nginx-error"
+  #   type: "nginx-error"
+  #   path: "/var/log/nginx/error.log"
+  #   timezone: "Europe/Warsaw"
   # - name: "apache-error"
   #   type: "apache-error"
   #   path: "/var/log/apache2/error.log"
   #   timezone: "Europe/Warsaw"
-  #   follow: true
 
-# Labels for categorization and filtering
 labels:
   environment: "production"
-  project: "my-project"
-  team: "ops"

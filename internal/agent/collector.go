@@ -23,13 +23,14 @@ const countInterval = time.Minute
 
 // SourceConfig defines a log source to collect.
 type SourceConfig struct {
-	Name    string
-	Type    string
-	Path    string // file path or glob pattern
-	Follow  bool
-	StartAt string          // where the first start begins: StartAtBeginning, else at the end
-	Masking *bool           // nil or true = mask personal data (default); false = disable masking
-	Masker  *privacy.Masker // optional custom masker; defaults to privacy.Default() when masking is on
+	Name      string
+	Type      string
+	Path      string // file path or glob pattern
+	Follow    bool
+	ProjectID string          // project of this source; empty: the agent's
+	StartAt   string          // where the first start begins: StartAtBeginning, else at the end
+	Masking   *bool           // nil or true = mask personal data (default); false = disable masking
+	Masker    *privacy.Masker // optional custom masker; defaults to privacy.Default() when masking is on
 	// Location is the zone of timestamps that do not name one; nil means UTC.
 	Location *time.Location
 }
@@ -52,7 +53,7 @@ type Collector struct {
 
 // NewCollector creates a new collector for the given source. With positions, reading goes
 // on where the committed entries end; without (nil), it always starts anew.
-func NewCollector(source SourceConfig, labels map[string]string, positions *position.Store) (*Collector, error) { //nolint:gocritic // copied once per source
+func NewCollector(source *SourceConfig, labels map[string]string, positions *position.Store) (*Collector, error) {
 	parserOpts := parser.DefaultParserOptions()
 	parserOpts.Location = source.Location
 	p, ok := parser.New(source.Type, parserOpts)
@@ -92,7 +93,7 @@ func NewCollector(source SourceConfig, labels map[string]string, positions *posi
 	}
 
 	return &Collector{
-		source:  source,
+		source:  *source,
 		tailer:  t,
 		joiner:  newJoiner(p, masker),
 		entries: make(chan *models.LogEntry, 100),

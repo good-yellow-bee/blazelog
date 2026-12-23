@@ -16,7 +16,7 @@
 - `make fmt` applies `gofmt` across the repo.
 - `make templ-generate` and `make web-build` regenerate Templ and Tailwind artifacts.
 - `make dev-web` runs Templ + Tailwind watchers for UI work.
-- Local run: `./build/blazelog-server --config configs/server.yaml`.
+- Local run: `./build/blazelog-server --config configs/server-local.yaml` (secrets: `docs/DEPLOYMENT.md#development`).
 - E2E: `cd e2e && npm ci && cd .. && make build-server && ./scripts/run-e2e.sh`.
 
 ## Coding Style & Naming Conventions

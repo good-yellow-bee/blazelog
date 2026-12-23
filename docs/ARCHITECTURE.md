@@ -24,7 +24,7 @@ This document describes the internal architecture of BlazeLog.
 │  │ (watch)  │→ │ (parse)  │→ │ (batch)  │→ │ Client   │                │
 │  └──────────┘  └──────────┘  └──────────┘  └──────────┘                │
 └─────────────────────────────────┬───────────────────────────────────────┘
-                                  │ gRPC + mTLS
+                                  │ gRPC + TLS 
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                          BlazeLog Server                                 │
@@ -103,9 +103,9 @@ Log File → Tailer → Parser → Buffer → gRPC Stream → Server
 1. **Tailer** detects new content via fsnotify
 2. **Parser** converts raw lines to structured LogEntry
 3. **Buffer** writes entries to the agent's disk (after 1 second at the latest, sooner at 5000 entries or 4 MB), then the read position is saved
-4. **gRPC Stream** sends LogBatch to server
+4. **gRPC Stream** sends LogBatch to server, a stream and a disk buffer for each project. The server checks the agent's key and project for every batch
 5. **Batch Writer** (`internal/storage/log_buffer.go`) joins the batches of all agents (1000 rows or 5 seconds)
-6. **ClickHouse** stores logs with MergeTree engine; entries whose ID is in the table already are left out
+6. **ClickHouse** stores logs with MergeTree engine; entries stored already are left out
 7. The server acknowledges the batch, and the agent removes it from its disk
 
 ### Log Ingestion (SSH Mode)
@@ -209,7 +209,7 @@ TTL _date + INTERVAL 30 DAY DELETE;
 - Batches inserts for efficiency (1000 rows or 5 seconds)
 - Uses ClickHouse's batch insert API
 - If an insert fails, the batches go back to their agents, which keep them on disk and send them again
-- Looks up the entry IDs before each insert, so entries sent again are stored once. This needs one server per table
+- Stores an entry under an ID made from the registered agent, the project and the ID the agent gave it, and looks these up before each insert, so entries sent again are stored once. This needs one server per table
 
 ---
 
@@ -262,7 +262,7 @@ TTL _date + INTERVAL 30 DAY DELETE;
 
 | Layer | Mechanism |
 |-------|-----------|
-| Agent → Server | mTLS (mutual TLS) |
+| Agent → Server | TLS and a key per agent, on request also a client certificate (mTLS) |
 | User → API | JWT tokens |
 | User → Web | Session cookies |
 | SSH Collection | SSH key auth |
@@ -377,19 +377,7 @@ blazelog-agent (single binary)
 docker-compose.yml
 ├── blazelog-server
 ├── blazelog-agent (optional, for local files)
-├── clickhouse
-└── (nginx reverse proxy)
-```
-
-### Kubernetes Mode
-
-```
-Namespace: blazelog
-├── Deployment: blazelog-server
-├── DaemonSet: blazelog-agent
-├── StatefulSet: clickhouse
-├── Services, ConfigMaps, Secrets
-└── Ingress
+└── clickhouse
 ```
 
 ---

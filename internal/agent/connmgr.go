@@ -49,6 +49,7 @@ func (s ConnState) String() string {
 type ConnManagerConfig struct {
 	ServerAddress string
 	TLS           *TLSConfig
+	Key           Key
 	AgentInfo     *blazelogv1.AgentInfo
 
 	// Retry settings
@@ -88,9 +89,9 @@ type ConnManager struct {
 }
 
 // NewConnManager creates a new connection manager.
-func NewConnManager(config ConnManagerConfig) *ConnManager {
+func NewConnManager(config *ConnManagerConfig) *ConnManager {
 	cm := &ConnManager{
-		config: config,
+		config: *config,
 		backoff: NewBackoffWithConfig(
 			config.InitialBackoff,
 			config.MaxBackoff,
@@ -148,6 +149,7 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 	cm.setState(ConnStateConnecting)
 
 	attempts := 0
+	lastFailure := ""
 	var logged time.Time
 	for {
 		select {
@@ -177,8 +179,8 @@ func (cm *ConnManager) Connect(ctx context.Context) error {
 			return fmt.Errorf("max retries (%d) exceeded: %w", cm.config.MaxRetries, err)
 		}
 
-		if time.Since(logged) >= repeatLogAfter && ctx.Err() == nil {
-			logged = time.Now()
+		if (err.Error() != lastFailure || time.Since(logged) >= repeatLogAfter) && ctx.Err() == nil {
+			lastFailure, logged = err.Error(), time.Now()
 			log.Printf("[agent] cannot connect to %s, trying again: %v", cm.config.ServerAddress, err)
 		}
 		delay := cm.backoff.Next()
@@ -262,7 +264,7 @@ func (cm *ConnManager) doConnect(ctx context.Context) error {
 	}
 
 	// Create new client
-	client, err := NewClient(cm.config.ServerAddress, cm.config.TLS)
+	client, err := NewClient(cm.config.ServerAddress, cm.config.TLS, cm.config.Key)
 	if err != nil {
 		return fmt.Errorf("create client: %w", err)
 	}
@@ -291,16 +293,8 @@ func (cm *ConnManager) doConnect(ctx context.Context) error {
 		return fmt.Errorf("register: %w", err)
 	}
 
-	// Check context again before starting stream
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-
-	// Start stream
-	if err := client.StartStream(ctx); err != nil {
-		return fmt.Errorf("start stream: %w", err)
+	for _, refused := range resp.RefusedSources {
+		log.Printf("[agent] ERROR: %s; its entries wait on disk", refused)
 	}
 
 	cm.mu.Lock()

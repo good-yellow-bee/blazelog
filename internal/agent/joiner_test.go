@@ -23,7 +23,7 @@ func collect(t *testing.T, logType, content string) ([]*models.LogEntry, *Collec
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewCollector(SourceConfig{Name: "shop", Type: logType, Path: path}, nil, nil)
+	c, err := NewCollector(&SourceConfig{Name: "shop", Type: logType, Path: path}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestLinesNotUnderstoodAreKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer buf.Close()
-	a := &Agent{collectors: []*Collector{c}, buffer: buf}
+	a := &Agent{collectors: []*Collector{c}, lanes: []*lane{{buffer: buf}}}
 	if status := a.buildStatus(); len(status.Errors) != 1 || status.Errors[0] != c.Problems() {
 		t.Errorf("status errors: %v", status.Errors)
 	}
@@ -144,7 +144,7 @@ func TestLongTextIsCutAtACharacter(t *testing.T) {
 func TestLastEntryArrivesWhileFollowing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c, err := NewCollector(SourceConfig{Name: "shop", Type: "magento", Path: filepath.Join(dir, "*.log"), Follow: true}, nil, nil)
+	c, err := NewCollector(&SourceConfig{Name: "shop", Type: "magento", Path: filepath.Join(dir, "*.log"), Follow: true}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestSourceLocationAppliesToTimesWithoutZone(t *testing.T) {
 	if err := os.WriteFile(path, []byte("2026/12/22 20:50:04 [error] 24#24: *1 boom\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewCollector(SourceConfig{Name: "web", Type: "nginx-error", Path: path, Location: time.FixedZone("", 3600)}, nil, nil)
+	c, err := NewCollector(&SourceConfig{Name: "web", Type: "nginx-error", Path: path, Location: time.FixedZone("", 3600)}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

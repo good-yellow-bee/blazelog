@@ -54,7 +54,6 @@ func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 
 // Live returns liveness probe status.
 // Returns 200 if the process is running.
-// Use for Kubernetes liveness probes.
 func (h *Handler) Live(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -65,7 +64,6 @@ func (h *Handler) Live(w http.ResponseWriter, r *http.Request) {
 
 // Ready returns readiness probe status.
 // Checks all registered dependencies and returns 200 only if all are healthy.
-// Use for Kubernetes readiness probes.
 func (h *Handler) Ready(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()

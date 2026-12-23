@@ -9,13 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
-	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/position"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/good-yellow-bee/blazelog/pkg/config"
@@ -26,7 +26,8 @@ import (
 type Config struct {
 	ID            string
 	Name          string
-	ProjectID     string // Project this agent belongs to
+	ProjectID     string // Project of the sources that name none
+	Key           Key
 	ServerAddress string
 	BatchSize     int
 	FlushInterval time.Duration
@@ -48,13 +49,9 @@ type Agent struct {
 	config      *Config
 	connMgr     *ConnManager
 	heartbeater *Heartbeater
-	buffer      *buffer.DiskBuffer
+	lanes       []*lane
 	positions   *position.Store
 	collectors  []*Collector
-
-	entriesChan chan *models.LogEntry
-	stored      chan struct{} // signals new entries in the buffer
-	freed       chan struct{} // signals new room in the buffer
 
 	// Metrics for heartbeat status
 	entriesProcessed uint64
@@ -108,13 +105,13 @@ func New(cfg *Config) (*Agent, error) {
 		bufCfg.MaxSize = cfg.BufferMaxSize
 	}
 
-	buf, err := buffer.NewDiskBuffer(bufCfg)
+	lanes, err := openLanes(cfg, bufCfg)
 	if err != nil {
-		return nil, fmt.Errorf("create buffer: %w", err)
+		return nil, err
 	}
 
 	fail := func(err error) (*Agent, error) {
-		buf.Close()
+		closeLanes(lanes)
 		return nil, err
 	}
 	positions, err := position.Open(filepath.Join(bufCfg.Dir, "positions.json"))
@@ -122,16 +119,22 @@ func New(cfg *Config) (*Agent, error) {
 		return fail(err)
 	}
 	// A crash can come between writing entries and saving their read positions.
-	var ends []position.Position
-	for _, note := range buf.Notes() {
-		noted, err := decodeEnds(note)
-		if err != nil {
+	// Per lane: the last note of one can be older than the last of another.
+	for _, l := range lanes {
+		var ends []position.Position
+		for _, note := range l.buffer.Notes() {
+			noted, err := decodeEnds(note)
+			if err != nil {
+				return fail(fmt.Errorf("restore read positions: %w", err))
+			}
+			ends = append(ends, noted...)
+		}
+		if err := positions.Commit(lastEnds(ends)...); err != nil {
 			return fail(fmt.Errorf("restore read positions: %w", err))
 		}
-		ends = append(ends, noted...)
 	}
-	if err := positions.Commit(lastEnds(ends)...); err != nil {
-		return fail(fmt.Errorf("restore read positions: %w", err))
+	if lanes, err = sortEntries(cfg, bufCfg, lanes); err != nil {
+		return fail(err)
 	}
 	if cfg.ID == "" {
 		if cfg.ID, err = savedAgentID(filepath.Join(bufCfg.Dir, "agent_id")); err != nil {
@@ -140,12 +143,9 @@ func New(cfg *Config) (*Agent, error) {
 	}
 
 	return &Agent{
-		config:      cfg,
-		buffer:      buf,
-		positions:   positions,
-		entriesChan: make(chan *models.LogEntry, 1000),
-		stored:      make(chan struct{}, 1),
-		freed:       make(chan struct{}, 1),
+		config:    cfg,
+		lanes:     lanes,
+		positions: positions,
 	}, nil
 }
 
@@ -184,7 +184,15 @@ func writeSynced(path, content string) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// Not every system can sync a directory.
+	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = dir.Sync()
+		dir.Close()
+	}
+	return nil
 }
 
 // Run starts the agent and blocks until the context is canceled.
@@ -193,9 +201,9 @@ func writeSynced(path, content string) error {
 // position saved. The sender takes them from there, whether or not a server is
 // connected, and they stay until the server has stored them.
 func (a *Agent) Run(ctx context.Context) error {
-	defer a.buffer.Close()
+	defer closeLanes(a.lanes)
 
-	if n := a.buffer.Len(); n > 0 {
+	if n := a.BufferLen(); n > 0 {
 		log.Printf("[agent] found %d buffered entries from previous run", n)
 	}
 
@@ -203,16 +211,16 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.startCollectors(ctx); err != nil {
 		return fmt.Errorf("start collectors: %w", err)
 	}
-	go a.mergeEntries(ctx)
-	allStored := make(chan struct{})
-	go func() {
-		defer close(allStored)
-		a.storeCollected(ctx)
-	}()
+	var allStored sync.WaitGroup
+	for _, l := range a.lanes {
+		go a.mergeEntries(ctx, l)
+		allStored.Go(func() { a.storeCollected(ctx, l) })
+	}
 
-	a.connMgr = NewConnManager(ConnManagerConfig{
+	a.connMgr = NewConnManager(&ConnManagerConfig{
 		ServerAddress:  a.config.ServerAddress,
 		TLS:            a.config.TLS,
+		Key:            a.config.Key,
 		AgentInfo:      a.buildAgentInfo(),
 		InitialBackoff: a.config.ReconnectInitial,
 		MaxBackoff:     a.config.ReconnectMax,
@@ -247,32 +255,35 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}()
 
-	senderDone := make(chan struct{})
-	go func() {
-		defer close(senderDone)
-		a.sendEntries(sendCtx)
-	}()
+	var senders sync.WaitGroup
+	for _, l := range a.lanes {
+		senders.Go(func() { a.sendEntries(sendCtx, l) })
+	}
 
 	<-ctx.Done()
 	a.logf("shutting down...")
 	for _, c := range a.collectors {
 		c.Stop()
 	}
-	<-allStored
+	allStored.Wait()
 	a.drain()
 	stopSending()
 	a.connMgr.Close()
-	<-senderDone
+	senders.Wait()
 	return nil
 }
 
-// drain waits until the buffered entries are sent, as long as a server is connected.
+// drain waits until the buffered entries are sent, as long as a server is connected
+// and stores them.
 func (a *Agent) drain() {
 	deadline := time.Now().Add(drainTimeout)
-	for a.buffer.Len() > 0 && a.connMgr.IsConnected() && time.Now().Before(deadline) {
+	sending := func() bool {
+		return slices.ContainsFunc(a.lanes, func(l *lane) bool { return l.buffer.Len() > 0 && l.refusal.Load() == nil })
+	}
+	for sending() && a.connMgr.IsConnected() && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if n := a.buffer.Len(); n > 0 {
+	if n := a.BufferLen(); n > 0 {
 		log.Printf("[agent] %d entries wait on disk for the next start", n)
 	}
 }
@@ -282,12 +293,14 @@ func (a *Agent) buildAgentInfo() *blazelogv1.AgentInfo {
 	hostname, _ := os.Hostname()
 
 	sources := make([]*blazelogv1.LogSource, len(a.config.Sources))
-	for i, src := range a.config.Sources {
+	for i := range a.config.Sources {
+		src := &a.config.Sources[i]
 		sources[i] = &blazelogv1.LogSource{
-			Name:   src.Name,
-			Path:   src.Path,
-			Type:   src.Type,
-			Follow: src.Follow,
+			Name:      src.Name,
+			Path:      src.Path,
+			Type:      src.Type,
+			Follow:    src.Follow,
+			ProjectId: a.config.projectOf(src),
 		}
 	}
 
@@ -312,7 +325,7 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 	return &blazelogv1.AgentStatus{
 		Errors:           a.problems(),
 		EntriesProcessed: atomic.LoadUint64(&a.entriesProcessed),
-		BufferSize:       uint64(a.buffer.Len()),
+		BufferSize:       uint64(a.BufferLen()),
 		ActiveSources:    int32(len(a.collectors)),
 		MemoryBytes:      memStats.Alloc,
 	}
@@ -327,8 +340,15 @@ func (a *Agent) problems() []string {
 	if n := atomic.LoadUint64(&a.saveFailures); n > 0 {
 		problems = append(problems, fmt.Sprintf("entries could not be saved on disk %d times, reading waited", n))
 	}
-	if n := a.buffer.Damaged(); n > 0 {
-		problems = append(problems, fmt.Sprintf("%d damaged records skipped in the disk buffer", n))
+	damaged := 0
+	for _, l := range a.lanes {
+		damaged += l.buffer.Damaged()
+		if reason := l.refusal.Load(); reason != nil {
+			problems = append(problems, fmt.Sprintf("entries of %s wait on disk: %s", l, *reason))
+		}
+	}
+	if damaged > 0 {
+		problems = append(problems, fmt.Sprintf("%d damaged records skipped in the disk buffer", damaged))
 	}
 	if n := atomic.LoadUint64(&a.entriesRefused); n > 0 {
 		problems = append(problems, fmt.Sprintf("%d entries refused by the server", n))
@@ -343,7 +363,8 @@ func (a *Agent) problems() []string {
 
 // startCollectors creates and starts all log collectors.
 func (a *Agent) startCollectors(ctx context.Context) error {
-	for _, src := range a.config.Sources {
+	for i := range a.config.Sources {
+		src := &a.config.Sources[i]
 		collector, err := NewCollector(src, a.config.Labels, a.positions)
 		if err != nil {
 			return fmt.Errorf("create collector for %s: %w", src.Name, err)
@@ -354,24 +375,36 @@ func (a *Agent) startCollectors(ctx context.Context) error {
 		}
 
 		a.collectors = append(a.collectors, collector)
+		l := a.laneOf(a.config.projectOf(src))
+		l.collectors = append(l.collectors, collector)
 		a.logf("started collector: %s (%s)", src.Name, src.Path)
 	}
 
 	return nil
 }
 
-// mergeEntries reads from all collector channels and sends to a single channel.
-func (a *Agent) mergeEntries(ctx context.Context) {
+// laneOf returns the lane of a configured project.
+func (a *Agent) laneOf(project string) *lane {
+	for _, l := range a.lanes {
+		if l.project == project {
+			return l
+		}
+	}
+	panic("agent: no lane for project " + project) // New opens one for each
+}
+
+// mergeEntries reads from all collector channels of a lane and sends to a single channel.
+func (a *Agent) mergeEntries(ctx context.Context, l *lane) {
 	var wg sync.WaitGroup
 
-	for _, c := range a.collectors {
+	for _, c := range l.collectors {
 		wg.Add(1)
 		go func(collector *Collector) {
 			defer wg.Done()
 			for entry := range collector.Entries() {
 				atomic.AddUint64(&a.entriesProcessed, 1)
 				select {
-				case a.entriesChan <- entry:
+				case l.entries <- entry:
 				case <-ctx.Done():
 					return
 				}
@@ -380,11 +413,11 @@ func (a *Agent) mergeEntries(ctx context.Context) {
 	}
 
 	wg.Wait()
-	close(a.entriesChan)
+	close(l.entries)
 }
 
 // storeCollected moves the collected entries to the disk buffer until the collectors end.
-func (a *Agent) storeCollected(ctx context.Context) {
+func (a *Agent) storeCollected(ctx context.Context, l *lane) {
 	ticker := time.NewTicker(a.config.FlushInterval)
 	defer ticker.Stop()
 
@@ -395,7 +428,7 @@ func (a *Agent) storeCollected(ctx context.Context) {
 	for open := true; open; {
 		full := false
 		select {
-		case entry, ok := <-a.entriesChan:
+		case entry, ok := <-l.entries:
 			if !ok {
 				open = false
 				break
@@ -420,10 +453,10 @@ func (a *Agent) storeCollected(ctx context.Context) {
 		}
 
 		if (full || !open) && len(entries)+len(ends) > 0 {
-			if !a.store(ctx, entries, ends) {
+			if !a.store(ctx, l, entries, ends) {
 				// Nothing after these entries may be stored either: its position
 				// would skip them. All of it is read again after the next start.
-				for range a.entriesChan { //nolint:revive // lets the collectors end
+				for range l.entries { //nolint:revive // lets the collectors end
 				}
 				return
 			}
@@ -438,7 +471,7 @@ func (a *Agent) storeCollected(ctx context.Context) {
 // read an entry again that it has on disk.
 // While the buffer is full or the disk fails, store waits, and reading waits with it.
 // It returns false if ctx ended before that.
-func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Position) bool {
+func (a *Agent) store(ctx context.Context, l *lane, entries [][]byte, ends []position.Position) bool {
 	ends = lastEnds(ends)
 	note, err := encodeEnds(ends)
 	if err != nil {
@@ -451,7 +484,7 @@ func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Pos
 	for {
 		var err error
 		if !written {
-			err = a.buffer.Write(entries, note)
+			err = l.buffer.Write(entries, note)
 			written = err == nil
 		}
 		if written {
@@ -464,7 +497,7 @@ func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Pos
 				full = true
 				atomic.AddUint64(&a.errorCount, 1)
 				total := atomic.AddUint64(&a.bufferFull, 1)
-				log.Printf("[agent] warning: disk buffer is full (%d entries), reading waits for room; %d times since start", a.buffer.Len(), total)
+				log.Printf("[agent] warning: disk buffer of %s is full (%d entries), reading waits for room; %d times since start", l, l.buffer.Len(), total)
 			}
 		} else {
 			if !failed {
@@ -480,7 +513,7 @@ func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Pos
 		select {
 		case <-ctx.Done():
 			return false
-		case <-a.freed:
+		case <-l.freed:
 		case <-time.After(time.Second):
 		}
 	}
@@ -488,14 +521,18 @@ func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Pos
 	if failed {
 		log.Printf("[agent] entries can be saved again")
 	}
-	a.buffer.Release()
-	notify(a.stored)
+	l.buffer.Release()
+	notify(l.stored)
 	return true
 }
 
-// BufferLen returns the current buffer length.
+// BufferLen returns how many entries wait on disk.
 func (a *Agent) BufferLen() int {
-	return a.buffer.Len()
+	n := 0
+	for _, l := range a.lanes {
+		n += l.buffer.Len()
+	}
+	return n
 }
 
 // Stats returns current agent statistics.

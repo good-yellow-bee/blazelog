@@ -1,10 +1,16 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/good-yellow-bee/blazelog/internal/agent"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -14,6 +20,8 @@ func TestLoadConfig(t *testing.T) {
 	configContent := `
 server:
   address: "localhost:9443"
+  tls:
+    enabled: false
 
 agent:
   name: "test-agent"
@@ -62,11 +70,67 @@ labels:
 	}
 }
 
+func TestAgentConfig(t *testing.T) {
+	configFile := filepath.Join(t.TempDir(), "agent.yaml")
+	content := `
+server:
+  address: "server:9443"
+  tls: {ca_file: "ca.crt"}
+agent: {id: "a", name: "n", project_id: "shop-a", key_file: "key", batch_size: 50, flush_interval: 2s}
+reliability: {buffer_dir: "buf", buffer_max_size: "2KB", heartbeat_interval: 3s, reconnect_initial: 4s, reconnect_max: 5s}
+sources:
+  - {name: "one", type: "nginx", path: "one.log"}
+  - {name: "two", type: "nginx", path: "two.log", project_id: "shop-b", start_at: "beginning", timezone: "Europe/Warsaw", masking: true}
+masking: {enabled: false}
+labels: {env: "test"}
+`
+	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BLAZELOG_AGENT_KEY", "from the environment")
+	cfg, err := LoadConfig(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := cfg.agentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	warsaw, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, off := true, false
+	want := &agent.Config{
+		ID:            "a",
+		Name:          "n",
+		ProjectID:     "shop-a",
+		Key:           agent.Key{File: "key", Value: "from the environment"},
+		ServerAddress: "server:9443",
+		BatchSize:     50,
+		FlushInterval: 2 * time.Second,
+		Sources: []agent.SourceConfig{
+			{Name: "one", Type: "nginx", Path: "one.log", Follow: true, Location: time.UTC, Masking: &off, Masker: privacy.Default()},
+			{Name: "two", Type: "nginx", Path: "two.log", Follow: true, ProjectID: "shop-b", StartAt: "beginning", Location: warsaw, Masking: &on, Masker: privacy.Default()},
+		},
+		Labels:            map[string]string{"env": "test"},
+		TLS:               &agent.TLSConfig{CAFile: "ca.crt"},
+		BufferDir:         "buf",
+		BufferMaxSize:     2048,
+		HeartbeatInterval: 3 * time.Second,
+		ReconnectInitial:  4 * time.Second,
+		ReconnectMax:      5 * time.Second,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
 func TestLoadConfigStartAt(t *testing.T) {
 	for value, ok := range map[string]bool{"beginning": true, "end": true, "start": false} {
 		configFile := filepath.Join(t.TempDir(), "agent.yaml")
 		content := `
-server: {address: "localhost:9443"}
+server: {address: "localhost:9443", tls: {enabled: false}}
 sources:
   - {name: "shop", type: "magento", path: "/var/log/*.log", start_at: "` + value + `"}
 `
@@ -87,7 +151,7 @@ func TestLoadConfigTimezone(t *testing.T) {
 	for value, ok := range map[string]bool{"": true, "Europe/Warsaw": true, "Local": true, "Europe/Warszawa": false} {
 		configFile := filepath.Join(t.TempDir(), "agent.yaml")
 		content := `
-server: {address: "localhost:9443"}
+server: {address: "localhost:9443", tls: {enabled: false}}
 sources:
   - {name: "shop", type: "nginx-error", path: "/var/log/x.log", timezone: "` + value + `"}
 `
@@ -108,6 +172,8 @@ func TestLoadConfigDefaults(t *testing.T) {
 	configContent := `
 server:
   address: "localhost:9443"
+  tls:
+    enabled: false
 
 sources:
   - name: "test"
@@ -146,23 +212,33 @@ func TestLoadConfigValidation(t *testing.T) {
 		},
 		{
 			name:    "no sources",
-			config:  "server:\n  address: localhost:9443",
+			config:  "server:\n  address: localhost:9443\n  tls: {enabled: false}",
 			wantErr: "at least one source is required",
 		},
 		{
 			name:    "source missing name",
-			config:  "server:\n  address: localhost:9443\nsources:\n  - type: nginx\n    path: /tmp/test.log",
+			config:  "server:\n  address: localhost:9443\n  tls: {enabled: false}\nsources:\n  - type: nginx\n    path: /tmp/test.log",
 			wantErr: "sources[0].name is required",
 		},
 		{
 			name:    "source missing path",
-			config:  "server:\n  address: localhost:9443\nsources:\n  - name: test\n    type: nginx",
+			config:  "server:\n  address: localhost:9443\n  tls: {enabled: false}\nsources:\n  - name: test\n    type: nginx",
 			wantErr: "sources[0].path is required",
 		},
 		{
 			name:    "source missing type",
-			config:  "server:\n  address: localhost:9443\nsources:\n  - name: test\n    path: /tmp/test.log",
+			config:  "server:\n  address: localhost:9443\n  tls: {enabled: false}\nsources:\n  - name: test\n    path: /tmp/test.log",
 			wantErr: "sources[0].type is required",
+		},
+		{
+			name:    "certificate without its key",
+			config:  "server:\n  address: localhost:9443\n  tls: {ca_file: ca.crt, cert_file: agent.crt}\nsources:\n  - {name: a, type: nginx, path: a.log}",
+			wantErr: "belong together",
+		},
+		{
+			name:    "one source name for two projects",
+			config:  "server:\n  address: localhost:9443\n  tls: {enabled: false}\nsources:\n  - {name: a, type: nginx, path: a.log, project_id: one}\n  - {name: a, type: nginx, path: b.log, project_id: two}",
+			wantErr: "used twice with different project_id",
 		},
 	}
 
@@ -186,6 +262,63 @@ func TestLoadConfigValidation(t *testing.T) {
 	}
 }
 
+func TestLoadConfigEncryptsByDefault(t *testing.T) {
+	_, err := loadConfig(t, "server:\n  address: localhost:9443\nsources:\n  - {name: a, type: nginx, path: /tmp/a.log}")
+	if err == nil || !strings.Contains(err.Error(), "server.tls.ca_file is required") {
+		t.Fatalf("error = %v, want a missing CA", err)
+	}
+}
+
+func TestWarnIgnoredSettings(t *testing.T) {
+	cfg, err := loadConfig(t, `
+server:
+  address: localhost:9443
+  tls: {enabled: false, ca: /tmp/ca.crt}
+sources:
+  - {name: a, type: nginx, path: /tmp/a.log, folow: true}
+  - {name: b, type: nginx, path: /tmp/b.log, follow: false}
+  - {name: c, type: nginx, path: /tmp/c.log, follow: true}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	cfg.WarnIgnoredSettings(func(format string, args ...any) { got = append(got, fmt.Sprintf(format, args...)) })
+
+	want := []string{"server.tls.ca (line 4)", "sources[0].folow (line 6)", `source "b"`, "TLS is disabled"}
+	if len(got) != len(want) {
+		t.Fatalf("warnings = %q, want %d", got, len(want))
+	}
+	for i := range want {
+		if !strings.Contains(got[i], want[i]) {
+			t.Errorf("warning %d = %q, want containing %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestParseBufferSize(t *testing.T) {
+	for value, want := range map[string]int64{"512": 512, "10B": 10, "2KB": 2048, "500MB": 500 << 20, "1 gb": 1 << 30} {
+		if got, err := parseBufferSize(value); err != nil || got != want {
+			t.Errorf("parseBufferSize(%q) = %d, %v, want %d", value, got, err, want)
+		}
+	}
+	for _, value := range []string{"", "MB", "lots", "-1MB", "0"} {
+		if got, err := parseBufferSize(value); err == nil {
+			t.Errorf("parseBufferSize(%q) = %d, want an error", value, got)
+		}
+	}
+}
+
+func loadConfig(t *testing.T, content string) (*Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "agent.yaml")
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return LoadConfig(path)
+}
+
 func TestLoadConfigFileNotFound(t *testing.T) {
 	_, err := LoadConfig("/nonexistent/config.yaml")
 	if err == nil {
@@ -199,6 +332,7 @@ func TestLoadConfigMasking(t *testing.T) {
 	validYAML := `
 server:
   address: "localhost:9443"
+  tls: {enabled: false}
 masking:
   patterns:
     - name: "tax-id"
@@ -233,6 +367,7 @@ sources:
 	invalidYAML := `
 server:
   address: "localhost:9443"
+  tls: {enabled: false}
 masking:
   patterns:
     - name: "broken"
@@ -262,4 +397,27 @@ func containsSubstring(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+func TestShippedConfigsLoadWithoutUnknownKeys(t *testing.T) {
+	for _, path := range []string{"../../configs/agent.yaml", "../../configs/agent-local.yaml", "../../deployments/docker/config/agent.yaml"} {
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		if len(cfg.unknownKeys)+len(cfg.notFollowed) > 0 {
+			t.Errorf("%s: ignored settings %q %q", path, cfg.unknownKeys, cfg.notFollowed)
+		}
+		if local := strings.HasSuffix(path, "-local.yaml"); cfg.Server.TLS.Enabled == local {
+			t.Errorf("%s: server.tls.enabled = %v", path, cfg.Server.TLS.Enabled)
+		}
+	}
+}
+
+func TestLoadConfigErrorNamesUnknownKeys(t *testing.T) {
+	_, err := loadConfig(t, "server:\n  address: localhost:9443\n  tls: {certfile: a.crt}\nsources:\n  - {name: a, type: nginx, path: /tmp/a.log}")
+	if err == nil || !strings.Contains(err.Error(), "server.tls.certfile (line 3)") {
+		t.Fatalf("error = %v, want the misspelled key", err)
+	}
 }

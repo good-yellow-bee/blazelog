@@ -175,12 +175,13 @@ func TestConnManagerReconnect(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     500 * time.Millisecond,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 	cm.SetVerbose(true)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -218,13 +219,14 @@ func TestConnManagerRetry(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 50 * time.Millisecond,
 		MaxBackoff:     200 * time.Millisecond,
 		MaxRetries:     3,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -279,12 +281,13 @@ func TestHeartbeatMissedCount(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     500 * time.Millisecond,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -338,12 +341,13 @@ func TestStreamDisconnectTriggersBuffer(t *testing.T) {
 
 	cfg := ConnManagerConfig{
 		ServerAddress:  server.addr,
+		Key:            Key{Value: "k"},
 		AgentInfo:      agentInfo,
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     500 * time.Millisecond,
 	}
 
-	cm := NewConnManager(cfg)
+	cm := NewConnManager(&cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -358,9 +362,14 @@ func TestStreamDisconnectTriggersBuffer(t *testing.T) {
 		t.Fatal("no client")
 	}
 
+	stream, err := client.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Send a batch - should succeed
 	batch := marshalEntries(t, &blazelogv1.LogEntry{Message: "test entry 1"})
-	if _, err := client.SendBatch(batch); err != nil {
+	if _, err := stream.Send("", batch); err != nil {
 		t.Errorf("first batch should succeed, got %v", err)
 	}
 

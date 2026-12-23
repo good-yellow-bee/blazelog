@@ -26,6 +26,8 @@ tags:
     description: Alert rules and history (not available in this version, every signed-in call answers 501)
   - name: Projects
     description: Project management
+  - name: Agents
+    description: Agents, their keys and projects (admin only)
   - name: Connections
     description: SSH connection management (not available in this version, every signed-in call answers 501)
 
@@ -964,6 +966,163 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  # ==================== Agents ====================
+  /api/v1/agents:
+    get:
+      tags: [Agents]
+      summary: List agents
+      responses:
+        '200':
+          description: List of agents, without their keys
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Agent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+    post:
+      tags: [Agents]
+      summary: Create agent
+      description: Creates an agent and returns its key, which is shown only once
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, project_ids]
+              properties:
+                name:
+                  type: string
+                  maxLength: 128  # bytes
+                id:
+                  type: string
+                  maxLength: 128  # bytes
+                  description: Optional, to keep the ID of an agent that already sends logs
+                project_ids:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+      responses:
+        '201':
+          description: Agent created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: '#/components/schemas/Agent'
+                      - type: object
+                        properties:
+                          key:
+                            type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/agents/{id}:
+    delete:
+      tags: [Agents]
+      summary: Remove agent
+      description: Works at once, also for a connected agent. Stored entries stay.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Agent removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/agents/{id}/projects:
+    put:
+      tags: [Agents]
+      summary: Replace the projects of an agent
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_ids]
+              properties:
+                project_ids:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+      responses:
+        '204':
+          description: Projects replaced
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/agents/{id}/key:
+    post:
+      tags: [Agents]
+      summary: Renew the key of an agent
+      description: The old key stops working at once
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The new key, shown only once
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      key:
+                        type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   # ==================== Connections ====================
   /api/v1/connections:
     get:
@@ -1153,7 +1312,7 @@ paths:
     get:
       tags: [Health]
       summary: Liveness probe
-      description: Kubernetes liveness check - returns 200 if process is running
+      description: Liveness check - returns 200 if process is running
       security: []
       responses:
         '200':
@@ -1171,7 +1330,7 @@ paths:
     get:
       tags: [Health]
       summary: Readiness probe
-      description: Kubernetes readiness check - returns 200 if ready to serve traffic
+      description: Readiness check - returns 200 if ready to serve traffic
       security: []
       responses:
         '200':
@@ -1224,6 +1383,24 @@ components:
         format: uuid
 
   schemas:
+    Agent:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        project_ids:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
     # Auth schemas
     LoginResponse:
       type: object

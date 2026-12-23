@@ -11,6 +11,7 @@ import (
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -27,6 +28,7 @@ func TestServerIntegration(t *testing.T) {
 	// Start server
 	cfg := &Config{
 		GRPCAddress: addr,
+		Agents:      newFakeAgents("shop-a"),
 		Verbose:     true,
 	}
 	srv, err := New(cfg)
@@ -46,7 +48,7 @@ func TestServerIntegration(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	// Connect client
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr, withKey(testKey), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatalf("failed to connect: %v", err)
 	}
@@ -75,8 +77,8 @@ func TestServerIntegration(t *testing.T) {
 		if !resp.Success {
 			t.Fatalf("Register not successful: %s", resp.ErrorMessage)
 		}
-		if resp.AgentId != "test-agent-1" {
-			t.Errorf("expected agent ID 'test-agent-1', got '%s'", resp.AgentId)
+		if resp.AgentId != "agent-1" {
+			t.Errorf("expected agent ID 'agent-1', got '%s'", resp.AgentId)
 		}
 		if resp.Config == nil {
 			t.Error("expected config in response")
@@ -179,9 +181,9 @@ func TestServerIntegration(t *testing.T) {
 
 func TestHandler_RegisterWithoutAgentInfo(t *testing.T) {
 	processor := NewProcessor(false, nil)
-	handler := NewHandler(processor, false)
+	handler := NewHandler(processor, newFakeAgents("shop-a"), false)
 
-	resp, err := handler.Register(context.Background(), &blazelogv1.RegisterRequest{})
+	resp, err := handler.Register(metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", testKey)), &blazelogv1.RegisterRequest{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -190,27 +192,6 @@ func TestHandler_RegisterWithoutAgentInfo(t *testing.T) {
 	}
 	if resp.ErrorMessage == "" {
 		t.Error("expected error message")
-	}
-}
-
-func TestHandler_RegisterGeneratesAgentID(t *testing.T) {
-	processor := NewProcessor(false, nil)
-	handler := NewHandler(processor, false)
-
-	resp, err := handler.Register(context.Background(), &blazelogv1.RegisterRequest{
-		Agent: &blazelogv1.AgentInfo{
-			Name:     "Test Agent",
-			Hostname: "localhost",
-		},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !resp.Success {
-		t.Fatalf("expected registration to succeed: %s", resp.ErrorMessage)
-	}
-	if resp.AgentId == "" {
-		t.Error("expected generated agent ID")
 	}
 }
 

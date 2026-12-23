@@ -88,6 +88,26 @@ var (
 		},
 	)
 
+	// GRPCKeyRefusals counts calls refused because of a missing or unknown agent key.
+	GRPCKeyRefusals = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: "grpc",
+			Name:      "key_refusals_total",
+			Help:      "Total calls refused because of a missing or unknown agent key",
+		},
+	)
+
+	// GRPCProjectRefusals counts batches not stored because of their project.
+	GRPCProjectRefusals = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: "grpc",
+			Name:      "project_refusals_total",
+			Help:      "Total log batches not stored because their project is not one of the agent's",
+		},
+	)
+
 	// GRPCBatchProcessErrors counts batch processing errors.
 	GRPCBatchProcessErrors = promauto.NewCounter(
 		prometheus.CounterOpts{
