@@ -18,8 +18,7 @@ own collector. All of them come from throwaway shops and test containers with in
 | level | the right level? |
 | origin | `exception_class`, `exception_file` and `exception_line` filled? |
 
-`type` is the closest type the agent has today. A new type (for example for WooCommerce or PHP)
-changes it in the sample files.
+`type` is the type of the source in the agent's settings.
 
 The Magento samples were written by Magento's own logger classes, without a shop.
 

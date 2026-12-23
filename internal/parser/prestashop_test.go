@@ -737,9 +737,9 @@ func TestPrestaShopLevelToLogLevel(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			result := prestashopLevelToLogLevel(tt.input)
+			result := psrLevel(tt.input)
 			if result != tt.expected {
-				t.Errorf("prestashopLevelToLogLevel(%q) = %v, want %v", tt.input, result, tt.expected)
+				t.Errorf("psrLevel(%q) = %v, want %v", tt.input, result, tt.expected)
 			}
 		})
 	}

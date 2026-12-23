@@ -11,7 +11,7 @@ BlazeLog is a universal log analyzer built in Go that provides real-time streami
 
 ## Features
 
-- **Multi-format parsing** — Nginx, Apache, Magento, PrestaShop, WordPress, custom regex
+- **Multi-format parsing** — Nginx, Apache, Magento, PrestaShop, Shopware, WordPress, WooCommerce, PHP, custom regex
 - **Real-time streaming** — Tail logs with fsnotify, handle log rotation
 - **Alert rules engine** — Pattern matching (regex) + threshold detection with sliding windows, in `blazectl tail`
 - **Notifications** — Email (SMTP/TLS), Slack, Microsoft Teams

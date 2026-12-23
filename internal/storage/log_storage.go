@@ -115,7 +115,8 @@ type LogRecord struct {
 	// Source identifies where the log came from.
 	Source string
 
-	// Type is the log format type (nginx, apache, magento, prestashop, wordpress, unknown).
+	// Type is the log format type (nginx, apache, magento, prestashop, shopware, wordpress,
+	// woocommerce, php, unknown).
 	Type string
 
 	// Raw is the original unparsed log line.
