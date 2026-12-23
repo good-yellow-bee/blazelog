@@ -1,0 +1,7 @@
+{
+  "type": "magento",
+  "entries": [
+    {"lines": [1, 2], "time": "2026-12-22T21:32:19.422Z", "level": "fatal", "class": "RuntimeException", "file": "/capture/magento.php", "line": 17},
+    {"lines": [3, 8], "time": "2026-12-22T21:32:19.423Z", "level": "fatal", "class": "RuntimeException", "file": "/capture/magento.php", "line": 17}
+  ]
+}

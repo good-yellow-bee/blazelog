@@ -1,0 +1,16 @@
+[22-Dec-2026 20:50:04 Europe/Warsaw] PHP Fatal error:  Uncaught Kaboom: Zażółć gęślą jaźń in /www/err.php:3
+Stack trace:
+#0 /www/err.php(6): deep('Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 g\xC4\x99\xC5...')
+#1 Command line code(1): include('/www/err.php')
+#2 {main}
+  thrown in /www/err.php on line 3
+[22-Dec-2026 20:50:04 Europe/Warsaw] PHP Fatal error:  Uncaught Kaboom: first line
+second line
+
+fourth line in /www/err.php:3
+Stack trace:
+#0 /www/err.php(7): deep('first line\nseco...')
+#1 Command line code(1): include('/www/err.php')
+#2 {main}
+  thrown in /www/err.php on line 3
+[22-Dec-2026 20:50:05 Europe/Warsaw] PHP Warning:  Undefined variable $undefinedVar in /www/err.php on line 5

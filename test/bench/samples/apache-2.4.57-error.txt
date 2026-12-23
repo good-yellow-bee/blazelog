@@ -1,0 +1,6 @@
+[Tue Dec 22 21:34:31.482813 2026] [mpm_prefork:notice] [pid 1] AH00163: Apache/2.4.57 (Debian) PHP/8.3.4 configured -- resuming normal operations
+[Tue Dec 22 21:34:31.483769 2026] [core:notice] [pid 1] AH00094: Command line: 'apache2 -D FOREGROUND'
+[Tue Dec 22 21:34:37.199688 2026] [php:error] [pid 17] [client 192.0.2.10:52298] PHP Fatal error:  Uncaught BenchException: sample Za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87 g\xc4\x99\xc5\x9bl\xc4\x85 ja\xc5\xba\xc5\x84 in /var/www/html/err.php:4\nStack trace:\n#0 /var/www/html/err.php(8): deep('sample Za\\xC5\\xBC\\xC3\\xB3\\xC5\\x82...')\n#1 {main}\n  thrown in /var/www/html/err.php on line 4
+[Tue Dec 22 21:34:37.707575 2026] [php:error] [pid 21] [client 192.0.2.10:52302] PHP Fatal error:  Uncaught BenchException: sample first line\nsecond line\n\nfourth line in /var/www/html/err.php:4\nStack trace:\n#0 /var/www/html/err.php(9): deep('sample first li...')\n#1 {main}\n  thrown in /var/www/html/err.php on line 4
+[Tue Dec 22 21:34:37.873802 2026] [php:warn] [pid 18] [client 192.0.2.10:52312] PHP Warning:  sample something odd in /var/www/html/err.php on line 10
+[Tue Dec 22 21:34:38.110005 2026] [php:notice] [pid 19] [client 192.0.2.10:52322] sample custom message
