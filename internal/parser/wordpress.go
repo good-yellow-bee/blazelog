@@ -59,7 +59,7 @@ func (p *WordPressParser) ParseWithContext(ctx context.Context, line string) (*m
 		entry.SetField("source_type", "php")
 		entry.Level, entry.Message = parsePHPLevel(message[4:])
 		setPHPLocation(entry, []string{entry.Message})
-	case strings.HasPrefix(message, "WordPress database error"):
+	case strings.HasPrefix(message, wordPressDatabaseError):
 		entry.SetField("source_type", "wordpress_database")
 		entry.Level = models.LevelError
 	case strings.HasPrefix(message, "WordPress "):

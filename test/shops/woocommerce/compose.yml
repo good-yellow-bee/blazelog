@@ -1,0 +1,52 @@
+# A throwaway WooCommerce shop. Started by the driver in test/shops, which sets the variables.
+services:
+  db:
+    image: mariadb:11.4
+    environment: {MARIADB_ROOT_PASSWORD: throwaway, MARIADB_DATABASE: shop}
+    command: ["--innodb-buffer-pool-size=128M"]
+    mem_limit: 400m
+    healthcheck: {test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"], interval: 2s, retries: 90}
+
+  shop:
+    image: ${SHOP_IMAGE:?}
+    depends_on: {db: {condition: service_healthy}}
+    entrypoint: ["/blz/start.sh"]
+    ports: ["127.0.0.1:${SHOP_PORT:?}:80"]
+    mem_limit: 1100m
+    environment: &wordpress
+      TZ: Europe/Warsaw # of Apache; WordPress itself logs in UTC
+      APACHE_LOG_DIR: /logs/apache
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: root
+      WORDPRESS_DB_PASSWORD: throwaway
+      WORDPRESS_DB_NAME: shop
+      WORDPRESS_DEBUG: "1"
+      # Where PHP errors go: WordPress debug.log, a PHP error log, or the log of Apache.
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_DEBUG_DISPLAY', false);
+        define('WP_DEBUG_LOG', ['php' => '/logs/php/error.log', 'apache' => false][$$_GET['to'] ?? ''] ?? true);
+        define('DISABLE_WP_CRON', true);
+        define('WP_HTTP_BLOCK_EXTERNAL', true);
+    volumes: &files
+      - html:/var/www/html
+      - logs:/logs
+      - state:/state
+      - .:/blz:ro
+      - ${DOWNLOADS:?}:/downloads:ro
+      - ./php.ini:/usr/local/etc/php/conf.d/zz-blz.ini:ro
+
+  cli:
+    profiles: [cli]
+    image: wordpress:cli-php8.3
+    user: "33:33"
+    environment: *wordpress
+    volumes: *files
+
+volumes:
+  html:
+  logs:
+  state:
+
+networks:
+  default:
+    ipam: {config: [{subnet: "${SHOP_SUBNET:?}"}]}

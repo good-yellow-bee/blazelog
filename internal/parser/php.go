@@ -11,7 +11,10 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
 
-const phpTimeFormat = "02-Jan-2006 15:04:05"
+const (
+	phpTimeFormat          = "02-Jan-2006 15:04:05"
+	wordPressDatabaseError = "WordPress database error"
+)
 
 var (
 	// [15-Jan-2024 10:23:45 Europe/Warsaw] text; PHP-FPM names no zone
@@ -20,6 +23,9 @@ var (
 
 	phpInLine = regexp.MustCompile(` in (\S+\.php) on line (\d+)`)
 	phpColon  = regexp.MustCompile(` in (\S+\.php):(\d+)`)
+	// PHP writes the place at the end of the line; places before it belong to the text. A path may
+	// have spaces in its folders. The greedy start finds the last " in /".
+	phpEnd = regexp.MustCompile(`^.* in ((?:/|[A-Za-z]:\\)(?:[^:,]*[/\\])?[^\s:]+\.php)(?::| on line )(\d+)\s*$`)
 
 	fpmLevel = regexp.MustCompile(`^(DEBUG|NOTICE|WARNING|ERROR|ALERT): (.*)$`)
 	// fpmCaller is what log_level = debug puts before a text: "pid 8, fpm_init(), line 83: "
@@ -88,11 +94,14 @@ func parsePHPLevel(message string) (models.LogLevel, string) {
 	return models.LevelUnknown, message
 }
 
-// setPHPLocation stores the first "in file.php on line 12" or "in file.php:12" of the lines.
+// setPHPLocation stores the place of the first line that names one, "in file.php on line 12" or "in file.php:12".
 func setPHPLocation(entry *models.LogEntry, lines []string) {
 	for _, line := range lines {
-		for _, regex := range []*regexp.Regexp{phpInLine, phpColon} {
+		for _, regex := range []*regexp.Regexp{phpEnd, phpInLine, phpColon} {
 			if m := regex.FindStringSubmatch(line); m != nil {
+				if strings.Contains(m[1], ".php ") {
+					continue // two places
+				}
 				entry.SetField("php_file", m[1])
 				entry.SetField("php_line", m[2])
 				return
@@ -209,6 +218,8 @@ func setPHPMessage(entry *models.LogEntry, text string) {
 		if level, message := parsePHPLevel(message); level != models.LevelUnknown {
 			entry.Level, text = level, message
 		}
+	} else if strings.HasPrefix(text, wordPressDatabaseError) {
+		entry.Level = models.LevelError
 	}
 	entry.Message = text
 }

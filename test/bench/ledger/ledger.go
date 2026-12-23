@@ -44,6 +44,10 @@ type Row struct {
 	Trace   string
 	Extra   []string // every text found in the structured fields
 	Time    time.Time
+
+	// Only read by SameShown and the checks of the shop runs.
+	Level, Type string
+	Fields      map[string]any
 }
 
 // Options tunes a comparison.
@@ -52,6 +56,8 @@ type Options struct {
 	TimeTolerance time.Duration
 	// Background accepts stored rows without an ID, for real shops that log on their own.
 	Background bool
+	// Same replaces the comparison with SameText.
+	Same func(id, written string, row *Row) bool
 }
 
 // Result holds the counts of one case.
@@ -128,12 +134,17 @@ func Compare(caused []Caused, written map[string]Written, rows []Row, opts Optio
 		}
 	}
 
+	same := opts.Same
+	if same == nil {
+		same = func(_, written string, row *Row) bool { return SameText(written, row) }
+	}
 	known := map[string]bool{}
 	for _, c := range caused {
 		known[c.ID] = true
 	}
-	byID := map[string][]Row{}
-	for _, row := range rows {
+	byID := map[string][]*Row{}
+	for i := range rows {
+		row := &rows[i]
 		found := ids(strings.Join(append([]string{row.Raw, row.Message}, row.Extra...), "\n"))
 		if len(found) == 0 && !opts.Background {
 			res.Damaged++
@@ -166,7 +177,7 @@ func Compare(caused []Caused, written map[string]Written, rows []Row, opts Optio
 		}
 		for _, row := range got {
 			// With several entries per ID the text of the others is unknown, so only single ones are checked.
-			badText := w.Count == 1 && !SameText(w.Text, &row)
+			badText := w.Count == 1 && !same(c.ID, w.Text, row)
 			if badText || !timeOK(c.Time, row.Time, opts.TimeTolerance) {
 				res.Damaged++
 				note("damaged", c.ID)
