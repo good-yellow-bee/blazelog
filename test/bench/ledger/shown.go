@@ -2,7 +2,9 @@ package ledger
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"slices"
@@ -93,8 +95,13 @@ func SameShown(written string, head *regexp.Regexp, row *Row, personal func(Mask
 	return problem
 }
 
-// sameRest checks what follows the message: the trace, then the context of WooCommerce.
+// sameRest checks what follows the message: the trace, then the context of WooCommerce or Monolog.
 func sameRest(text string, from, size int, row *Row, personal func(Masked) bool) string {
+	if isMonolog(row.Type) {
+		if msg, handled := sameMonologRest(text, from, size, row, personal); handled {
+			return msg
+		}
+	}
 	trace, cut := cutMark(row.Trace)
 	context, _ := row.Fields["context"].(map[string]any)
 	frames, _ := context["backtrace"].([]any)
@@ -123,6 +130,9 @@ func sameRest(text string, from, size int, row *Row, personal func(Masked) bool)
 }
 
 func sameContext(rest string, size int, row *Row, personal func(Masked) bool) string {
+	if isMonolog(row.Type) {
+		return sameMonologContextOnly(rest, size, row, personal)
+	}
 	rest = strings.TrimRight(rest, " \t\r\n")
 	if rest == "" {
 		if row.Fields["context"] != nil || row.Fields["context_text"] != nil {
@@ -153,6 +163,258 @@ func sameContext(rest string, size int, row *Row, personal func(Masked) bool) st
 		return "the written context is no JSON: " + err.Error()
 	}
 	return sameValue("context", want, row.Fields["context"], personal)
+}
+
+func isMonolog(typ string) bool {
+	return typ == "shopware" || typ == "magento" || typ == "prestashop"
+}
+
+var (
+	monologLineBreaks = strings.NewReplacer("\n", `\n`, "\r", `\r`)
+	monologTraceStart = regexp.MustCompile(`(?m)^(?:Stack trace:|\[stacktrace\]|\[previous exception\]|\s*#\d+ (?:\{main\}|\[internal function\]|.+\(\d+\): |.+ called at \[.+:\d+\]))`)
+)
+
+func sameMonologContextOnly(rest string, size int, row *Row, personal func(Masked) bool) string {
+	rest = strings.TrimLeft(rest, " \t\r\n")
+	if rest == "" {
+		if row.Fields["context"] != nil || row.Fields["extra"] != nil {
+			return "a context that is not in the log"
+		}
+		return ""
+	}
+	wantCtx, wantExtra, after, ok := splitMonologTail(rest)
+	if !ok || len(after) > 0 {
+		return fmt.Sprintf("left out: %.120q", rest)
+	}
+	return checkMonologFields(wantCtx, wantExtra, size, row, personal)
+}
+
+func sameMonologRest(text string, from, size int, row *Row, personal func(Masked) bool) (string, bool) {
+	rest := strings.TrimLeft(text[from:], " \t\r\n")
+	if rest == "" {
+		if row.Trace != "" {
+			return "a trace that is not in the log", true
+		}
+		if row.Fields["context"] != nil || row.Fields["extra"] != nil {
+			return "a context that is not in the log", true
+		}
+		return "", true
+	}
+	if rest[0] != '{' && rest[0] != '[' {
+		return "", false
+	}
+	wantCtx, wantExtra, after, ok := splitMonologTail(rest)
+	if !ok {
+		if strings.HasPrefix(text[from:], "\n") {
+			return "", false
+		}
+		return fmt.Sprintf("left out: %.120q", rest), true
+	}
+	wantTrace := monologExpectedTrace(wantCtx, after)
+	// Oversized entry cut inside context/extra: parser drops context/extra and keeps is_exception.
+	cutInContext := size > maxText && row.Fields["context"] == nil && row.Fields["extra"] == nil
+	if cutInContext {
+		if trace, cut := cutMark(row.Trace); cut {
+			if wantTrace == "" {
+				return "the trace differs from the log", true
+			}
+			problem := "the trace differs from the log"
+			match(wantTrace, 0, trace, personal, func(end int) bool {
+				problem = checkMonologCut(row.Trace, size, len(wantTrace)-end, len(rest))
+				return problem == ""
+			})
+			return problem, true
+		}
+		if row.Trace != "" && wantTrace != "" && row.Fields["is_exception"] == true &&
+			len(after) == 0 && len(row.Trace) <= maxText &&
+			match(wantTrace, 0, row.Trace, personal, func(end int) bool { return end == len(wantTrace) }) {
+			return "", true
+		}
+		if row.Trace == "" && row.Fields["is_exception"] == true &&
+			(wantTrace == "" || monologTraceAfterCut(text, wantTrace)) {
+			return "", true
+		}
+	}
+	if problem := checkMonologFields(wantCtx, wantExtra, size, row, personal); problem != "" {
+		return problem, true
+	}
+	if wantTrace == "" {
+		if row.Trace != "" {
+			return "a trace that is not in the log", true
+		}
+		return "", true
+	}
+	if row.Trace == "" {
+		return "the trace is missing", true
+	}
+	trace, cut := cutMark(row.Trace)
+	problem := "the trace differs from the log"
+	match(wantTrace, 0, trace, personal, func(end int) bool {
+		if cut {
+			problem = checkCut(row.Trace, size, len(wantTrace)-end)
+		} else if end == len(wantTrace) {
+			problem = ""
+		}
+		return problem == ""
+	})
+	return problem, true
+}
+
+func monologTraceAfterCut(text, wantTrace string) bool {
+	head, _, _ := strings.Cut(wantTrace, "\n")
+	if head == "" {
+		return true
+	}
+	raw, err := json.Marshal(head)
+	if err != nil || len(raw) < 2 {
+		return false
+	}
+	escaped := string(raw[1 : len(raw)-1])
+	at := strings.Index(text, escaped)
+	if at < 0 {
+		at = strings.Index(text, head)
+	}
+	return at > maxText/2
+}
+
+func checkMonologFields(wantCtx, wantExtra any, _ int, row *Row, personal func(Masked) bool) string {
+	if notEmptyJSON(wantCtx) {
+		if problem := sameValue("context", wantCtx, row.Fields["context"], personal); problem != "" {
+			return problem
+		}
+	} else if row.Fields["context"] != nil {
+		return "a context that is not in the log"
+	}
+	if notEmptyJSON(wantExtra) {
+		if problem := sameValue("extra", wantExtra, row.Fields["extra"], personal); problem != "" {
+			return problem
+		}
+	} else if row.Fields["extra"] != nil {
+		return "an extra field that is not in the log"
+	}
+	return ""
+}
+
+func splitMonologTail(rest string) (ctx, extra any, after []string, ok bool) {
+	trimmed := strings.TrimRight(rest, " \t\r\n")
+	if vals, valid := monologJSONValues(trimmed); valid {
+		return unpackMonologValues(vals, nil)
+	}
+	lines := 0
+	for at := 1; at < len(rest) && lines < 10; at++ {
+		if rest[at] != '\n' {
+			continue
+		}
+		record := strings.TrimRight(rest[:at], " \t\r")
+		if !strings.HasSuffix(record, "]") && !strings.HasSuffix(record, "}") {
+			continue
+		}
+		lines++
+		if vals, valid := monologJSONValues(record); valid {
+			tail := strings.TrimRight(rest[at+1:], "\r\n")
+			var afterLines []string
+			if tail != "" {
+				afterLines = strings.Split(tail, "\n")
+			}
+			return unpackMonologValues(vals, afterLines)
+		}
+	}
+	return nil, nil, nil, false
+}
+
+func unpackMonologValues(vals []any, after []string) (ctx, extra any, outAfter []string, ok bool) {
+	if len(vals) == 2 {
+		return vals[0], vals[1], after, true
+	}
+	if len(vals) == 1 {
+		if obj, isObj := vals[0].(map[string]any); isObj {
+			return obj, nil, after, true
+		}
+	}
+	return nil, nil, nil, false
+}
+
+func monologJSONValues(text string) ([]any, bool) {
+	dec := json.NewDecoder(strings.NewReader(monologLineBreaks.Replace(text)))
+	var found []json.RawMessage
+	for {
+		var raw json.RawMessage
+		err := dec.Decode(&raw)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, false
+		}
+		if len(found) == 2 {
+			return nil, false
+		}
+		found = append(found, raw)
+	}
+	if len(found) == 0 {
+		return nil, false
+	}
+	values := make([]any, len(found))
+	for i, raw := range found {
+		if json.Unmarshal(raw, &values[i]) != nil {
+			return nil, false
+		}
+	}
+	return values, true
+}
+
+func notEmptyJSON(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		return len(x) > 0
+	case []any:
+		return len(x) > 0
+	default:
+		return false
+	}
+}
+
+func monologExpectedTrace(ctx any, after []string) string {
+	if len(after) > 0 && monologTraceStart.MatchString(strings.Join(after, "\n")) {
+		return strings.TrimRight(strings.Join(after, "\n"), "\r\n")
+	}
+	var lines []string
+	if m, ok := ctx.(map[string]any); ok {
+		if ex, ok := m["exception"].(string); ok {
+			ex = strings.TrimRight(ex, "\n")
+			all := strings.Split(ex, "\n")
+			outer := ex
+			for _, next := range []string{"\n[previous exception]", "\n[stacktrace]"} {
+				outer, _, _ = strings.Cut(outer, next)
+			}
+			if tail := all[strings.Count(outer, "\n")+1:]; len(tail) > 0 {
+				lines = append(lines, tail...)
+			}
+		}
+	}
+	if len(after) > 0 {
+		lines = append(lines, after...)
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\r\n")
+}
+
+func checkMonologCut(stored string, size, unescapedMissing, rawRestLen int) string {
+	if size <= maxText {
+		return "cut although it is short"
+	}
+	mark := markPattern.FindString(stored)
+	var left int
+	if _, err := fmt.Sscanf(mark, " [cut by blazelog: %d", &left); err != nil {
+		return "unreadable mark " + mark
+	}
+	// JSON escapes and the closing `"} []` make raw missing bytes >= unescapedMissing.
+	if left < unescapedMissing-1 || left > rawRestLen {
+		return fmt.Sprintf("the mark says %d bytes are missing, it is at least %d", left, unescapedMissing)
+	}
+	if size-left < maxText/2 {
+		return "cut much shorter than needed"
+	}
+	return ""
 }
 
 func sameValue(path string, want, got any, personal func(Masked) bool) string {
