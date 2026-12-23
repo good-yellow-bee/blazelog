@@ -26,6 +26,7 @@ var (
 	projectDesc       string
 	projectNewName    string
 	projectForce      bool
+	projectSkipLogs   bool
 	projectUsername   string
 	projectUserID     string
 	projectMemberRole string
@@ -260,48 +261,74 @@ Examples:
 	},
 }
 
-// projectDeleteCmd deletes a project
+// projectDeleteCmd deletes a project and its stored logs
 var projectDeleteCmd = &cobra.Command{
 	Use:   "delete",
-	Short: "Delete a project",
-	Long: `Delete a project from the database.
+	Short: "Delete a project and its logs",
+	Long: `Delete a project and its stored logs through the API of the running server.
 
-This will also remove all project memberships.
-Alerts and other resources may have their project association removed.
+Shows how many log entries will be deleted and asks for confirmation. With --skip-logs
+only the project's record is deleted, directly in the database file. Its logs stay until
+their retention ends and can no longer be erased before that.
 
 Examples:
-  blazectl project delete --name my-project
-  blazectl project delete --name my-project --force  # skip confirmation`,
+  blazectl project delete --name my-project --server https://logs.example.com --admin-user admin
+  blazectl project delete --name my-project --skip-logs`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		store, err := openProjectDB()
-		if err != nil {
-			return err
-		}
-		defer store.Close()
-
 		ctx := context.Background()
-		project, err := resolveProject(ctx, store.Projects(), projectName, projectID)
+		if projectSkipLogs {
+			return deleteProjectRecord(ctx)
+		}
+
+		if projectName == "" && projectID == "" {
+			return fmt.Errorf("specify --name or --id")
+		}
+		client, err := loginFromFlags(ctx)
+		if err != nil {
+			return fmt.Errorf("%w (pass --skip-logs to delete only the project's record)", err)
+		}
+		defer client.logout(ctx)
+
+		project, err := client.project(ctx, projectName, projectID)
 		if err != nil {
 			return err
 		}
-
-		if !projectForce {
-			fmt.Printf("Delete project '%s'? [y/N]: ", project.Name)
-			var confirm string
-			fmt.Scanln(&confirm)
-			if !strings.EqualFold(confirm, "y") {
-				fmt.Println("Canceled.")
-				return nil
-			}
+		count, err := client.countLogs(ctx, project.ID)
+		if err != nil {
+			return fmt.Errorf("count project logs: %w", err)
 		}
-
-		if err := store.Projects().Delete(ctx, project.ID); err != nil {
+		prompt := fmt.Sprintf("Delete project '%s' and its %d log entries? [y/N]: ", project.Name, count)
+		if ok, err := confirmed(projectForce, prompt); !ok {
+			return err
+		}
+		if err := client.deleteProject(ctx, project.ID); err != nil {
 			return fmt.Errorf("delete project: %w", err)
 		}
-
-		fmt.Printf("Project deleted: %s\n", project.Name)
+		fmt.Printf("Project and its logs deleted: %s\n", project.Name)
 		return nil
 	},
+}
+
+func deleteProjectRecord(ctx context.Context) error {
+	store, err := openProjectDB()
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	project, err := resolveProject(ctx, store.Projects(), projectName, projectID)
+	if err != nil {
+		return err
+	}
+	prompt := fmt.Sprintf("Delete project '%s' and keep its logs? Without the project they cannot be erased before their retention ends. [y/N]: ", project.Name)
+	if ok, err := confirmed(projectForce, prompt); !ok {
+		return err
+	}
+	if err := store.Projects().Delete(ctx, project.ID); err != nil {
+		return fmt.Errorf("delete project: %w", err)
+	}
+	fmt.Printf("Project deleted: %s\n", project.Name)
+	return nil
 }
 
 // projectMembersCmd lists project members
@@ -475,6 +502,8 @@ func init() {
 	projectDeleteCmd.Flags().StringVar(&projectName, "name", "", "project name")
 	projectDeleteCmd.Flags().StringVar(&projectID, "id", "", "project ID")
 	projectDeleteCmd.Flags().BoolVar(&projectForce, "force", false, "skip confirmation prompt")
+	projectDeleteCmd.Flags().BoolVar(&projectSkipLogs, "skip-logs", false, "delete only the project's record in the database file, not its logs")
+	addAPIFlags(projectDeleteCmd)
 
 	// Members flags
 	projectMembersCmd.Flags().StringVar(&projectName, "name", "", "project name")

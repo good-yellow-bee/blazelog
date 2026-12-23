@@ -163,7 +163,7 @@ func (s *Server) setupRouter() *chi.Mux {
 			r.Use(hybridAuth)
 			r.Use(middleware.RateLimitByUser(userLimiter))
 
-			projectsHandler := projects.NewHandler(s.storage)
+			projectsHandler := projects.NewHandlerWithLogStorage(s.storage, s.logStorage)
 
 			r.Get("/", projectsHandler.List)
 
@@ -177,11 +177,13 @@ func (s *Server) setupRouter() *chi.Mux {
 				r.Get("/", projectsHandler.GetByID)
 				r.Get("/users", projectsHandler.GetUsers)
 
-				// Admin only for update/delete/user management
+				// Admin only for update/delete/user management/log erasure
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireRole(models.RoleAdmin))
 					r.Put("/", projectsHandler.Update)
 					r.Delete("/", projectsHandler.Delete)
+					r.Get("/logs/count", projectsHandler.LogCount)
+					r.Post("/logs/erase", projectsHandler.EraseLogs)
 					r.Post("/users", projectsHandler.AddUser)
 					r.Delete("/users/{userId}", projectsHandler.RemoveUser)
 				})

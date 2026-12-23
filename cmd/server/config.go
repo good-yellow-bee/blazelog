@@ -316,6 +316,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("api.stream_poll_interval must be <= api.stream_max_duration")
 	}
 
+	if c.ClickHouse.Enabled && c.ClickHouse.RetentionDays < 1 {
+		return fmt.Errorf("clickhouse.retention_days must be >= 1")
+	}
+
 	// Validate SSH connections
 	names := make(map[string]bool)
 	for i, conn := range c.SSHConnections {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/agent"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -79,7 +80,8 @@ agent: {id: "a", name: "n", project_id: "shop-a", key_file: "key", batch_size: 5
 reliability: {buffer_dir: "buf", buffer_max_size: "2KB", heartbeat_interval: 3s, reconnect_initial: 4s, reconnect_max: 5s}
 sources:
   - {name: "one", type: "nginx", path: "one.log"}
-  - {name: "two", type: "nginx", path: "two.log", project_id: "shop-b", start_at: "beginning", timezone: "Europe/Warsaw"}
+  - {name: "two", type: "nginx", path: "two.log", project_id: "shop-b", start_at: "beginning", timezone: "Europe/Warsaw", masking: true}
+masking: {enabled: false}
 labels: {env: "test"}
 `
 	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
@@ -98,6 +100,7 @@ labels: {env: "test"}
 	if err != nil {
 		t.Fatal(err)
 	}
+	on, off := true, false
 	want := &agent.Config{
 		ID:            "a",
 		Name:          "n",
@@ -107,8 +110,8 @@ labels: {env: "test"}
 		BatchSize:     50,
 		FlushInterval: 2 * time.Second,
 		Sources: []agent.SourceConfig{
-			{Name: "one", Type: "nginx", Path: "one.log", Follow: true, Location: time.UTC},
-			{Name: "two", Type: "nginx", Path: "two.log", Follow: true, ProjectID: "shop-b", StartAt: "beginning", Location: warsaw},
+			{Name: "one", Type: "nginx", Path: "one.log", Follow: true, Location: time.UTC, Masking: &off, Masker: privacy.Default()},
+			{Name: "two", Type: "nginx", Path: "two.log", Follow: true, ProjectID: "shop-b", StartAt: "beginning", Location: warsaw, Masking: &on, Masker: privacy.Default()},
 		},
 		Labels:            map[string]string{"env": "test"},
 		TLS:               &agent.TLSConfig{CAFile: "ca.crt"},
@@ -320,6 +323,66 @@ func TestLoadConfigFileNotFound(t *testing.T) {
 	_, err := LoadConfig("/nonexistent/config.yaml")
 	if err == nil {
 		t.Fatal("expected error for nonexistent file")
+	}
+}
+
+func TestLoadConfigMasking(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "agent.yaml")
+	validYAML := `
+server:
+  address: "localhost:9443"
+  tls: {enabled: false}
+masking:
+  patterns:
+    - name: "tax-id"
+      pattern: '\bNIP-\d{10}\b'
+      replacement: "[nip]"
+sources:
+  - name: "masked-default"
+    type: "magento"
+    path: "/tmp/a.log"
+  - name: "unmasked"
+    type: "magento"
+    path: "/tmp/b.log"
+    masking: false
+`
+	if err := os.WriteFile(cfgPath, []byte(validYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Sources[0].Masking != nil {
+		t.Errorf("expected nil (default on) for source 0, got %v", *cfg.Sources[0].Masking)
+	}
+	if cfg.Sources[1].Masking == nil || *cfg.Sources[1].Masking {
+		t.Errorf("expected explicit false for source 1")
+	}
+	if len(cfg.Masking.Patterns) != 1 || cfg.Masking.Patterns[0].Replacement != "[nip]" {
+		t.Errorf("unexpected patterns: %+v", cfg.Masking.Patterns)
+	}
+
+	invalidYAML := `
+server:
+  address: "localhost:9443"
+  tls: {enabled: false}
+masking:
+  patterns:
+    - name: "broken"
+      pattern: "[unclosed"
+sources:
+  - name: "s"
+    type: "magento"
+    path: "/tmp/a.log"
+`
+	badPath := filepath.Join(tmpDir, "bad.yaml")
+	if err := os.WriteFile(badPath, []byte(invalidYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(badPath); err == nil {
+		t.Fatal("expected error for invalid masking pattern")
 	}
 }
 

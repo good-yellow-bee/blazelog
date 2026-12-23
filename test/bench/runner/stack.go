@@ -283,7 +283,7 @@ func (a *agent) start() error {
 	if a.reconnect {
 		cfg += "  heartbeat_interval: 2s\n  reconnect_initial: 500ms\n  reconnect_max: 2s\n"
 	}
-	cfg += a.parsers + "sources:\n"
+	cfg += "masking: {enabled: false}\n" + a.parsers + "sources:\n" // texts are compared word for word
 	for i, s := range a.sources {
 		cfg += fmt.Sprintf("  - {name: s%d, type: %q, path: %q, follow: true, start_at: %q, timezone: %q}\n", i, s.typ, s.path, a.startAt, a.timezone)
 	}

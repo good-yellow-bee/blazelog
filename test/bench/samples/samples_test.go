@@ -155,7 +155,8 @@ func collect(t *testing.T, typ, zone, file string) []*models.LogEntry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := agent.NewCollector(&agent.SourceConfig{Name: "sample", Type: typ, Path: path, Location: location}, nil, nil)
+	masking := false // the samples are compared word for word
+	c, err := agent.NewCollector(&agent.SourceConfig{Name: "sample", Type: typ, Path: path, Location: location, Masking: &masking}, nil, nil)
 	if err != nil {
 		t.Fatalf("%s: %v", file, err)
 	}

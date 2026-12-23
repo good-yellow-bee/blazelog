@@ -118,8 +118,17 @@ func runAgent(cmd *cobra.Command, args []string) error {
 
 // agentConfig returns the settings of the agent itself.
 func (c *Config) agentConfig() (*agent.Config, error) {
+	masker, err := c.buildMasker()
+	if err != nil {
+		return nil, fmt.Errorf("init masker: %w", err)
+	}
+
 	sources := make([]agent.SourceConfig, len(c.Sources))
 	for i, src := range c.Sources {
+		masking := src.Masking
+		if masking == nil {
+			masking = c.Masking.Enabled
+		}
 		location, err := time.LoadLocation(src.Timezone)
 		if err != nil {
 			return nil, fmt.Errorf("sources[%d].timezone: %w", i, err)
@@ -132,6 +141,8 @@ func (c *Config) agentConfig() (*agent.Config, error) {
 			ProjectID: src.ProjectID,
 			StartAt:   src.StartAt,
 			Location:  location,
+			Masking:   masking,
+			Masker:    masker,
 		}
 	}
 
