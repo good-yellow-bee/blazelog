@@ -1,0 +1,1473 @@
+package privacy
+
+import (
+	"net/netip"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	secretNamesPattern = `pass(?:word|wd)?|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|auth(?:orization)?|` +
+		`session(?:id)?|cookie|signature|sig|private[_-]?key|client[_-]?secret|key|phpsessid|frontend|` +
+		`adminhtml|form_key`
+
+	personalNamePattern    = `first_?name|last_?name|middle_?name|full_?name|sur_?name|customer_?name|contact_?name|imi[eę]|nazwisko`
+	personalAddressPattern = `street(?:_?\d)?|address(?:_?(?:line_?)?\d)?|post_?code|postal_?code|zip(?:_?code)?|city|ulica|miasto|kod_?pocztowy`
+	personalPhonePattern   = `tele?phone(?:_?number)?|phone(?:_?number)?|mobile_?(?:phone|number)|fax|telefon`
+	personalOrderPattern   = `order_?(?:id|no|number|increment_?id)|increment_?id|numer_?zam[oó]wienia`
+
+	anyPersonalPattern = personalNamePattern + `|` + personalAddressPattern + `|` + personalPhonePattern + `|` + personalOrderPattern
+
+	upChars  = "A-ZÀ-ÖØ-ÞĄĆĘŁŃŚŹŻ"
+	lowChars = "a-zß-öø-ÿąćęłńśźż"
+	capWord  = `[` + upChars + `][` + lowChars + `]+(?:-[` + upChars + `][` + lowChars + `]+)?`
+)
+
+var (
+	reLeadingRequestID = regexp.MustCompile(`^\[request_id:[0-9a-fA-F]{20}\]`)
+
+	reSecretKey   = regexp.MustCompile(`(?i)(?:` + secretNamesPattern + `)$`)
+	reBracketIdx  = regexp.MustCompile(`\[\d*\]`)
+	rePersonalKey = []struct {
+		placeholder string
+		re          *regexp.Regexp
+	}{
+		{Name, regexp.MustCompile(`(?i)(?:` + personalNamePattern + `)$`)},
+		{Address, regexp.MustCompile(`(?i)(?:` + personalAddressPattern + `)$`)},
+		{Phone, regexp.MustCompile(`(?i)(?:` + personalPhonePattern + `)$`)},
+		{Order, regexp.MustCompile(`(?i)(?:` + personalOrderPattern + `)$`)},
+	}
+
+	rePlaceholderExact = regexp.MustCompile(`^\[(?:secret|token|email|ip|card|name|address|phone|order|query)\]`)
+
+	// 1. Cookie / Set-Cookie header
+	reCookieHeader = regexp.MustCompile(`(?im)\b((?:set-)?cookie\s*:\s*)[^\r\n]*`)
+
+	// 2. JWT
+	reJWT = regexp.MustCompile(`\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]{5,}`)
+
+	// 3. Authorization bearer/basic/token
+	reAuthHeader = regexp.MustCompile(`(?i)\b(bearer|basic|token)(\s+)[\w.~+/=-]{8,}`)
+
+	// 4. user:pass@ in URL
+	reURLCreds = regexp.MustCompile(`://([^/\s:@]+:[^/\s@]+)@`)
+
+	// 5a. print_r secret field: [password] => ...
+	rePrintRSecret = regexp.MustCompile(`(?i)\[[\w-]*?(?:` + secretNamesPattern + `)(?::protected|:[\w\\]+:private)?\]\s*=>[ \t]*`)
+
+	// 5b. Generic secret field prefix: name=val, name: val, "name": "val", \"name\":\"val\", 'name' => 'val', login[name]=val
+	reSecretFieldPrefix = regexp.MustCompile(
+		`(?i)((?:\\?["'])?[\w-]*?(?:` + secretNamesPattern + `)(?:(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*|\]?(?:\[\w*\]){0,9}\s*(?:=|%3D)[ \t]*))`,
+	)
+
+	// 6. Known key prefixes
+	reKnownKeyPrefix = regexp.MustCompile(
+		`\b(?:sk|pk|rk)[-_](?:live|test|ant|proj)?[-_]?[\w-]{12,}|\bgh[pousr]_\w{20,}|\bxox[abprs]-[\w-]{10,}|\bAKIA[0-9A-Z]{16}\b`,
+	)
+
+	// 7. Name before email: Jan Kowalski <jan@example.com>
+	reNameBeforeEmail = regexp.MustCompile(capWord + `(?:\s+` + capWord + `){1,3}\s*<[^<>\s@]+(?:@|%40)`)
+
+	// 8. Email (including %40)
+	reEmail = regexp.MustCompile(`(?i)[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)+`)
+
+	// 9. Phones
+	reIntlPhone     = regexp.MustCompile(`\+\d[\d ()-]{6,20}\d`)
+	reLabelledPhone = regexp.MustCompile(`(?i)\b((?:tel|phone|telefon|telephone|mobile|kom|komórka|fax)\b\.?(?:\s+(?:nr|no)\b\.?)?\s*(?:[:=]\s*)?)(\+?\d[\d ()-]{5,18}\d)`)
+	reNationalPhone = regexp.MustCompile(`(?:\(\d{3}\) ?|\d{3}-)\d{3}-\d{4}|\d{3}[ -]\d{3}[ -]\d{3}|\(?\d{2}\)?[ -]\d{3}[ -]\d{2}[ -]\d{2}|0\d{2,4} \d{3,4} ?\d{3,4}`)
+	reExtension     = regexp.MustCompile(`(?i)\[phone\][ \t]+(?:(?:ext(?:ension)?|wew(?:n(?:ętrzny)?)?)[.:]?[ \t]*|x)\d+(?:-\d+)*\b`)
+
+	// 12. IPv4 (handled by maskIPv4Fast)
+
+	// 13. IPv6
+	reIPv6 = regexp.MustCompile(`(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}`)
+
+	// 14a. print_r personal field: [street] => ...
+	rePrintRPersonal = regexp.MustCompile(`(?i)\[(?P<key>[\w-]*?(?:` + anyPersonalPattern + `))\]\s*=>\s*`)
+
+	// 14b. Generic personal field prefix
+	rePersonalFieldPrefix = regexp.MustCompile(
+		`(?i)((?:\\?["'])?(?P<key>[\w-]*?(?:` + anyPersonalPattern + `))(?:\]?\[\w*\])*\]?(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*)`,
+	)
+
+	// 15. Magento invalid value message
+	reInvalidValue = regexp.MustCompile(`(Invalid value of ")([^"\n]*)("(?: provided for the ([\w ]{1,40}?) field)?)?`)
+
+	// 16. Order numbers
+	reOrderWord = regexp.MustCompile(
+		`(?i)(\b(?:orders?|zamówieni(?:e|a|u|em)|zam\.|increment[_ ]id)\s*(?:(?:no|nr|number|numer|id)\b\.?\s*(?:[:#=]\s*)?|[:#=]\s*)#?\s*|\b(?:orders?|zamówieni(?:e|a|u|em)|zam\.|increment[_ ]id)\s+)(\d(?:[\d-]*\d)?)\b`,
+	)
+	reOrderURL = regexp.MustCompile(`(?i)(\border(?:_id|-received)/)\d+`)
+
+	// 17. Street addresses
+	rePolishStreet = regexp.MustCompile(
+		`(?:(?:ul|al|os|pl)\.|(?i:ulica|aleja|aleje|osiedle|plac)\b)\s*(?:\d{1,2}\s+)?` + capWord +
+			`(?:\s+(?:` + capWord + `|[IVX]+\b)){0,3}(?:\s+\d+[A-Za-z]?(?:\s*/\s*\d+[A-Za-z]?)?(?:\s*(?:m\.|lok\.)\s*\d+)?)?`,
+	)
+	reEnglishStreet = regexp.MustCompile(
+		`\b\d{1,5}[A-Za-z]?\s+(?:[A-Z][a-z]+\s+){1,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Drive|Dr|Boulevard|Blvd|Way|Close|Crescent|Terrace|Square|Place)\b\.?`,
+	)
+
+	// 18. Postcodes
+	rePolishPostcode = regexp.MustCompile(`\d{2}-\d{3}(?:\s+` + capWord + `(?:[ -]` + capWord + `)?)?`)
+	reUKPostcode     = regexp.MustCompile(`\b[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}\b`)
+
+	// 19. Names (honorific, role word)
+	reHonorificName = regexp.MustCompile(`((?:Mr|Mrs|Ms|Dr|Pan|Pani|Państwo)\.?\s+)` + capWord + `(?:\s+` + capWord + `)?`)
+	reRoleName      = regexp.MustCompile(`((?:customer|client|klient|klienta|klientka|klientki|recipient|odbiorca|buyer|kupujący)\s+)` + capWord + `(?:\s+` + capWord + `){1,2}`)
+
+	// 20. URL query values
+	reURLQuery = regexp.MustCompile(`([?&])([^=&#\s"'<>]+=)([^&#\s"'<>]+)`)
+
+	// Helper regexes for block/value parsing
+	reExported    = regexp.MustCompile(`(?i)^(?:(?:\(object\)\s*)?array\s*\(|[\w\\]+::__set_state\()`)
+	rePrintRBlock = regexp.MustCompile(`^(?:Array|[\w\\]+ (?:Object|Enum(?::\w+)?))\s*\(`)
+	reValueOpen   = regexp.MustCompile(`(?i)^(?:(?:=>|[:=]|%3D)\s*(?:(?:(?:\(object\)\s*)?array\s*\(|[\w\\]+::__set_state\()|[\[{"'])|=>\s*\()`)
+	reReasonWord  = regexp.MustCompile(`^(?:not|is|must|cannot|invalid|failed|already|too|was|should|missing|required|empty)\b`)
+	reNextPersKey = regexp.MustCompile(`(?i)^[\w-]*?(?:` + anyPersonalPattern + `)\s*(?:=|%3D|:)`)
+	rePlainTail   = regexp.MustCompile(`^[^\s\d]*\d\S*(?:\s+[^\s\d]*\d\S*)*`)
+)
+
+// IsSecretKey returns true if key names a secret field (password, token, api_key, etc.).
+func IsSecretKey(key string) bool {
+	if !maybeSecretField(key) {
+		return false
+	}
+	clean := key
+	if strings.IndexByte(clean, '[') >= 0 {
+		clean = reBracketIdx.ReplaceAllString(clean, "")
+	}
+	clean = strings.TrimRight(clean, "]")
+	return reSecretKey.MatchString(clean)
+}
+
+// PersonalPlaceholder returns the placeholder for a field named as customer data
+// (including billing[firstname], street[0]), or "" for any other field.
+func PersonalPlaceholder(key string) string {
+	if !maybePersonalField(key) {
+		return ""
+	}
+	clean := key
+	if strings.IndexByte(clean, '[') >= 0 {
+		clean = reBracketIdx.ReplaceAllString(clean, "")
+	}
+	clean = strings.TrimRight(clean, "]")
+	for _, pk := range rePersonalKey {
+		loc := pk.re.FindStringIndex(clean)
+		if loc == nil {
+			continue
+		}
+		if validKeyStart(clean, loc[0]) {
+			return pk.placeholder
+		}
+	}
+	return ""
+}
+
+// validKeyStart mirrors _KEY_START: start of string, after _ or non-word char, or at a camelCase hump.
+func validKeyStart(s string, idx int) bool {
+	if idx == 0 {
+		return true
+	}
+	prev := s[idx-1]
+	if prev == '_' || !isWordByte(prev) {
+		return true
+	}
+	// camelCase hump: lowercase ASCII before uppercase ASCII
+	if prev >= 'a' && prev <= 'z' && idx < len(s) && s[idx] >= 'A' && s[idx] <= 'Z' {
+		return true
+	}
+	return false
+}
+
+func isWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isWordRuneBefore(s string, idx int) bool {
+	if idx <= 0 {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:idx])
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func isWordRuneAt(s string, idx int) bool {
+	if idx >= len(s) {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s[idx:])
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func hasDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+func applyBuiltinRules(text string) string {
+	h, digitCount := scanHints(text)
+
+	// Fast exit for plain short identifiers (e.g. map keys "channel", "INFO", "main")
+	if h&(hintDigit|hintAt|hintPercent|hintColon|hintEq|hintSpace|hintSlash|hintQuery|hintDot|hintDash|hintUnderscore) == 0 && len(text) < 15 {
+		return text
+	}
+
+	fieldSep := hasFieldSeparator(text, h)
+
+	// 1. Cookie / Set-Cookie header
+	if h&hintColon != 0 && containsFoldASCII(text, "cookie") {
+		text = reCookieHeader.ReplaceAllString(text, "${1}"+Secret)
+	}
+
+	// 2. JWT
+	if h&hintDot != 0 && strings.Contains(text, "eyJ") {
+		text = reJWT.ReplaceAllString(text, Token)
+	}
+
+	// 3. Authorization bearer/basic/token
+	if h&hintSpace != 0 && (containsFoldASCII(text, "bearer") || containsFoldASCII(text, "basic") || containsFoldASCII(text, "token")) {
+		text = reAuthHeader.ReplaceAllString(text, "${1}${2}"+Token)
+	}
+
+	// 4. user:pass@ in URL
+	if h&(hintColon|hintSlash|hintAt) == (hintColon|hintSlash|hintAt) && strings.Contains(text, "://") {
+		text = reURLCreds.ReplaceAllString(text, "://"+Secret+"@")
+	}
+
+	// 5. Secret-named fields (print_r and generic key=val / JSON / PHP array)
+	if fieldSep && maybeSecretField(text) {
+		if h&hintEq != 0 && strings.Contains(text, "=>") && strings.Contains(text, "[") {
+			text = maskPrintRSecrets(text)
+		}
+		text = maskSecretFields(text)
+	}
+
+	// 6. Keys with known prefixes (sk-, pk-, rk-, gh*_, xox*-, AKIA)
+	if h&(hintDash|hintUnderscore|hintUpper) != 0 && maybeKnownKeyPrefix(text) {
+		text = reKnownKeyPrefix.ReplaceAllString(text, Token)
+	}
+
+	// 7 & 8. Name before email + Email
+	if h&hintAt != 0 || (h&hintPercent != 0 && strings.Contains(text, "%40")) {
+		if h&hintAngle != 0 {
+			text = maskNameBeforeEmail(text)
+		}
+		text = maskEmails(text)
+	}
+
+	// 9. Phones, extensions, 10. Cards, 11. Long tokens, 12. IPv4, 13. IPv6
+	if h&hintDigit != 0 {
+		if h&hintPlus != 0 {
+			text = maskIntlPhones(text)
+		}
+		if digitCount >= 7 && maybeLabelledPhone(text) {
+			text = maskLabelledPhones(text)
+		}
+		if digitCount >= 9 && maybeNationalPhone(text) {
+			text = maskNationalPhones(text)
+		}
+		if strings.Contains(text, Phone) {
+			text = stripPhoneExtensions(text)
+		}
+		if digitCount >= 13 {
+			text = maskCardsFast(text)
+		}
+		if len(text) >= 32 {
+			text = maskLongTokensFast(text)
+		}
+		if h&hintDot != 0 {
+			text = maskIPv4Fast(text)
+		}
+	}
+	if h&hintColon != 0 && maybeIPv6(text) {
+		text = maskIPv6(text)
+	}
+
+	// 14. Personal-data-named fields (print_r and generic)
+	if fieldSep && maybePersonalField(text) {
+		if h&hintEq != 0 && strings.Contains(text, "=>") && strings.Contains(text, "[") {
+			text = maskPrintRPersonal(text)
+		}
+		text = maskPersonalFields(text)
+	}
+	if strings.Contains(text, Phone) {
+		text = stripPhoneExtensions(text)
+	}
+
+	// 15. Magento invalid-value message
+	if h&hintSpace != 0 && strings.Contains(text, `Invalid value of "`) {
+		text = maskInvalidValue(text)
+	}
+
+	// 16. Order numbers
+	if h&hintDigit != 0 {
+		if maybeOrderWord(text) {
+			text = maskOrderNumbers(text)
+		}
+		if h&hintSlash != 0 && containsFoldASCII(text, "order") {
+			text = reOrderURL.ReplaceAllString(text, "${1}"+Order)
+		}
+	}
+
+	// 17. Street addresses (all require a space followed by a capitalised word or digit)
+	if h&hintSpaceUpper != 0 || (h&(hintDot|hintUpper) == (hintDot|hintUpper) && strings.ContainsAny(text, "ulalosp")) {
+		if maybePolishStreet(text, h) {
+			text = maskPolishStreets(text)
+		}
+		if h&(hintDigit|hintSpaceUpper) == (hintDigit|hintSpaceUpper) && maybeEnglishStreet(text) {
+			text = reEnglishStreet.ReplaceAllString(text, Address)
+		}
+	}
+
+	// 18. Postcodes
+	if h&hintDigit != 0 {
+		if h&hintDash != 0 && maybePolishPostcode(text) {
+			text = maskPolishPostcodes(text)
+		}
+		if h&(hintUpper|hintSpace) == (hintUpper|hintSpace) && maybeUKPostcode(text) {
+			text = reUKPostcode.ReplaceAllString(text, Address)
+		}
+	}
+
+	// 19. Names (honorific, role word, listed first names — all require space + capitalised word)
+	if h&hintSpaceUpper != 0 {
+		if maybeHonorific(text) {
+			text = maskHonorificNames(text)
+		}
+		if maybeRoleWord(text) {
+			text = maskRoleNames(text)
+		}
+		text = maskListedNamesFast(text)
+	}
+
+	// 20. URL query values
+	if h&(hintQuery|hintEq) == (hintQuery | hintEq) {
+		text = maskURLQueries(text)
+	}
+
+	return text
+}
+
+// containsFoldASCII checks if needle (lowercase ASCII) appears case-insensitively in s.
+func containsFoldASCII(s, needle string) bool {
+	n := len(needle)
+	if n == 0 || len(s) < n {
+		return false
+	}
+	first := needle[0]
+	firstUp := first - 'a' + 'A'
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		if s[i] != first && s[i] != firstUp {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// --- Block & quoted string scanners ---
+
+// scanQuotedString matches a closed quoted string starting at text[start], or returns -1.
+// Also handles JSON-escaped quotes (\"...\" or \'...\').
+func scanQuotedString(text string, start int) int {
+	if start >= len(text) {
+		return -1
+	}
+	if text[start] == '\\' && start+1 < len(text) && (text[start+1] == '"' || text[start+1] == '\'') {
+		quote := text[start+1]
+		for i := start + 2; i < len(text); i++ {
+			if text[i] == '\\' && i+1 < len(text) {
+				if text[i+1] == quote {
+					return i + 2
+				}
+				i++ // skip escaped char
+			} else if text[i] == quote {
+				return i + 1
+			}
+		}
+		return -1
+	}
+	if text[start] != '"' && text[start] != '\'' {
+		return -1
+	}
+	quote := text[start]
+	escaped := false
+	for i := start + 1; i < len(text); i++ {
+		c := text[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == quote {
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// isQuoteStart checks if text[i] is the opening of a string literal (not an apostrophe in O'Brien).
+func isQuoteStart(text string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	prev := text[i-1]
+	if !((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9')) {
+		return true
+	}
+	// Python string prefixes: b'...', u'...', r'...', f'...', rb'...', etc.
+	lo := i - 3
+	if lo < 0 {
+		lo = 0
+	}
+	prefix := text[lo:i]
+	// Check 1-2 char prefix preceded by non-word or start
+	for _, plen := range []int{2, 1} {
+		if len(prefix) >= plen {
+			cand := prefix[len(prefix)-plen:]
+			beforeIdx := i - plen - 1
+			if beforeIdx >= 0 && isWordByte(text[beforeIdx]) {
+				continue
+			}
+			allPrefix := true
+			for k := 0; k < len(cand); k++ {
+				switch cand[k] {
+				case 'b', 'B', 'u', 'U', 'r', 'R', 'f', 'F':
+				default:
+					allPrefix = false
+				}
+			}
+			if allPrefix {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// blockEnd scans a balanced container starting at text[start] ('[', '{', or '(').
+func blockEnd(text string, start int) int {
+	var stack []byte
+	var quote byte
+	escaped := false
+	for i := start; i < len(text); i++ {
+		c := text[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if (c == '\'' || c == '"') && isQuoteStart(text, i) {
+			quote = c
+			continue
+		}
+		switch c {
+		case '[':
+			stack = append(stack, ']')
+		case '{':
+			stack = append(stack, '}')
+		case '(':
+			stack = append(stack, ')')
+		default:
+			if len(stack) > 0 && c == stack[len(stack)-1] {
+				stack = stack[:len(stack)-1]
+				if len(stack) == 0 {
+					return i + 1
+				}
+			}
+		}
+	}
+	return len(text)
+}
+
+// secretBlockEnd handles print_r's unquoted "(" blocks by also matching indent-aligned ")".
+func secretBlockEnd(text string, start int) int {
+	end := blockEnd(text, start)
+	lineStart := strings.LastIndexByte(text[:start], '\n') + 1
+	indent := text[lineStart:start]
+	if strings.TrimSpace(indent) != "" || start+2 > len(text) || text[start:start+2] != "(\n" {
+		return end
+	}
+	// Search for "\n" + indent + ")" followed by optional spaces/tabs then "\n" or end
+	needle := "\n" + indent + ")"
+	pos := start
+	for {
+		idx := strings.Index(text[pos:], needle)
+		if idx < 0 {
+			return len(text)
+		}
+		closeEnd := pos + idx + len(needle)
+		k := closeEnd
+		for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+			k++
+		}
+		if k == len(text) || text[k] == '\n' {
+			if closeEnd > end {
+				return closeEnd
+			}
+			return end
+		}
+		pos = closeEnd
+	}
+}
+
+// closingLineEnd consumes the rest of the closing line after a secret container or line value,
+// including any multiline value opened on that same line.
+func closingLineEnd(text string, cursor int) int {
+	for cursor < len(text) && text[cursor] != '\n' {
+		if loc := reValueOpen.FindStringIndex(text[cursor:]); loc != nil {
+			openIdx := cursor + loc[1] - 1
+			if qEnd := scanQuotedString(text, openIdx); qEnd >= 0 {
+				cursor = qEnd
+			} else if text[openIdx] == '"' || text[openIdx] == '\'' {
+				return len(text)
+			} else {
+				cursor = blockEnd(text, openIdx)
+			}
+		} else {
+			cursor++
+		}
+	}
+	return cursor
+}
+
+// --- Rule 5a: print_r secrets ---
+
+func maskPrintRSecrets(text string) string {
+	var b strings.Builder
+	cursor := 0
+	for cursor < len(text) {
+		loc := rePrintRSecret.FindStringIndex(text[cursor:])
+		if loc == nil {
+			break
+		}
+		end := cursor + loc[1]
+		rest := text[end:]
+
+		// Skip empty line or already masked placeholder alone on the line
+		if rest == "" || rest[0] == '\n' {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+		if ploc := rePlaceholderExact.FindStringIndex(rest); ploc != nil {
+			after := rest[ploc[1]:]
+			trimmed := strings.TrimLeft(after, " \t")
+			if trimmed == "" || trimmed[0] == '\n' {
+				b.WriteString(text[cursor:end])
+				cursor = end
+				continue
+			}
+		}
+
+		b.WriteString(text[cursor:end])
+		b.WriteString(Secret)
+
+		if bloc := rePrintRBlock.FindStringIndex(rest); bloc != nil {
+			openParen := end + bloc[1] - 1
+			cursor = closingLineEnd(text, secretBlockEnd(text, openParen))
+		} else {
+			cursor = closingLineEnd(text, end)
+		}
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// --- Rule 5b: Generic secret fields ---
+
+func maskSecretFields(text string) string {
+	var b strings.Builder
+	cursor := 0
+	for cursor < len(text) {
+		loc := reSecretFieldPrefix.FindStringIndex(text[cursor:])
+		if loc == nil {
+			break
+		}
+		start := cursor + loc[0]
+		end := cursor + loc[1]
+
+		// Check boundary before key name: (?<![\w-])
+		keyStart := start
+		if keyStart+1 < len(text) && text[keyStart] == '\\' && (text[keyStart+1] == '"' || text[keyStart+1] == '\'') {
+			keyStart += 2
+		} else if text[keyStart] == '"' || text[keyStart] == '\'' {
+			keyStart++
+		}
+		if keyStart > 0 && (isWordByte(text[keyStart-1]) || text[keyStart-1] == '-') {
+			// Advance past end to keep linear time on crafted long words
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
+		prefix := text[start:end]
+		rest := text[end:]
+
+		// Do not match "[session]: user logged in" (bracketed label with colon)
+		if start > 0 && text[start-1] == '[' && strings.HasSuffix(strings.TrimSpace(prefix), ":") {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
+		// Handle "=>" followed by another "key =>" (e.g. "token => lastname => ...")
+		trimmedPrefix := strings.TrimRight(prefix, " \t\r\n")
+		if strings.HasSuffix(trimmedPrefix, "=>") {
+			// Check if rest starts with newline and whitespace + quote or exported, or same line
+			if rest == "" || rest[0] == '\n' {
+				b.WriteString(text[cursor:end])
+				cursor = end
+				continue
+			}
+			// If prefix had spaces/tabs after => (not newline), check if rest looks like "word =>"
+			if !strings.Contains(prefix[strings.LastIndex(prefix, "=>"):], "\n") {
+				if looksLikeNextArrowKey(rest) {
+					b.WriteString(text[cursor:end])
+					cursor = end
+					continue
+				}
+			} else {
+				// After newline following =>, only mask quoted string or exported array/object
+				if rest[0] != '"' && rest[0] != '\'' && !reExported.MatchString(rest) {
+					b.WriteString(text[cursor:end])
+					cursor = end
+					continue
+				}
+			}
+		} else {
+			// For =, %3D, : — don't consume across newlines if value is empty on this line
+			if strings.Contains(prefix, "\n") {
+				b.WriteString(text[cursor:end])
+				cursor = end
+				continue
+			}
+			// For '=' not '=>' (reSecretFieldPrefix may match '=' of '=>')
+			if strings.HasSuffix(trimmedPrefix, "=") && !strings.HasSuffix(trimmedPrefix, "=>") && strings.HasPrefix(rest, ">") {
+				b.WriteString(text[cursor : start+1])
+				cursor = start + 1
+				continue
+			}
+		}
+
+		// Skip if already a placeholder
+		if rePlaceholderExact.MatchString(rest) {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
+		// Determine value extent
+		valEnd := -1
+		isBlock := false
+		isLine := false
+
+		if rest == "" {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
+		if rest[0] == '"' || rest[0] == '\'' || (len(rest) >= 2 && rest[0] == '\\' && (rest[1] == '"' || rest[1] == '\'')) {
+			if qEnd := scanQuotedString(text, end); qEnd >= 0 {
+				valEnd = qEnd
+			} else {
+				// Unclosed quote: mask to end of line (with closingLineEnd)
+				valEnd = end + 1
+				isLine = true
+			}
+		} else if rest[0] == '[' || rest[0] == '{' {
+			valEnd = secretBlockEnd(text, end)
+			isBlock = true
+		} else if eloc := reExported.FindStringIndex(rest); eloc != nil {
+			valEnd = secretBlockEnd(text, end+eloc[1]-1)
+			isBlock = true
+		} else {
+			// Single word: [^\s&,;"'}\]]+
+			k := 0
+			for k < len(rest) && !isSecretWordStop(rest[k]) {
+				k++
+			}
+			if k == 0 {
+				b.WriteString(text[cursor:end])
+				cursor = end
+				continue
+			}
+			valEnd = end + k
+		}
+
+		b.WriteString(text[cursor:end])
+		b.WriteString(Secret)
+		if isBlock || isLine {
+			cursor = closingLineEnd(text, valEnd)
+		} else {
+			cursor = valEnd
+		}
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+func isSecretWordStop(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', '&', ',', ';', '"', '\'', '}', ']':
+		return true
+	}
+	return false
+}
+
+func looksLikeNextArrowKey(rest string) bool {
+	k := 0
+	for k < len(rest) && (isWordByte(rest[k]) || rest[k] == '-') {
+		k++
+	}
+	if k == 0 {
+		return false
+	}
+	if k < len(rest) && (rest[k] == '"' || rest[k] == '\'') {
+		k++
+	}
+	for k < len(rest) && (rest[k] == ' ' || rest[k] == '\t') {
+		k++
+	}
+	return k+1 < len(rest) && rest[k] == '=' && rest[k+1] == '>'
+}
+
+// --- Rule 7 & 8: Name before email & Emails ---
+
+func maskNameBeforeEmail(text string) string {
+	locs := reNameBeforeEmail.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if isWordRuneBefore(text, loc[0]) {
+			continue
+		}
+		// Keep from '<' onward
+		lt := strings.IndexByte(text[loc[0]:loc[1]], '<')
+		if lt < 0 {
+			continue
+		}
+		nameEnd := loc[0] + lt
+		for nameEnd > loc[0] && (text[nameEnd-1] == ' ' || text[nameEnd-1] == '\t') {
+			nameEnd--
+		}
+		b.WriteString(text[cursor:loc[0]])
+		b.WriteString(Name)
+		cursor = nameEnd
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+func maskEmails(text string) string {
+	locs := reEmail.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if loc[0] > 0 {
+			prev := text[loc[0]-1]
+			if isWordByte(prev) || prev == '.' || prev == '+' || prev == '-' {
+				continue
+			}
+		}
+		b.WriteString(text[cursor:loc[0]])
+		b.WriteString(Email)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// --- Rule 9: Phones & Extensions ---
+
+func phoneDigitCountOK(s string) bool {
+	digits := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			digits++
+		}
+	}
+	return digits >= 7 && digits <= 15
+}
+
+func maskIntlPhones(text string) string {
+	locs := reIntlPhone.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if loc[0] > 0 && (isWordByte(text[loc[0]-1]) || text[loc[0]-1] == '+') {
+			continue
+		}
+		if loc[1] < len(text) && text[loc[1]] >= '0' && text[loc[1]] <= '9' {
+			continue
+		}
+		if !phoneDigitCountOK(text[loc[0]:loc[1]]) {
+			continue
+		}
+		b.WriteString(text[cursor:loc[0]])
+		b.WriteString(Phone)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+func maskLabelledPhones(text string) string {
+	locs := reLabelledPhone.FindAllStringSubmatchIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if loc[1] < len(text) && text[loc[1]] >= '0' && text[loc[1]] <= '9' {
+			continue
+		}
+		if !phoneDigitCountOK(text[loc[4]:loc[5]]) {
+			continue
+		}
+		b.WriteString(text[cursor:loc[2]])
+		b.WriteString(text[loc[2]:loc[3]])
+		b.WriteString(Phone)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+func numBoundaryOK(text string, start, end int) bool {
+	// _NUM_BEFORE = (?<![\w.+/:-])(?<!\d[ -])
+	if start > 0 {
+		prev := text[start-1]
+		if isWordByte(prev) || prev == '.' || prev == '+' || prev == '/' || prev == ':' || prev == '-' {
+			return false
+		}
+		if start >= 2 && (prev == ' ' || prev == '-') && text[start-2] >= '0' && text[start-2] <= '9' {
+			return false
+		}
+	}
+	// _NUM_AFTER = (?![\w-]|[ -]\d|[.,:/]\d)
+	if end < len(text) {
+		next := text[end]
+		if isWordByte(next) || next == '-' {
+			return false
+		}
+		if end+1 < len(text) && text[end+1] >= '0' && text[end+1] <= '9' {
+			if next == ' ' || next == '-' || next == '.' || next == ',' || next == ':' || next == '/' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func maskNationalPhones(text string) string {
+	locs := reNationalPhone.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if !numBoundaryOK(text, loc[0], loc[1]) {
+			continue
+		}
+		b.WriteString(text[cursor:loc[0]])
+		b.WriteString(Phone)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+func stripPhoneExtensions(text string) string {
+	return reExtension.ReplaceAllString(text, Phone)
+}
+
+// --- Rule 13: IPv6 ---
+
+func maskIPv6(text string) string {
+	locs := reIPv6.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if loc[0] > 0 {
+			prev := text[loc[0]-1]
+			if isWordByte(prev) || prev == ':' || prev == '\\' {
+				continue
+			}
+		}
+		if loc[1] < len(text) && (isWordByte(text[loc[1]]) || text[loc[1]] == ':') {
+			continue
+		}
+		word := text[loc[0]:loc[1]]
+		matchEnd := loc[1]
+		addr, err := netip.ParseAddr(word)
+		if (err != nil || !addr.Is6()) && strings.HasSuffix(word, ":") && !strings.HasSuffix(word, "::") {
+			// Retry without a single trailing ':' (e.g. "2001:db8::1: Connection refused")
+			word = word[:len(word)-1]
+			matchEnd--
+			addr, err = netip.ParseAddr(word)
+		}
+		if err != nil || !addr.Is6() {
+			continue
+		}
+		if !hasDigit(word) {
+			nonEmpty := 0
+			for _, g := range strings.Split(word, ":") {
+				if g != "" {
+					nonEmpty++
+				}
+			}
+			if nonEmpty < 3 {
+				continue
+			}
+		}
+		b.WriteString(text[cursor:loc[0]])
+		b.WriteString(IP)
+		cursor = matchEnd
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// --- Rule 14: Personal-data-named fields ---
+
+func maskPrintRPersonal(text string) string {
+	var b strings.Builder
+	cursor := 0
+	for cursor < len(text) {
+		loc := rePrintRPersonal.FindStringSubmatchIndex(text[cursor:])
+		if loc == nil {
+			break
+		}
+		end := cursor + loc[1]
+		key := text[cursor+loc[2] : cursor+loc[3]]
+		ph := PersonalPlaceholder(key)
+		if ph == "" {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+		rest := text[end:]
+		if rest == "" || rest[0] == '\n' || rePlaceholderExact.MatchString(rest) {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
+		b.WriteString(text[cursor:end])
+		if strings.HasPrefix(rest, "Array") {
+			afterArr := strings.TrimLeft(rest[len("Array"):], " \t\r\n")
+			if strings.HasPrefix(afterArr, "(") {
+				openParen := end + len(rest) - len(afterArr)
+				b.WriteString(ph)
+				cursor = blockEnd(text, openParen)
+				continue
+			}
+		}
+		// Consume to end of line
+		nl := strings.IndexByte(rest, '\n')
+		if nl < 0 {
+			b.WriteString(ph)
+			cursor = len(text)
+		} else {
+			b.WriteString(ph)
+			cursor = end + nl
+		}
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+func maskPersonalFields(text string) string {
+	var b strings.Builder
+	cursor := 0
+	for cursor < len(text) {
+		loc := rePersonalFieldPrefix.FindStringSubmatchIndex(text[cursor:])
+		if loc == nil {
+			break
+		}
+		start := cursor + loc[0]
+		end := cursor + loc[1]
+		key := text[cursor+loc[4] : cursor+loc[5]]
+		ph := PersonalPlaceholder(key)
+		if ph == "" {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
+		// Boundary checks before key: (?<![\w\\-])(?<!::) and not placeholder "[address]:", "[phone]:", "[order]:"
+		keyStart := start
+		escapedQuote := false
+		if keyStart+1 < len(text) && text[keyStart] == '\\' && (text[keyStart+1] == '"' || text[keyStart+1] == '\'') {
+			keyStart += 2
+			escapedQuote = true
+		} else if text[keyStart] == '"' || text[keyStart] == '\'' {
+			keyStart++
+		}
+		if !escapedQuote && keyStart > 0 {
+			prev := text[keyStart-1]
+			if isWordByte(prev) || prev == '\\' || prev == '-' {
+				b.WriteString(text[cursor:end])
+				cursor = end
+				continue
+			}
+			if keyStart >= 2 && text[keyStart-2:keyStart] == "::" {
+				b.WriteString(text[cursor:end])
+				cursor = end
+				continue
+			}
+			if prev == '[' {
+				lowKey := strings.ToLower(key)
+				if (lowKey == "address" || lowKey == "phone" || lowKey == "order") &&
+					keyStart+len(key) < len(text) && text[keyStart+len(key)] == ']' {
+					b.WriteString(text[cursor:end])
+					cursor = end
+					continue
+				}
+			}
+		}
+
+		// Do not match "::" (e.g. Address::validate)
+		prefix := text[start:end]
+		trimmed := strings.TrimRight(prefix, " \t\r\n")
+		rest := text[end:]
+		if strings.HasSuffix(trimmed, ":") && strings.HasPrefix(rest, ":") {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
+		if rest == "" {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
+		// Determine value extent
+		valEnd, tail := scanPersonalValue(text, end, ph)
+		if valEnd < 0 {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
+		b.WriteString(text[cursor:end])
+		b.WriteString(ph)
+		b.WriteString(tail)
+		cursor = valEnd
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// scanPersonalValue scans the value of a personal-data-named field starting at text[start].
+// Returns (endIndex, trailingTextToKeep) or (-1, "") if nothing should be masked.
+func scanPersonalValue(text string, start int, ph string) (int, string) {
+	rest := text[start:]
+	if rest == "" || rest[0] == '\n' {
+		return -1, ""
+	}
+
+	// If already a placeholder: only consume if followed by more unquoted words (e.g. "phone: [phone] Kowalski")
+	if ploc := rePlaceholderExact.FindStringIndex(rest); ploc != nil {
+		after := rest[ploc[1]:]
+		moreEnd := scanUnquotedTail(after)
+		if moreEnd == 0 {
+			return -1, ""
+		}
+		valEnd := start + ploc[1] + moreEnd
+		return valEnd, personalPlainTail(text[start:valEnd], ph)
+	}
+
+	// Quoted string (including JSON-escaped quotes)
+	if rest[0] == '"' || rest[0] == '\'' || (len(rest) >= 2 && rest[0] == '\\' && (rest[1] == '"' || rest[1] == '\'')) {
+		if qEnd := scanQuotedString(text, start); qEnd >= 0 {
+			return qEnd, ""
+		}
+		// Unclosed quote: masks to end of text
+		return len(text), ""
+	}
+
+	// Container block: [, {, or array(
+	if rest[0] == '[' || rest[0] == '{' {
+		return blockEnd(text, start), ""
+	}
+	if strings.HasPrefix(strings.ToLower(rest), "array") {
+		afterArr := strings.TrimLeft(rest[5:], " \t")
+		if strings.HasPrefix(afterArr, "(") {
+			openParen := start + len(rest) - len(afterArr)
+			return blockEnd(text, openParen), ""
+		}
+	}
+
+	// Unquoted words, stopping at reason word, separator, or next key=value
+	if reReasonWord.MatchString(rest) {
+		return -1, ""
+	}
+	firstEnd := scanOneUnquotedWord(rest, false)
+	if firstEnd == 0 {
+		return -1, ""
+	}
+	tailLen := scanUnquotedTail(rest[firstEnd:])
+	valEnd := start + firstEnd + tailLen
+	return valEnd, personalPlainTail(text[start:valEnd], ph)
+}
+
+func scanOneUnquotedWord(s string, stopAtColon bool) int {
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+			c == '&' || c == ',' || c == ';' || c == '|' || c == '"' || c == '}' || c == ']' || c == '<' {
+			break
+		}
+		if stopAtColon && (c == '=' || c == ':') {
+			break
+		}
+		if c == '\'' {
+			// Apostrophe inside a word (O'Brien) stays in the word
+			if i+1 < len(s) && isWordRuneAt(s, i+1) {
+				i++
+				continue
+			}
+			break
+		}
+		i++
+	}
+	return i
+}
+
+func scanUnquotedTail(s string) int {
+	pos := 0
+	for pos < len(s) {
+		ws := pos
+		for ws < len(s) && (s[ws] == ' ' || s[ws] == '\t') {
+			ws++
+		}
+		if ws == pos || ws >= len(s) {
+			break
+		}
+		rem := s[ws:]
+		if reReasonWord.MatchString(rem) || reNextPersKey.MatchString(rem) {
+			break
+		}
+		wLen := scanOneUnquotedWord(rem, true)
+		if wLen == 0 {
+			break
+		}
+		// If followed by '=' (next key=value like "sku=24-MB01"), stop before this word
+		if ws+wLen < len(s) && s[ws+wLen] == '=' {
+			break
+		}
+		pos = ws + wLen
+	}
+	return pos
+}
+
+// personalPlainTail mirrors _personal_value: for unquoted phone/order values,
+// stop before a lowercase word without a digit (e.g. "order_id=345 payment failed").
+func personalPlainTail(value, ph string) string {
+	if (ph != Phone && ph != Order) || strings.ContainsAny(value, `"'[]{}()`) {
+		return ""
+	}
+	loc := rePlainTail.FindStringIndex(value)
+	if loc == nil {
+		return ""
+	}
+	after := value[loc[1]:]
+	ws := 0
+	for ws < len(after) && (after[ws] == ' ' || after[ws] == '\t') {
+		ws++
+	}
+	if ws == 0 || ws >= len(after) {
+		return ""
+	}
+	r, _ := utf8.DecodeRuneInString(after[ws:])
+	if unicode.IsLower(r) {
+		return after
+	}
+	return ""
+}
+
+// --- Rule 15: Magento invalid-value message ---
+
+func maskInvalidValue(text string) string {
+	locs := reInvalidValue.FindAllStringSubmatchIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		field := ""
+		if loc[8] >= 0 && loc[9] >= 0 {
+			field = text[loc[8]:loc[9]]
+		}
+		ph := Name
+		if field != "" {
+			ph = PersonalPlaceholder(strings.ReplaceAll(field, " ", "_"))
+		}
+		if ph == "" {
+			continue
+		}
+		b.WriteString(text[cursor:loc[2]])
+		b.WriteString(text[loc[2]:loc[3]])
+		b.WriteString(ph)
+		if loc[6] >= 0 && loc[7] >= 0 {
+			b.WriteString(text[loc[6]:loc[7]])
+		}
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// --- Rule 16: Order numbers ---
+
+func maskOrderNumbers(text string) string {
+	locs := reOrderWord.FindAllStringSubmatchIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		prefix := text[loc[2]:loc[3]]
+		num := text[loc[4]:loc[5]]
+		// Bare number after word (no separator/no/nr/id/#): require >= 3 digits or store prefix like 2-000000125
+		if !strings.ContainsAny(prefix, ":#=") && !hasOrderQualifier(prefix) {
+			if len(num) < 3 && !strings.Contains(num, "-") {
+				continue
+			}
+			if strings.Contains(num, "-") {
+				dash := strings.IndexByte(num, '-')
+				if dash < 1 || dash > 3 || dash+1 >= len(num) {
+					continue
+				}
+			}
+		}
+		b.WriteString(text[cursor:loc[2]])
+		b.WriteString(prefix)
+		b.WriteString(Order)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+func hasOrderQualifier(prefix string) bool {
+	low := strings.ToLower(prefix)
+	for _, q := range []string{" no", " nr", " number", " numer", " id", "zam.", "increment"} {
+		if strings.Contains(low, q) {
+			return true
+		}
+	}
+	return false
+}
+
+// --- Rule 17: Polish streets ---
+
+func maskPolishStreets(text string) string {
+	locs := rePolishStreet.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if loc[0] > 0 && (isWordByte(text[loc[0]-1]) || text[loc[0]-1] == '.') {
+			continue
+		}
+		b.WriteString(text[cursor:loc[0]])
+		b.WriteString(Address)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// --- Rule 18: Polish postcodes ---
+
+func maskPolishPostcodes(text string) string {
+	locs := rePolishPostcode.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		matched := text[loc[0]:loc[1]]
+		hasTown := len(matched) > 6
+		afterAddr := loc[0] >= len(Address+", ") && text[loc[0]-len(Address+", "):loc[0]] == Address+", "
+		atEnd := strings.TrimSpace(text[loc[1]:]) == ""
+
+		if !hasTown && !afterAddr && !atEnd {
+			continue
+		}
+		if !afterAddr && loc[0] > 0 {
+			prev := text[loc[0]-1]
+			if isWordByte(prev) || prev == '.' || prev == ':' || prev == '/' || prev == '-' {
+				continue
+			}
+		}
+		if afterAddr && !hasTown && loc[1] < len(text) && isWordByte(text[loc[1]]) {
+			continue
+		}
+		b.WriteString(text[cursor:loc[0]])
+		b.WriteString(Address)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// --- Rule 19: Names ---
+
+func maskHonorificNames(text string) string {
+	locs := reHonorificName.FindAllStringSubmatchIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if isWordRuneBefore(text, loc[0]) {
+			continue
+		}
+		b.WriteString(text[cursor:loc[2]])
+		b.WriteString(text[loc[2]:loc[3]])
+		b.WriteString(Name)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+func maskRoleNames(text string) string {
+	locs := reRoleName.FindAllStringSubmatchIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if isWordRuneBefore(text, loc[0]) {
+			continue
+		}
+		b.WriteString(text[cursor:loc[2]])
+		b.WriteString(text[loc[2]:loc[3]])
+		b.WriteString(Name)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// --- Rule 20: URL query values ---
+
+func maskURLQueries(text string) string {
+	return reURLQuery.ReplaceAllStringFunc(text, func(m string) string {
+		eq := strings.IndexByte(m, '=')
+		if eq < 0 {
+			return m
+		}
+		val := m[eq+1:]
+		if ploc := rePlaceholderExact.FindStringIndex(val); ploc != nil && ploc[1] == len(val) {
+			return m
+		}
+		return m[:eq+1] + Query
+	})
+}

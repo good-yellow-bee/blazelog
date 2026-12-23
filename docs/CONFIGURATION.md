@@ -100,6 +100,22 @@ database:
   # Database file path
   path: "./data/blazelog.db"  # default
 
+# ClickHouse log storage
+clickhouse:
+  enabled: true
+  addresses:
+    - "localhost:9000"
+  database: "blazelog"
+  username: "blazelog"
+  password_env: "CLICKHOUSE_PASSWORD"
+  batch_size: 1000
+  flush_interval: "5s"
+  max_buffer_size: 100000
+  # Log retention in days (default: 30). Applied on every server start to `logs`
+  # and its summary views. Lowering retention_days deletes older logs; the server
+  # logs every TTL change at startup.
+  retention_days: 30
+
 # Authentication settings
 auth:
   # JWT secret environment variable name
@@ -184,6 +200,16 @@ reliability:
   # Plan three times this size of free disk, at least 50 MB: the file is rewritten now and then
   buffer_max_size: "100MB"  # default
 
+# Personal data masking (enabled by default before entries touch disk).
+# What was masked cannot be brought back.
+masking:
+  enabled: true  # default
+  patterns:
+    # Optional custom patterns applied after built-in rules
+    - name: "tax-id"
+      pattern: '\bNIP-\d{10}\b'
+      replacement: "[nip]"  # defaults to [secret]
+
 # Log sources to collect
 sources:
   # Nginx logs
@@ -191,6 +217,7 @@ sources:
     type: "nginx"
     path: "/var/log/nginx/access.log"
     follow: true
+    # masking: false  # explicitly disable masking for this source only
 
   - name: "nginx-error"
     type: "nginx"

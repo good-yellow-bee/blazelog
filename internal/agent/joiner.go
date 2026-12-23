@@ -9,6 +9,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 	"github.com/good-yellow-bee/blazelog/internal/position"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 	"github.com/good-yellow-bee/blazelog/internal/tailer"
 )
 
@@ -27,6 +28,7 @@ const (
 type joiner struct {
 	parser parser.Parser
 	multi  parser.MultiLineParser // nil when each line is an entry
+	masker *privacy.Masker        // nil when masking is disabled for this source
 	open   map[position.FileID]*openEntry
 }
 
@@ -43,9 +45,9 @@ type joined struct {
 	cut      bool
 }
 
-func newJoiner(p parser.Parser) *joiner {
+func newJoiner(p parser.Parser, m *privacy.Masker) *joiner {
 	multi, _ := p.(parser.MultiLineParser)
-	return &joiner{parser: p, multi: multi, open: make(map[position.FileID]*openEntry)}
+	return &joiner{parser: p, multi: multi, masker: m, open: make(map[position.FileID]*openEntry)}
 }
 
 // add takes the next line and returns the entry it completes, if any.
@@ -107,15 +109,15 @@ func (j *joiner) closeAll() []joined {
 }
 
 func (j *joiner) entry(open *openEntry) joined {
-	raw, wasCut := limitText(strings.TrimRight(strings.Join(open.lines, "\n"), "\n"), open.cut)
-	lines := strings.Split(raw, "\n")
+	uncutRaw := strings.TrimRight(strings.Join(open.lines, "\n"), "\n")
+	lines := strings.Split(uncutRaw, "\n")
 
 	var entry *models.LogEntry
 	var err error
 	if len(lines) > 1 && j.multi != nil {
 		entry, err = j.multi.ParseMultiLine(lines)
 	} else {
-		entry, err = j.parser.Parse(raw)
+		entry, err = j.parser.Parse(uncutRaw)
 	}
 	if err != nil {
 		entry = models.NewLogEntry()
@@ -125,6 +127,51 @@ func (j *joiner) entry(open *openEntry) joined {
 		if len(lines) > 1 {
 			entry.SetField("stack_trace", strings.Join(lines[1:], "\n"))
 			entry.SetField("multiline", true)
+		}
+	}
+
+	raw := uncutRaw
+	if j.masker != nil {
+		origMsg := entry.Message
+		entry.Message = j.masker.MaskText(entry.Message)
+		if len(entry.Fields) > 0 {
+			entry.Fields = j.masker.MaskFields(entry.Fields)
+		}
+		if len(entry.Labels) > 0 {
+			entry.Labels = j.masker.MaskLabels(entry.Labels)
+		}
+		if raw == origMsg {
+			raw = entry.Message
+		} else {
+			raw = j.masker.MaskText(raw)
+		}
+	}
+
+	raw, wasCut := limitText(raw, open.cut)
+	if wasCut {
+		if trace, ok := entry.Fields["stack_trace"].(string); ok && trace != "" {
+			if len(entry.Message) > MaxEntryBytes {
+				entry.Message, _ = limitText(entry.Message, 0)
+			}
+			traceCut := open.cut
+			if traceCut == 0 && len(trace) <= MaxEntryBytes {
+				if diff := len(uncutRaw) - len(raw); diff > 0 {
+					traceCut = int64(diff)
+				} else {
+					traceCut = 1
+				}
+			}
+			entry.Fields["stack_trace"], _ = limitText(trace, traceCut)
+		} else {
+			msgCut := open.cut
+			if msgCut == 0 && len(entry.Message) <= MaxEntryBytes {
+				if diff := len(uncutRaw) - len(raw); diff > 0 {
+					msgCut = int64(diff)
+				} else {
+					msgCut = 1
+				}
+			}
+			entry.Message, _ = limitText(entry.Message, msgCut)
 		}
 	}
 	entry.Raw = raw
