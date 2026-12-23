@@ -376,6 +376,14 @@ func (h *Handler) queryError(ctx context.Context, w http.ResponseWriter, err err
 		http.Error(w, "query needs too much memory, choose a shorter time range", http.StatusBadRequest)
 		return
 	}
+	if errors.Is(err, storage.ErrSearchText) || errors.Is(err, storage.ErrLogID) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, storage.ErrFilter) {
+		http.Error(w, storage.ErrFilter.Error(), http.StatusBadRequest)
+		return
+	}
 	if !storage.Reachable(ctx, h.logStorage) {
 		logStorageError(w, "Log storage cannot be reached. Try again later.")
 		return
@@ -614,6 +622,11 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to apply project filter", http.StatusInternalServerError)
 			return
 		}
+	}
+
+	if err := storage.CheckSearchText(baseFilter.MessageContains, baseFilter.SearchMode); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	// Set SSE headers

@@ -37,8 +37,31 @@ func runServer(t *testing.T, cfg *Config) (string, context.CancelFunc, <-chan er
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() { done <- srv.Run(ctx) }()
+	waitListening(t, addr, done)
 
 	return addr, cancel, done
+}
+
+// waitListening returns once the server takes connections.
+func waitListening(t *testing.T, addr string, done <-chan error) {
+	t.Helper()
+	var d net.Dialer
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		conn, err := d.DialContext(ctx, "tcp", addr)
+		if err == nil {
+			conn.Close()
+			return
+		}
+		select {
+		case runErr := <-done:
+			t.Fatalf("the server stopped before it listened: %v", runErr)
+		case <-ctx.Done():
+			t.Fatalf("the server does not listen: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 }
 
 func TestRun_StopsWithAgentStreamOpen(t *testing.T) {

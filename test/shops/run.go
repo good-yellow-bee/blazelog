@@ -36,10 +36,11 @@ type result struct {
 	ledger.Result
 	Notes  []string
 	Failed bool // the case did not do what it is there for
+	NA     bool // the case does not apply to this platform
 }
 
 func (r *result) ok() bool {
-	return !r.Failed && (r.Source == "" || r.Lost+r.Doubled+r.Damaged+r.Silent == 0 && r.Caused > 0)
+	return !r.Failed && (r.NA || r.Source == "" || r.Lost+r.Doubled+r.Damaged+r.Silent == 0 && r.Caused > 0)
 }
 
 // request is one error the driver asked for.
@@ -57,6 +58,7 @@ type run struct {
 	windows  []window      // times the errors may have; empty: now
 	notes    []string
 	failed   bool
+	naReason string
 	after    func()          // runs when the entries were compared
 	omit     map[string]bool // sources this case says nothing about
 
@@ -94,6 +96,13 @@ func (c *run) fail(format string, args ...any) {
 	c.failed = true
 }
 
+// na marks the case as not applicable to this platform with a reason.
+func (c *run) na(format string, args ...any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.naReason = fmt.Sprintf(format, args...)
+}
+
 // add registers one error under a new ID.
 func (c *run) add(kind, to string) (string, *request) {
 	if _, ok := c.platform.Outputs[to]; !ok || c.platform.Kinds[kind] == nil {
@@ -113,18 +122,24 @@ func (c *run) cause(kind, to string) {
 	id, req := c.add(kind, to)
 	switch kind {
 	case "cli":
-		if _, err := c.shop.compose("run", "--rm", "-T", "cli", "wp", "eval", `do_action("blz_job", "`+id+`");`); err == nil {
+		args := make([]string, 0, len(c.platform.Trigger.CLI)+4)
+		args = append(args, "run", "--rm", "-T", "cli")
+		for _, arg := range c.platform.Trigger.CLI {
+			args = append(args, expandTemplate(arg, id, kind, to))
+		}
+		if _, err := c.shop.compose(args...); err == nil {
 			c.fail("%s: the command did not fail", id)
 		}
 		return
 	case "plain":
-		c.request(req, "/blz-plain.php/"+id)
+		c.request(req, expandTemplate(c.platform.Trigger.Plain, id, kind, to))
 		return
 	}
-	c.request(req, "/index.php/"+id+"?blz="+kind+"&to="+to)
+	c.request(req, expandTemplate(c.platform.Trigger.Request, id, kind, to))
 	if kind == "cron" {
-		for range 20 { // WP-Cron waits up to a minute after a job that crashed
-			must(c.shop.get("/wp-cron.php?to=" + to))
+		path := expandTemplate(c.platform.Trigger.Cron, id, kind, to)
+		for range 20 { // cron may wait up to a minute after a job that crashed
+			must(c.shop.get(path))
 			if _, ran := must(c.shop.facts())[id]; ran {
 				return
 			}
@@ -362,6 +377,10 @@ func (c *run) problem(src *source, level string, req *request, text string, row 
 // runCase runs a case and adds its results. A case that could not run counts as failed.
 func (d *driver) runCase(tc testCase) {
 	log.Printf("%s: %s", tc.name, tc.what)
+	if reason, ok := d.platform.Skip[tc.name]; ok {
+		d.add([]*result{{Case: tc.name, NA: true, Notes: []string{reason}}})
+		return
+	}
 	begin := time.Now()
 	c := &run{driver: d, name: tc.name, patience: time.Minute, requests: map[string]*request{}, omit: map[string]bool{}}
 	var results []*result
@@ -376,12 +395,16 @@ func (d *driver) runCase(tc testCase) {
 			}
 		}()
 		tc.run(c)
+		if c.naReason != "" && !c.failed {
+			results = []*result{{Case: tc.name, NA: true, Notes: []string{c.naReason}}}
+			return
+		}
 		results = c.compare()
 		if c.after != nil {
 			c.after()
 		}
 	}()
-	if len(results) == 0 || len(c.notes) > 0 {
+	if (c.naReason == "" || c.failed) && (len(results) == 0 || len(c.notes) > 0) {
 		results = append(results, &result{Case: tc.name, Notes: c.notes, Failed: c.failed})
 	}
 	d.add(results)
@@ -392,6 +415,9 @@ func (d *driver) add(results []*result) {
 	for _, r := range results {
 		if r.Source != "" {
 			log.Printf("  %-14s caused %d written %d read %d lost %d doubled %d damaged %d %s", r.Source, r.Caused, r.Written, r.Read, r.Lost, r.Doubled, r.Damaged, r.Example)
+		} else if r.NA {
+			log.Printf("  n/a: %s", strings.Join(r.Notes, "; "))
+			continue
 		}
 		for _, note := range r.Notes {
 			log.Printf("    %.400s", note)

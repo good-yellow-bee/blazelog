@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/google/uuid"
 )
 
 func TestOrderOf(t *testing.T) {
@@ -107,8 +108,8 @@ func TestRead_AllReadsUseSlots(t *testing.T) {
 	reads := map[string]func() error{
 		"Query":         func() error { _, err := repo.Query(ctx, &LogFilter{}); return err },
 		"Count":         func() error { _, err := repo.Count(ctx, &LogFilter{}); return err },
-		"GetByID":       func() error { _, err := repo.GetByID(ctx, "id"); return err },
-		"GetContext":    func() error { _, err := repo.GetContext(ctx, &ContextFilter{}); return err },
+		"GetByID":       func() error { _, err := repo.GetByID(ctx, uuid.Nil.String()); return err },
+		"GetContext":    func() error { _, err := repo.GetContext(ctx, &ContextFilter{TargetID: uuid.Nil.String()}); return err },
 		"GetErrorRates": func() error { _, err := repo.GetErrorRates(ctx, &AggregationFilter{}); return err },
 		"GetTopSources": func() error { _, err := repo.GetTopSources(ctx, &AggregationFilter{}, 10); return err },
 		"GetLogVolume":  func() error { _, err := repo.GetLogVolume(ctx, &AggregationFilter{}, "hour"); return err },
@@ -129,7 +130,7 @@ func TestReadLimits_FitIntoSmallServer(t *testing.T) {
 
 func TestBuildConditions(t *testing.T) {
 	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	prewhere, where := (&clickhouseLogRepo{}).buildConditions(&LogFilter{
+	prewhere, where, _ := (&clickhouseLogRepo{}).buildConditions(&LogFilter{
 		ProjectIDs:        []string{"shop-a", "shop-b"},
 		IncludeUnassigned: true,
 		StartTime:         start,
@@ -154,7 +155,7 @@ func TestBuildConditions(t *testing.T) {
 		}
 	}
 
-	_, where = (&clickhouseLogRepo{}).buildConditions(&LogFilter{Levels: []string{"error", "fatal"}, Types: []string{"nginx"}})
+	_, where, _ = (&clickhouseLogRepo{}).buildConditions(&LogFilter{Levels: []string{"error", "fatal"}, Types: []string{"nginx"}})
 	if got, want := bind(where), "level IN (error, fatal) AND type IN (nginx)"; !strings.Contains(got, want) {
 		t.Errorf("where = %q, want %q", got, want)
 	}
