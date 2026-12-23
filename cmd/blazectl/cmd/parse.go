@@ -1,10 +1,8 @@
 package cmd
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"text/tabwriter"
 
@@ -78,7 +76,7 @@ func runParse(cmd *cobra.Command, args []string) {
 
 	if logType == "auto" {
 		// Auto-detect: read first non-empty line and detect format
-		scanner := newLineScanner(file)
+		scanner := parser.NewLineScanner(file)
 		var firstLine string
 		for scanner.Scan() {
 			line := scanner.Text()
@@ -123,7 +121,7 @@ func runParse(cmd *cobra.Command, args []string) {
 
 	// Parse the file
 	entries := make([]*models.LogEntry, 0)
-	scanner := newLineScanner(file)
+	scanner := parser.NewLineScanner(file)
 	lineNum := int64(0)
 
 	if isMultiLine {
@@ -222,14 +220,6 @@ func runParse(cmd *cobra.Command, args []string) {
 	if err := scanner.Err(); err != nil {
 		PrintError(fmt.Sprintf("error reading file after line %d: %v", lineNum, err), true)
 	}
-}
-
-const maxParseLine = 16 << 20
-
-func newLineScanner(r io.Reader) *bufio.Scanner {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(nil, maxParseLine)
-	return scanner
 }
 
 func outputEntries(entries []*models.LogEntry) {
