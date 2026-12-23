@@ -1,0 +1,3 @@
+2026-12-22T22:06:34+00:00 ERROR Płatność odrzucona
+second line CONTEXT: {"order_id":12}
+2026-12-22T22:06:34+00:00 ERROR Simple
