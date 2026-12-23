@@ -206,7 +206,11 @@ func (e *EmailNotifier) sendMail(ctx context.Context, msg []byte) error {
 		return fmt.Errorf("failed to close data: %w", err)
 	}
 
-	return client.Quit()
+	// The server has accepted the mail: a failed goodbye does not unsend it.
+	if err := client.Quit(); err != nil {
+		log.Printf("warning: SMTP server accepted the mail, QUIT failed: %v", err)
+	}
+	return nil
 }
 
 // connectImplicitTLS connects using implicit TLS (port 465).
