@@ -2,23 +2,12 @@
 package server
 
 import (
-	"fmt"
 	"log"
-	"strings"
 	"time"
 	"unicode/utf8"
 
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/google/uuid"
-)
-
-// ANSI color codes for log levels.
-const (
-	colorReset  = "\033[0m"
-	colorRed    = "\033[31m"
-	colorYellow = "\033[33m"
-	colorBlue   = "\033[34m"
-	colorGray   = "\033[90m"
 )
 
 // Size limits for LogEntry fields.
@@ -54,12 +43,6 @@ func NewProcessor(verbose bool, logBuffer LogBuffer) *Processor {
 // The channel gets one result: nil once the entries are stored (at once without a
 // log buffer), or why they are not.
 func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) <-chan error {
-	// Console output
-	for _, entry := range batch.Entries {
-		output := p.formatEntry(entry, batch.AgentId)
-		log.Print(output)
-	}
-
 	if p.logBuffer == nil {
 		done := make(chan error, 1)
 		done <- nil
@@ -195,63 +178,5 @@ func typeToString(logType blazelogv1.LogType) string {
 		return "woocommerce"
 	default:
 		return "unknown"
-	}
-}
-
-// formatEntry formats a log entry for console output.
-func (p *Processor) formatEntry(entry *blazelogv1.LogEntry, agentID string) string {
-	// Format timestamp
-	var timestamp string
-	if entry.Timestamp != nil {
-		timestamp = entry.Timestamp.AsTime().Format(time.DateTime)
-	} else {
-		timestamp = time.Now().Format(time.DateTime)
-	}
-
-	// Format level with color
-	level := p.formatLevel(entry.Level)
-
-	// Format source (truncate if too long)
-	source := entry.Source
-	if len(source) > 15 {
-		source = source[:15]
-	}
-
-	// Format agent ID (use short form)
-	agent := agentID
-	if len(agent) > 8 {
-		agent = agent[:8]
-	}
-
-	// Build output string
-	var sb strings.Builder
-	sb.WriteString(timestamp)
-	sb.WriteString(" ")
-	sb.WriteString(level)
-	sb.WriteString(" ")
-	sb.WriteString(fmt.Sprintf("%-8s", agent))
-	sb.WriteString(" ")
-	sb.WriteString(fmt.Sprintf("%-15s", source))
-	sb.WriteString(" ")
-	sb.WriteString(entry.Message)
-
-	return sb.String()
-}
-
-// formatLevel formats the log level with ANSI colors.
-func (p *Processor) formatLevel(level blazelogv1.LogLevel) string {
-	switch level {
-	case blazelogv1.LogLevel_LOG_LEVEL_DEBUG:
-		return colorGray + "[DEBUG]" + colorReset
-	case blazelogv1.LogLevel_LOG_LEVEL_INFO:
-		return colorBlue + "[INFO] " + colorReset
-	case blazelogv1.LogLevel_LOG_LEVEL_WARNING:
-		return colorYellow + "[WARN] " + colorReset
-	case blazelogv1.LogLevel_LOG_LEVEL_ERROR:
-		return colorRed + "[ERROR]" + colorReset
-	case blazelogv1.LogLevel_LOG_LEVEL_FATAL:
-		return colorRed + "[FATAL]" + colorReset
-	default:
-		return "[UNKN] "
 	}
 }

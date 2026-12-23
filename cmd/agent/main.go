@@ -75,9 +75,19 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// Build masker from config (validates custom patterns)
+	masker, err := cfg.buildMasker()
+	if err != nil {
+		return fmt.Errorf("init masker: %w", err)
+	}
+
 	// Build agent config
 	sources := make([]agent.SourceConfig, len(cfg.Sources))
 	for i, src := range cfg.Sources {
+		maskingEnabled := src.Masking
+		if maskingEnabled == nil {
+			maskingEnabled = cfg.Masking.Enabled
+		}
 		location, err := time.LoadLocation(src.Timezone)
 		if err != nil {
 			return fmt.Errorf("sources[%d].timezone: %w", i, err)
@@ -89,6 +99,8 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			Follow:   src.Follow,
 			StartAt:  src.StartAt,
 			Location: location,
+			Masking:  maskingEnabled,
+			Masker:   masker,
 		}
 	}
 

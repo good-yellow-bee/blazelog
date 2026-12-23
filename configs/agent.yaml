@@ -41,6 +41,15 @@ agent:
 #   buffer_dir: "/var/lib/blazelog/buffer"  # default: ~/.blazelog/buffer
 #   buffer_max_size: "100MB"                # default
 
+# Personal data masking (enabled by default before entries touch disk).
+# Masked values cannot be brought back.
+# masking:
+#   enabled: true
+#   patterns:
+#     - name: "tax-id"
+#       pattern: '\bNIP-\d{10}\b'
+#       replacement: "[nip]"
+
 # Log sources to collect
 # path may be a pattern like "/var/log/app/*.log"; files that appear later are picked up.
 # start_at: where the first start of a source begins, "end" (default, old logs can be huge)
@@ -48,6 +57,7 @@ agent:
 # timezone: the zone of times in logs that do not name one, such as "Europe/Warsaw"
 # (default: UTC). It matters for the error logs of nginx and Apache,
 # PrestaShop before 9 and its exception file, and the PHP-FPM log.
+# masking: set to false on a source to disable masking for that source only.
 sources:
   # Nginx access logs
   - name: "nginx-access"
