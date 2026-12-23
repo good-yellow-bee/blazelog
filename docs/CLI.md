@@ -109,7 +109,7 @@ blazelog parse auto /var/log/nginx/access.log
 blazelog parse magento /var/www/magento/var/log/system.log --limit 10 -o json
 ```
 
-`parse <format> <file>` reads one file and refuses more. Lines up to 16 MB are read. Formats: `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, or `auto` to detect it from the first line.
+`parse <format> <file>` reads one file and refuses more. Lines up to 16 MB are read, by `analyze` too. Formats: `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, or `auto` to detect it from the first line.
 
 | Flag | Meaning |
 |------|---------|
@@ -151,7 +151,7 @@ Counts entries by level and type.
 | `--limit`, `-n` | Entries per file (default 0: no limit) |
 | `--workers` | Files read at the same time (default 0: chosen automatically) |
 
-`-o table|json|plain` sets the output of `parse`, `tail` and `analyze`; `version` takes `-o json`. The other commands have no such flag.
+`-o table|json|plain` sets the output of `parse`, `tail` and `analyze`; `version` takes `-o json`. Another value is refused. The other commands have no such flag.
 
 ## Certificates
 

@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -403,5 +404,27 @@ func TestCustomParser_LevelMappingKeyCase(t *testing.T) {
 	cfg.LevelMapping = map[string]string{"Severe": "error", "SEVERE": "debug"}
 	if _, err := NewCustomParser(&cfg, nil); err == nil {
 		t.Error("one level mapped twice was accepted")
+	}
+}
+
+func TestCustomParser_LevelMappingTarget(t *testing.T) {
+	cfg := &CustomParserConfig{Name: "app", JSONMode: true, LevelField: "level",
+		LevelMapping: map[string]string{"SEVERE": "eror"}}
+	if _, err := NewCustomParser(cfg, nil); err == nil || !strings.Contains(err.Error(), `"eror"`) {
+		t.Errorf("error = %v", err)
+	}
+
+	cfg.LevelMapping = map[string]string{"SEVERE": "Error", "ODD": "warn", "NOISE": "unknown"}
+	p, err := NewCustomParser(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for level, want := range map[string]models.LogLevel{
+		"severe": models.LevelError, "odd": models.LevelWarning, "noise": models.LevelUnknown,
+	} {
+		entry, err := p.Parse(`{"level":"` + level + `"}`)
+		if err != nil || entry.Level != want {
+			t.Errorf("%s: %v, %v, want %s", level, entry, err, want)
+		}
 	}
 }

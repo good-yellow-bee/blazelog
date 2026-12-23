@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
 	"github.com/good-yellow-bee/blazelog/internal/api/agents"
 	"github.com/good-yellow-bee/blazelog/internal/api/alerts"
@@ -53,6 +54,7 @@ func (s *Server) setupRouter() *chi.Mux {
 			// Public routes with IP rate limiting
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.RateLimitByIP(ipLimiter))
+				r.Use(chimiddleware.RequestSize(auth.MaxLoginBody))
 				r.Post("/login", authHandler.Login)
 				r.Post("/refresh", authHandler.Refresh)
 			})

@@ -189,6 +189,15 @@ const (
 	scannerMaxBufSize     = 1024 * 1024 // 1MB max line size
 )
 
+const maxFileLine = 16 << 20
+
+// NewLineScanner reads a log file line by line, for the commands that read whole files.
+func NewLineScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(nil, maxFileLine)
+	return scanner
+}
+
 // ParseStreamDefault provides a default implementation of stream parsing.
 func ParseStreamDefault(ctx context.Context, p Parser, r io.Reader, entries chan<- *models.LogEntry) error {
 	defer close(entries)

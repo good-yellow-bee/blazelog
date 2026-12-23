@@ -61,7 +61,7 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		log.Printf("web login failed: user %.64q not found", username)
 		// Record failed attempt
 		if h.lockoutTracker != nil {
-			h.lockoutTracker.RecordFailure(username)
+			h.lockoutTracker.RecordUnknownFailure(username)
 		}
 		w.WriteHeader(http.StatusUnauthorized)
 		renderLoginError(w, r, "Invalid credentials")

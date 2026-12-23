@@ -103,6 +103,29 @@ func TestParseLongLine(t *testing.T) {
 	}
 }
 
+func TestAnalyzeLongLine(t *testing.T) {
+	file := writeLog(t, accessLine("/"+strings.Repeat("a", 2<<20)), accessLine("/after"))
+	for _, logType := range []string{"nginx", "auto"} {
+		out, err := runCLI(t, "analyze", file, "--parser", logType, "-o", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, `"total_entries": 2`) {
+			t.Errorf("%s: %.300q", logType, out)
+		}
+	}
+}
+
+func TestUnknownOutputFormatIsRefused(t *testing.T) {
+	file := writeLog(t, accessLine("/a"))
+	for _, args := range [][]string{{"parse", "nginx", file}, {"analyze", file}, {"version"}} {
+		_, err := runCLI(t, append(args, "-o", "jsn")...)
+		if err == nil || !strings.Contains(err.Error(), "table, json or plain") {
+			t.Errorf("%v: error = %v", args[0], err)
+		}
+	}
+}
+
 func TestTailAlertFlags(t *testing.T) {
 	file := writeLog(t, accessLine("/a"))
 	slack := []string{"--notify-slack", "https://hooks.example.com/x"}

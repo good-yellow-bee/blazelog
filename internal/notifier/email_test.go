@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -381,6 +383,7 @@ type mockSMTPServer struct {
 	messages [][]byte
 	mu       sync.Mutex
 	wg       sync.WaitGroup
+	failQuit atomic.Bool
 }
 
 func newMockSMTPServer(t *testing.T) *mockSMTPServer {
@@ -467,6 +470,9 @@ func (s *mockSMTPServer) handleConnection(conn net.Conn, t *testing.T) {
 			writer.Flush()
 			dataMode = true
 		case upperLine == "QUIT":
+			if s.failQuit.Load() {
+				return
+			}
 			writer.WriteString("221 Bye\r\n")
 			writer.Flush()
 			return
@@ -545,5 +551,33 @@ func TestEmailNotifierSendWithMockSMTP(t *testing.T) {
 	msgStr := string(messages[0])
 	if !strings.Contains(msgStr, "Test Alert") {
 		t.Error("message doesn't contain alert name")
+	}
+}
+
+func TestEmailNotifierAcceptedMailIsSentWhenQuitFails(t *testing.T) {
+	server := newMockSMTPServer(t)
+	defer server.close()
+	server.failQuit.Store(true)
+
+	host, portStr, err := net.SplitHostPort(server.addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifier, err := NewEmailNotifier(&EmailConfig{
+		Host:          host,
+		Port:          port,
+		From:          "test@example.com",
+		Recipients:    []string{"admin@example.com"},
+		AllowInsecure: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := notifier.Send(context.Background(), &alerting.Alert{RuleName: "Test Alert"}); err != nil {
+		t.Errorf("Send = %v, the server had accepted the mail", err)
 	}
 }
