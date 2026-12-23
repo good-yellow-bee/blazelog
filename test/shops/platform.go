@@ -29,6 +29,7 @@ type platform struct {
 	Personal []string
 
 	ApacheErrorLevels map[string]string `yaml:"apache_error_levels"`
+	NginxErrorLevels  map[string]string `yaml:"nginx_error_levels"`
 	Trigger           triggerConfig     `yaml:"trigger"`
 	Cases             casesConfig       `yaml:"cases"`
 	Skip              map[string]string `yaml:"skip"`
@@ -255,8 +256,13 @@ func (p *platform) levels(kind, to string) map[string]string {
 	for name, level := range p.Kinds[kind] {
 		if name == "output" {
 			name = p.Outputs[to]
-			if p.Sources[name].Type == "apache-error" {
+			switch p.Sources[name].Type {
+			case "apache-error":
 				level = p.ApacheErrorLevels[level]
+			case "nginx-error":
+				if mapped, ok := p.NginxErrorLevels[level]; ok {
+					level = mapped
+				}
 			}
 		}
 		out[name] = level

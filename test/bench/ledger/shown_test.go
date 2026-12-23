@@ -87,6 +87,128 @@ func TestSameShownApache(t *testing.T) {
 	}
 }
 
+func TestSameShownMonolog(t *testing.T) {
+	head := regexp.MustCompile(`^\[[^\]]+\] [\w.-]+\.\w+: `)
+	const (
+		prefix  = "[2026-12-23T10:00:00.123456+00:00] request.CRITICAL: "
+		message = `Uncaught PHP Exception RuntimeException: "BLZ-a-0000001 failed for jan@example.com" at /srv/a.php line 10`
+		masked  = `Uncaught PHP Exception RuntimeException: "BLZ-a-0000001 failed for [email]" at /srv/a.php line 10`
+	)
+	excVal := "[object] (RuntimeException(code: 0): BLZ-a-0000001 failed for jan@example.com at /srv/a.php:10)\n[previous exception] [object] (LogicException(code: 0): cause at /srv/b.php:5)"
+	excMasked := "[object] (RuntimeException(code: 0): BLZ-a-0000001 failed for [email] at /srv/a.php:10)\n[previous exception] [object] (LogicException(code: 0): cause at /srv/b.php:5)"
+	prevTrace := "[previous exception] [object] (LogicException(code: 0): cause at /srv/b.php:5)"
+	writtenChain := prefix + message + ` {"exception":"` + strings.ReplaceAll(excVal, "\n", `\n`) + `"} []`
+
+	tests := []struct {
+		name    string
+		written string
+		row     Row
+		want    string
+	}{
+		{
+			name:    "shopware chained exception",
+			written: writtenChain,
+			row: Row{
+				Type:    "shopware",
+				Message: masked,
+				Trace:   prevTrace,
+				Fields:  map[string]any{"context": map[string]any{"exception": excMasked}},
+			},
+		},
+		{
+			name:    "shopware empty context and extra",
+			written: prefix + "BLZ-a-0000002 step [] []",
+			row:     Row{Type: "shopware", Message: "BLZ-a-0000002 step"},
+		},
+		{
+			name:    "shopware with extra",
+			written: prefix + `BLZ-a-0000003 step {"n":3} ["e1"]`,
+			row: Row{
+				Type:    "shopware",
+				Message: "BLZ-a-0000003 step",
+				Fields:  map[string]any{"context": map[string]any{"n": 3.0}, "extra": []any{"e1"}},
+			},
+		},
+		{
+			name:    "shopware missing context",
+			written: writtenChain,
+			row:     Row{Type: "shopware", Message: masked, Trace: prevTrace},
+			want:    "context differs",
+		},
+		{
+			name:    "shopware missing trace",
+			written: writtenChain,
+			row:     Row{Type: "shopware", Message: masked, Fields: map[string]any{"context": map[string]any{"exception": excMasked}}},
+			want:    "trace is missing",
+		},
+		{
+			name:    "shopware cut exception",
+			written: prefix + message + ` {"exception":"[object] (RuntimeException(code: 0): x at /srv/a.php:10)\n[stacktrace]\n` + strings.Repeat("a", 65000) + `\n` + strings.Repeat("b", 5000) + `"} []`,
+			row: Row{
+				Type:    "shopware",
+				Message: masked,
+				Trace:   "[stacktrace]\n" + strings.Repeat("a", 65000) + " [cut by blazelog: 5007 bytes left out]",
+			},
+		},
+		{
+			name:    "shopware cut exception wrong count",
+			written: prefix + message + ` {"exception":"[object] (RuntimeException(code: 0): x at /srv/a.php:10)\n[stacktrace]\n#0 /srv/a.php(10): f()\n` + strings.Repeat("a", 70000) + `"} []`,
+			row: Row{
+				Type:    "shopware",
+				Message: masked,
+				Trace:   "[stacktrace]\n#0 /srv/a.php(10): f() [cut by blazelog: 10000 bytes left out]",
+			},
+			want: "the mark says 10000 bytes are missing",
+		},
+		{
+			name:    "shopware cut trace after context",
+			written: prefix + `BLZ-a-0000004 one {"id":7} []` + "\n" + strings.Repeat("a", 65000) + strings.Repeat("b", 5000),
+			row: Row{
+				Type:    "shopware",
+				Message: "BLZ-a-0000004 one",
+				Trace:   strings.Repeat("a", 65000) + " [cut by blazelog: 5000 bytes left out]",
+				Fields:  map[string]any{"context": map[string]any{"id": 7.0}},
+			},
+		},
+		{
+			name:    "shopware cut inside outer exception",
+			written: prefix + message + ` {"exception":"[object] (RuntimeException(code: 0): ` + strings.Repeat("a", 70000) + ` at /srv/a.php:10)"} []`,
+			row: Row{
+				Type:    "shopware",
+				Message: masked,
+				Fields:  map[string]any{"is_exception": true},
+			},
+		},
+		{
+			name:    "magento trace before context",
+			written: prefix + "Boom\nStack trace:\n#0 {main} [] []",
+			row: Row{
+				Type:    "magento",
+				Message: "Boom",
+				Trace:   "Stack trace:\n#0 {main}",
+			},
+		},
+		{
+			name:    "shopware trace after context replaces exception trace",
+			written: writtenChain + "\n#0 /srv/c.php(1): f()",
+			row: Row{
+				Type:    "shopware",
+				Message: masked,
+				Trace:   "#0 /srv/c.php(1): f()",
+				Fields:  map[string]any{"context": map[string]any{"exception": excMasked}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := SameShown(tt.written, head, &tt.row, PersonalData())
+			if tt.want == "" && got != "" || tt.want != "" && !strings.Contains(got, tt.want) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCompareUsesSame(t *testing.T) {
 	id := ID("a", 1)
 	rows := []Row{{Message: id}}
