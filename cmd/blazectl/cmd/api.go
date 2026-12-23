@@ -128,8 +128,10 @@ func (c *apiClient) project(ctx context.Context, name, id string) (*projects.Pro
 	if id != "" {
 		name = id
 	}
-	return nil, fmt.Errorf("project not found: %s", name)
+	return nil, fmt.Errorf("%w: %s", errProjectNotFound, name)
 }
+
+var errProjectNotFound = errors.New("project not found")
 
 func projectPath(projectID string) string {
 	return "/projects/" + url.PathEscape(projectID)

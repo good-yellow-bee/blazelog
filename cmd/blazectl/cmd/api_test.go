@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/spf13/cobra"
 
@@ -263,5 +265,23 @@ func TestProjectIsDeletedWithoutLogStorage(t *testing.T) {
 	}
 	if !slices.Contains(*calls, "delete p1") {
 		t.Errorf("server was asked for %q", *calls)
+	}
+}
+
+func TestUnfinishedAnswerIsNotAYes(t *testing.T) {
+	broken := io.MultiReader(strings.NewReader("y"), iotest.ErrReader(errors.New("terminal gone")))
+	if ok, err := answeredYes(broken); ok || err == nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+}
+
+func TestErasingLogsOfADeletedProjectByID(t *testing.T) {
+	calls := fakeServer(t)
+	logsProjectName, logsProjectID, logsSearchText, logsForce = "", "gone", "x", true
+	if err := logsEraseCmd.RunE(logsEraseCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(*calls, "erase gone x") {
+		t.Errorf("calls %v", *calls)
 	}
 }
