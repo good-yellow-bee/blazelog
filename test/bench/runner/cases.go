@@ -261,6 +261,7 @@ var cases = []testCase{
 		check(e.server.start())
 	}},
 	{"database-outage", false, func(e *env) {
+		e.quiet = retryPause
 		w := e.file("magento")
 		e.up()
 		w.burst(100)
@@ -270,6 +271,7 @@ var cases = []testCase{
 		w.pace(200, 200)
 	}},
 	{"database-outage-long", false, func(e *env) {
+		e.quiet = retryPause
 		w := e.file("magento")
 		e.server.maxBuffer = 2000 // a long outage in short time
 		e.up()
@@ -279,6 +281,7 @@ var cases = []testCase{
 		check(e.store.open())
 	}},
 	{"database-outage-server-stop", false, func(e *env) {
+		e.quiet = retryPause
 		w := e.file("magento")
 		e.up()
 		e.store.cut()

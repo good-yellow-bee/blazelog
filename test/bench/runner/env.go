@@ -120,6 +120,9 @@ func (e *env) startAgent() {
 	e.waitAgent(started)
 }
 
+// retryPause is more than the agent waits between two tries while the server cannot store.
+const retryPause = 15 * time.Second
+
 const startedLine = "started collector:"
 
 func (e *env) agentLogCount(text string) int {
