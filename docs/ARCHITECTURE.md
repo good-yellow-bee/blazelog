@@ -204,7 +204,7 @@ TTL _date + INTERVAL 30 DAY DELETE;
 - Batches inserts for efficiency (1000 rows or 5 seconds)
 - Uses ClickHouse's batch insert API
 - If an insert fails, the batches go back to their agents, which keep them on disk and send them again
-- Stores an entry under an ID made from the registered agent and the ID the agent gave it, and looks these up before each insert, so entries sent again are stored once. This needs one server per table
+- Stores an entry under an ID made from the registered agent, the project and the ID the agent gave it, and looks these up before each insert, so entries sent again are stored once. This needs one server per table
 
 ---
 

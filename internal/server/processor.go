@@ -99,13 +99,13 @@ func recordTime(entry *blazelogv1.LogEntry) time.Time {
 var storedIDNamespace = uuid.MustParse("5b0c1f0e-6a55-4c0b-9b7e-0d1f3c4a8e27")
 
 // storedID returns the ID an entry is stored under, or "" for an agent that gives none.
-// It is made from the registered agent and the ID the agent gave the entry, so no agent
-// can use an ID of another one's entries.
-func storedID(agentID, entryID string) string {
+// It is made from the registered agent, the project and the ID the agent gave the entry:
+// no agent can use an ID of another one's entries, and none is in two projects.
+func storedID(agentID, projectID, entryID string) string {
 	if entryID == "" {
 		return ""
 	}
-	return uuid.NewSHA1(storedIDNamespace, []byte(agentID+"\x00"+entryID)).String()
+	return uuid.NewSHA1(storedIDNamespace, []byte(agentID+"\x00"+projectID+"\x00"+entryID)).String()
 }
 
 // convertToRecords converts a proto batch to storage records.
@@ -119,7 +119,7 @@ func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch) []*LogRecord {
 		filePath := truncateString(entry.FilePath, maxFilePathLen)
 
 		record := &LogRecord{
-			ID:         storedID(batch.AgentId, entry.Id),
+			ID:         storedID(batch.AgentId, batch.ProjectId, entry.Id),
 			ProjectID:  batch.ProjectId,
 			Timestamp:  recordTime(entry),
 			Level:      levelToString(entry.Level),

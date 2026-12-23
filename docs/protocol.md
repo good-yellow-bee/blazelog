@@ -149,7 +149,7 @@ Default configuration (server can override via StreamConfig):
 ### Entry IDs
 
 - The agent makes the ID from its own ID, the source, the file's identity and the position in the file, so an entry read or sent again has the same ID
-- The server stores the entry under an ID made from the registered agent and this one, and only if that is not in the table yet. So the IDs of different agents never meet
+- The server stores the entry under an ID made from the registered agent, the project and this one, and only if the project has no entry with that ID yet. So the IDs of different agents and projects never meet
 - Entries without an ID, from older agents, get one from the server. Such agents do not resend, so the server acknowledges their batches at once and keeps them in memory until they are stored
 - Changing an agent's `id` changes the IDs of entries it reads from then on; entries in its disk buffer keep theirs
 - Entries waiting in the disk buffer go to the project their source has at the agent's next start
