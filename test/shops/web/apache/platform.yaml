@@ -1,0 +1,66 @@
+# Apache with mod_php, see ../../README.md. A version is that of Apache: 2.4.72 writes the thread
+# ("tid") into its error log, 2.4.57 does not.
+versions:
+  "2.4.72": {SHOP_IMAGE: "wordpress:7.2-php8.3-apache"}
+  "2.4.57": {SHOP_IMAGE: "wordpress:6.4-php8.3-apache"}
+
+volumes: {logs: /logs}
+
+sources:
+  error:
+    type: apache-error
+    path: /logs/web/error.log
+    files: "/logs/web/error.log*"
+    timezone: Europe/Warsaw
+    start: '^\[[A-Z][a-z]{2} [A-Z][a-z]{2} '
+    head: '^\[[A-Z][a-z]{2} (?P<time>[^\]]+)\] \[[^\]]+\] \[pid [^\]]+\] (?:\[client [^\]]+\] )?'
+    layout: "Jan _2 15:04:05.000000 2006"
+    levels: {fatal: error, unknown: info}
+  access:
+    type: apache-access
+    path: /logs/web/access.log
+    files: "/logs/web/access.log*"
+    head: '^\S+ \S+ \S+ \[(?P<time>[^\]]+)\] '
+    layout: "02/Jan/2006:15:04:05 -0700"
+  php:
+    type: php
+    path: /logs/php/error.log
+    files: "/logs/php/error.log*"
+    start: '^\[\d{2}-[A-Z][a-z]{2}-\d{4} [\d:]{8} '
+    head: '^\[(?P<time>[\w-]+ [\d:]{8}) (?P<zone>[^\]]+)\] (?:PHP [A-Z][a-z]+(?: error)?: +)?'
+    layout: "02-Jan-2006 15:04:05"
+    place: true
+
+outputs: {"": error, php: php}
+
+kinds:
+  exception:  {output: fatal}
+  deep:       {output: fatal}
+  polish:     {output: fatal}
+  latin2:     {output: fatal}
+  warning:    {output: warning}
+  info:       {output: info}
+  database:   {output: fatal}
+  payment:    {output: unknown}
+  text:       {output: unknown}
+  big:        {output: unknown}
+  plain:      {php: fatal}
+  cli:        {php: fatal}
+  half:       {php: fatal}
+
+personal: ["600 100 200", "jan.kowalski@example.com", "anna.nowak@example.com"]
+
+trigger:
+  plain: "/blz-plain.php/{id}"
+  cli: ["php", "/www/cli.php", "{id}"]
+  static: "/static.txt"
+
+cases:
+  t1: [warning, database, payment, plain] # Apache at its LogLevel warn drops deprecations of mod_php
+  t12_per_output: [database]
+  t12_extra: [payment]
+  t15: [info, text, exception, payment]
+  t15_source: error
+  other_output: php
+  daily:
+    reason: "no log of Apache or PHP has a file per day; a rotation by logrotate is T5"

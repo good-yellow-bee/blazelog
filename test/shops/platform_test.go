@@ -16,9 +16,11 @@ import (
 // Every platform folder must load and name types the agent knows.
 func TestPlatforms(t *testing.T) {
 	files, err := filepath.Glob("*/platform.yaml")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no platforms: %v", err)
+	nested, nestedErr := filepath.Glob("*/*/platform.yaml")
+	if err != nil || nestedErr != nil || len(files) == 0 || len(nested) == 0 {
+		t.Fatalf("no platforms: %v, %v", err, nestedErr)
 	}
+	files = append(files, nested...)
 	for _, file := range files {
 		p, err := loadPlatform(filepath.Dir(file))
 		if err != nil {
@@ -66,6 +68,30 @@ func TestLevels(t *testing.T) {
 	}
 }
 
+// PHP-FPM wraps each line of a message by itself.
+func TestWrappedSource(t *testing.T) {
+	p, err := loadPlatform("web/nginx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrap := `[01-Jul-2026 12:00:00] WARNING: [pool quiet] child 7 said into stderr: "`
+	text := wrap + `NOTICE: PHP message: PHP Fatal error:  Uncaught A: x"` + "\n" + wrap + `say "no""`
+	want := `[01-Jul-2026 12:00:00] WARNING: [pool quiet] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught A: x` +
+		"\n" + `say "no"`
+	if got, err := p.Sources["fpm"].unwrap(text); err != nil || got != want {
+		t.Errorf("got %q, %v, want %q", got, err, want)
+	}
+	for _, other := range []string{strings.Replace(wrap, "child 7", "child 8", 1), strings.Replace(wrap, "12:00:00", "13:00:00", 1)} {
+		if _, err := p.Sources["fpm"].unwrap(text + "\n" + other + `#1"`); err == nil {
+			t.Errorf("a line after %q passed", other)
+		}
+	}
+	levels := map[string]string{"fpm": "info"}
+	if got := p.levels("text", "fpm"); !maps.Equal(got, levels) {
+		t.Errorf("levels: got %v, want %v", got, levels)
+	}
+}
+
 func TestNginxErrorLevelsAndExceptionPlace(t *testing.T) {
 	dir := t.TempDir()
 	doc := `
@@ -84,10 +110,10 @@ sources:
     timezone: Europe/Warsaw
     head: '^(?P<time>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[\w+\] \d+#\d+: (?:\*\d+ )?'
     layout: "2006/01/02 15:04:05"
+    levels: {fatal: error}
 outputs: {"": sw, nginx: ng}
 kinds:
   exception: {output: fatal}
-nginx_error_levels: {fatal: error}
 `
 	if err := os.WriteFile(filepath.Join(dir, "platform.yaml"), []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
@@ -217,6 +243,10 @@ kinds:
 		{"plain without trigger", base + "  plain: {output: fatal}\n", "trigger.plain"},
 		{"unknown skip case", base + "skip:\n  T99: reason\n", "unknown case"},
 		{"empty skip reason", base + "skip:\n  T7: \"  \"\n", "non-empty reason"},
+		{"down without outage", base + "  down: {app: fatal}\n", "trigger.outage"},
+		{"outage without start", base + "  down: {app: fatal}\ntrigger:\n  outage: {service: a, stop: [x]}\n", "trigger.outage"},
+		{"bad wrapped", strings.Replace(base, "  glob:", "    wrapped: '('\n  glob:", 1), "wrapped of app"},
+		{"wrapped without group", strings.Replace(base, "  glob:", "    wrapped: x\n  glob:", 1), "no group time"},
 		{"unknown yaml key", base + "cases:\n  t_15: [exception]\n", "not found"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

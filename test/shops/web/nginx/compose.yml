@@ -1,0 +1,45 @@
+# A throwaway nginx with PHP-FPM. Started by the driver in test/shops, which sets the variables.
+services:
+  fpm:
+    image: ${FPM_IMAGE:?}
+    pull_policy: never
+    entrypoint: ["/blz/start.sh", "fpm"]
+    mem_limit: 500m
+    environment:
+      TZ: Europe/Warsaw # of the log of PHP-FPM, which names no zone
+    volumes: &files
+      - logs:/logs
+      - state:/state
+      - ../www:/www:ro
+      - ..:/blz:ro
+      - ../../woocommerce/clock.c:/blz-clock.c:ro
+      - ../php.ini:/usr/local/etc/php/conf.d/zz-blz.ini:ro
+    healthcheck: {test: ["CMD", "test", "-f", "/tmp/fpm.pid"], interval: 1s, retries: 60}
+
+  shop:
+    image: ${SHOP_IMAGE:?}
+    pull_policy: never
+    depends_on: {fpm: {condition: service_healthy}}
+    entrypoint: ["/blz/start.sh", "nginx"]
+    ports: ["127.0.0.1:${SHOP_PORT:?}:80"]
+    mem_limit: 500m
+    environment:
+      TZ: Europe/Warsaw # of the logs of nginx, which name no zone
+      ACCESS_FORMAT: ${ACCESS_FORMAT:?}
+    volumes: *files
+
+  cli:
+    profiles: [cli]
+    image: ${FPM_IMAGE:?}
+    pull_policy: never
+    user: "33:33"
+    working_dir: /www
+    volumes: *files
+
+volumes:
+  logs:
+  state:
+
+networks:
+  default:
+    ipam: {config: [{subnet: "${SHOP_SUBNET:?}"}]}
