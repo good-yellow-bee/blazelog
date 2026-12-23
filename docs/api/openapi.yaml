@@ -459,7 +459,7 @@ paths:
           in: query
           schema:
             type: string
-          description: Text to find in the message, case-sensitive, at most 10000 bytes (400 if longer)
+          description: Text to find in the message, at most 10000 bytes (400 if longer)
         - $ref: '#/components/parameters/SearchMode'
         - name: filter
           in: query
@@ -815,6 +815,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          description: The server still builds its search index (`LOG_STORAGE_UNAVAILABLE`), nothing is deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/projects/{id}/users:
     get:
@@ -931,6 +937,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '504':
+          description: Counting took longer than 30 s (`TIMEOUT`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/projects/{id}/logs/erase:
     post:
@@ -939,6 +951,7 @@ paths:
       description: |
         Admin only. Looks for the text in the message, raw line, URI, fields and labels, in any case.
         Without `confirm` it only counts. Deleted entries can't be brought back.
+        While the server still builds its search index, deleting answers 503: try again later.
       parameters:
         - $ref: '#/components/parameters/ProjectID'
       requestBody:
@@ -1232,7 +1245,7 @@ components:
         default: token
       description: |
         How `q` is matched: `token` every word of it, in any order, as whole words; `phrase` the text exactly as written,
-        not cutting a word at either end; `substring` any part of the text
+        not cutting a word at either end; `substring` any part of the text. Only `substring` tells capitals apart
     ProjectID:
       name: id
       in: path

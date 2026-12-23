@@ -496,7 +496,7 @@ templ LogDetailModal() {
 						@click="copyLog()"
 						class="btn-secondary w-full sm:ml-3 sm:w-auto sm:text-sm mt-3 sm:mt-0"
 					>
-						Copy JSON
+						<span x-text="copyState || 'Copy JSON'" aria-live="polite"></span>
 					</button>
 					<button
 						type="button"
@@ -731,6 +731,8 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			loadSequence: 0,
 			contextSequence: 0,
 			selectedLog: null,
+			copyState: '',
+			copyTimer: null,
 			modalView: 'detail',  // 'detail' | 'context'
 			showAdvanced: false,
 			showFilterHelp: false,
@@ -989,10 +991,13 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				this.modalView = 'detail';
 			},
 
-			copyLog() {
-				if (this.selectedLog) {
-					navigator.clipboard.writeText(JSON.stringify(this.selectedLog, null, 2));
-				}
+			async copyLog() {
+				if (!this.selectedLog) return;
+				const button = this.$el;
+				const done = await copyText(JSON.stringify(this.selectedLog, null, 2), button);
+				this.copyState = done ? 'Copied' : 'Copying failed';
+				clearTimeout(this.copyTimer);
+				this.copyTimer = setTimeout(() => { this.copyState = ''; }, 2000);
 			},
 
 			applyFilters() {
