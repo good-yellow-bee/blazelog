@@ -113,6 +113,24 @@ jobs:
         env:
           BLAZELOG_TEST_CLICKHOUSE: localhost:9000
 
+  bench:
+    name: Test Bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Count caused, written and read log entries
+        run: test/bench/run.sh fast
+
+      - name: Upload report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-report
+          path: build/bench/
+          retention-days: 7
+
   proto-lint:
     name: Proto Lint
     runs-on: ubuntu-latest

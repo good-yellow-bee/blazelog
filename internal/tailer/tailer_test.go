@@ -183,7 +183,6 @@ func TestTailerHandleRotation(t *testing.T) {
 
 	opts := DefaultOptions()
 	opts.Follow = true
-	opts.ReOpen = true
 	opts.PollInterval = 50 * time.Millisecond
 
 	tailer, err := NewTailer(tmpFile, opts)
@@ -329,9 +328,6 @@ func TestDefaultOptions(t *testing.T) {
 
 	if !opts.Follow {
 		t.Error("expected Follow to be true by default")
-	}
-	if !opts.ReOpen {
-		t.Error("expected ReOpen to be true by default")
 	}
 	if !opts.MustExist {
 		t.Error("expected MustExist to be true by default")

@@ -5,9 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"hash/crc32"
-	"io"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"github.com/good-yellow-bee/blazelog/internal/position"
 )
@@ -56,7 +56,6 @@ type stream struct {
 
 // replacedContent is kept for a while to recognize late copies of it.
 type replacedContent struct {
-	path string
 	mark position.Position
 	// waiting is the stream with what was read last, until it is given up; nil after that.
 	waiting *stream
@@ -87,10 +86,11 @@ func (s *stream) skipTo(offset int64) error {
 	if _, err := s.f.ReadAt(head, 0); err != nil {
 		return err
 	}
-	s.tail = make([]byte, min(offset, tailLen))
-	if _, err := s.f.ReadAt(s.tail, offset-int64(len(s.tail))); err != nil {
+	tail := make([]byte, min(offset, tailLen))
+	if _, err := s.f.ReadAt(tail, offset-int64(len(tail))); err != nil {
 		return err
 	}
+	s.tail = tail
 	s.head, s.headDone = nil, false
 	s.addHead(head)
 	s.start, s.read = offset, offset
@@ -129,6 +129,18 @@ func (s *stream) add(text []byte, limit int) {
 // take returns the collected line and starts a new one.
 func (s *stream) take() (text string, cut int64) {
 	text, cut = string(s.partial), s.cut
+	if cut > 0 {
+		whole := text
+		for i := len(text) - 1; i >= 0 && i >= len(text)-utf8.UTFMax; i-- {
+			if utf8.RuneStart(text[i]) {
+				if !utf8.FullRuneInString(text[i:]) { // do not cut inside a character
+					whole = text[:i]
+				}
+				break
+			}
+		}
+		text, cut = whole, cut+int64(len(text)-len(whole))
+	}
 	if cut == 0 && len(text) > 0 && text[len(text)-1] == '\r' {
 		text = text[:len(text)-1]
 	}
@@ -153,27 +165,4 @@ func (s *stream) close() {
 		s.f.Close()
 		s.f = nil
 	}
-}
-
-// hasHead reports whether f begins with the first line of the marked content.
-func hasHead(f io.ReaderAt, m position.Position) bool {
-	if m.File.HeadLen <= 0 || m.File.HeadLen > headMax {
-		return false
-	}
-	head := make([]byte, m.File.HeadLen)
-	n, _ := f.ReadAt(head, 0)
-	return n == len(head) && hashHead(head) == m.File.Head
-}
-
-// hasContent reports whether f holds the marked content up to its offset.
-func hasContent(f io.ReaderAt, m position.Position) bool {
-	if m.Offset == 0 {
-		return hasHead(f, m)
-	}
-	if m.TailLen <= 0 || m.TailLen > tailLen || m.Offset < int64(m.TailLen) || !hasHead(f, m) {
-		return false
-	}
-	tail := make([]byte, m.TailLen)
-	n, _ := f.ReadAt(tail, m.Offset-int64(m.TailLen))
-	return n == m.TailLen && crc32.Checksum(tail, castagnoli) == m.Tail
 }

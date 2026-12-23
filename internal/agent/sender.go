@@ -10,6 +10,8 @@ import (
 
 	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -24,15 +26,16 @@ const (
 	// flush interval every time.
 	windowEntries = 15000
 	windowBytes   = 16 * 1024 * 1024
-
-	// ackTimeout is how long a batch may go without a response. The server answers
-	// within its flush interval and the time limits of its insert.
-	ackTimeout = 2 * time.Minute
+	windowBatches = 500 // the server stops reading at 1,000
 
 	// While the server cannot store, the agent tries again at growing intervals.
 	retryInitial = time.Second
 	retryMax     = 10 * time.Second
 )
+
+// ackTimeout is how long a batch may go without a response. The server answers
+// within its flush interval and the time limits of its insert. A variable for tests.
+var ackTimeout = 2 * time.Minute
 
 // sentBatch is a batch waiting for the server's response.
 type sentBatch struct {
@@ -43,18 +46,21 @@ type sentBatch struct {
 
 // sendEntries sends the buffered entries until ctx ends, over one connection after another.
 func (a *Agent) sendEntries(ctx context.Context) {
-	var last *Client
+	var broken *Client
 	for {
 		wait := 100 * time.Millisecond
 		client := a.connMgr.Client()
-		if client != nil && client != last {
-			last = client
-			if err := a.sendOver(ctx, client); err != nil && ctx.Err() == nil {
+		if client != nil && client != broken {
+			// The server ends a stream that was quiet for some minutes: that is no failure.
+			if err := a.sendOver(ctx, client); status.Code(err) != codes.DeadlineExceeded && ctx.Err() == nil {
 				log.Printf("[agent] connection to the server failed, %d entries wait on disk: %v", a.buffer.Len(), err)
 				atomic.AddUint64(&a.errorCount, 1)
-				a.connMgr.TriggerReconnect()
 				wait = a.config.ReconnectInitial
 			}
+			broken = client
+		}
+		if client != nil {
+			a.connMgr.TriggerReconnect(broken) // again until it is replaced
 		}
 		select {
 		case <-ctx.Done():
@@ -89,7 +95,7 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 
 	a.buffer.Rewind()
 	for {
-		room := sentEntries+batchSize <= windowEntries && sentBytes < windowBytes
+		room := len(sent) < windowBatches && sentEntries+batchSize <= windowEntries && sentBytes < windowBytes
 		if refusing {
 			room = len(sent) == 0 // try with one batch
 		}
@@ -106,7 +112,7 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 				}
 				sequence, err := client.SendBatch(batch.Entries)
 				if err != nil {
-					return err
+					return streamError(err, responses, errs)
 				}
 				n := len(batch.Entries)
 				batch.Entries = nil // they are on disk, no need to hold them in memory
@@ -141,7 +147,7 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 			return err
 		case resp, ok := <-responses:
 			if !ok {
-				return errors.New("stream closed")
+				return streamError(errors.New("stream closed"), nil, errs)
 			}
 			if resp.Command != nil {
 				a.handleCommand(resp.Command)
@@ -182,6 +188,27 @@ func (a *Agent) sendOver(ctx context.Context, client *Client) error {
 				log.Printf("[agent] %v", err)
 			}
 			notify(a.freed)
+		}
+	}
+}
+
+// streamError returns why the server ended the stream, or err if that is not known:
+// a failed send does not tell.
+func streamError(err error, responses <-chan *blazelogv1.StreamResponse, errs <-chan error) error {
+	timeout := time.After(time.Second)
+	for {
+		select {
+		case reason := <-errs:
+			if reason != nil {
+				return reason
+			}
+			return err
+		case _, ok := <-responses: // makes way for the receiver
+			if !ok {
+				responses = nil
+			}
+		case <-timeout:
+			return err
 		}
 	}
 }

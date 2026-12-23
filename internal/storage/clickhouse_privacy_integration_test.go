@@ -4,7 +4,6 @@ package storage
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,60 +11,34 @@ import (
 	"github.com/google/uuid"
 )
 
-func openPrivacyTestCH(t *testing.T, retentionDays int) *ClickHouseStorage {
-	t.Helper()
-	addr := os.Getenv("CLICKHOUSE_TEST_ADDR")
-	if addr == "" {
-		t.Skip("CLICKHOUSE_TEST_ADDR not set")
-	}
-	user := os.Getenv("CLICKHOUSE_TEST_USER")
-	if user == "" {
-		user = "blazelog"
-	}
-	pass := os.Getenv("CLICKHOUSE_TEST_PASSWORD")
-	dbName := os.Getenv("CLICKHOUSE_TEST_DB")
-	if dbName == "" {
-		dbName = "blazelog"
-	}
-
-	s := NewClickHouseStorage(&ClickHouseConfig{
-		Addresses:     []string{addr},
-		Database:      dbName,
-		Username:      user,
-		Password:      pass,
-		RetentionDays: retentionDays,
-	})
-	if err := s.Open(); err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if err := s.Migrate(); err != nil {
-		s.Close()
-		t.Fatalf("Migrate(%d): %v", retentionDays, err)
-	}
-	return s
-}
-
-func TestClickHouseRetentionChange_7_99_7(t *testing.T) {
-	ctx := context.Background()
+func TestRetentionChange_Integration(t *testing.T) {
+	s := openEmptyDatabase(t)
 	for _, days := range []int{7, 99, 7} {
-		s := openPrivacyTestCH(t, days)
-		var createSQL string
-		if err := s.db.QueryRowContext(ctx, "SHOW CREATE TABLE logs").Scan(&createSQL); err != nil {
-			s.Close()
-			t.Fatalf("SHOW CREATE TABLE logs (days=%d): %v", days, err)
+		s.config.RetentionDays = days
+		if err := s.Migrate(); err != nil {
+			t.Fatalf("Migrate(%d): %v", days, err)
 		}
-		got := parseTTLDays(createSQL)
-		s.Close()
-		if got != days {
-			t.Errorf("after Migrate(%d): parsed TTL = %d, want %d; DDL:\n%s", days, got, days, createSQL)
+		for _, table := range []string{"logs", "logs_hourly_errors_mv", "logs_daily_volume_mv", "logs_http_stats_mv"} {
+			if table != "logs" {
+				inner, _, err := innerTableName(t.Context(), s.db, table)
+				if err != nil || inner == "" {
+					t.Fatalf("inner table of %s: %q, %v", table, inner, err)
+				}
+				table = inner
+			}
+			if got, err := tableTTLDays(t.Context(), s.db, table); err != nil || got != days {
+				t.Errorf("%s after Migrate(%d): %d days, %v", table, days, got, err)
+			}
 		}
 	}
 }
 
-func TestClickHouseDeleteByProjectAndTextWithSummaries(t *testing.T) {
+func TestDeleteByProjectAndText_Integration(t *testing.T) {
 	ctx := context.Background()
-	s := openPrivacyTestCH(t, 30)
-	defer s.Close()
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
 
 	projA := "proj-a-" + uuid.NewString()[:8]
 	projB := "proj-b-" + uuid.NewString()[:8]
@@ -73,10 +46,11 @@ func TestClickHouseDeleteByProjectAndTextWithSummaries(t *testing.T) {
 	agentB := "agent-b-" + uuid.NewString()[:8]
 	now := time.Now().UTC().Truncate(time.Second)
 
+	sameID := uuid.NewString() // an ID counts within its project
 	entries := []*LogRecord{
-		{ID: uuid.NewString(), ProjectID: projA, AgentID: agentA, Timestamp: now, Level: "error", Type: "magento", Source: "s1", Message: "entry for person-one", Raw: "raw person-one", HTTPStatus: 500, URI: "/a"},
+		{ID: sameID, ProjectID: projA, AgentID: agentA, Timestamp: now, Level: "error", Type: "magento", Source: "s1", Message: "entry for person-one", Raw: "raw person-one", HTTPStatus: 500, URI: "/a"},
 		{ID: uuid.NewString(), ProjectID: projA, AgentID: agentA, Timestamp: now, Level: "error", Type: "magento", Source: "s1", Message: "entry for person-two", Raw: "raw person-two", HTTPStatus: 500, URI: "/b"},
-		{ID: uuid.NewString(), ProjectID: projB, AgentID: agentB, Timestamp: now, Level: "error", Type: "magento", Source: "s2", Message: "entry for person-one in B", Raw: "raw person-one B", HTTPStatus: 500, URI: "/c"},
+		{ID: sameID, ProjectID: projB, AgentID: agentB, Timestamp: now, Level: "error", Type: "magento", Source: "s2", Message: "entry for person-one in B", Raw: "raw person-one B", HTTPStatus: 500, URI: "/c"},
 	}
 	if err := s.Logs().InsertBatch(ctx, entries); err != nil {
 		t.Fatalf("InsertBatch: %v", err)
@@ -130,10 +104,5 @@ func TestClickHouseDeleteByProjectAndTextWithSummaries(t *testing.T) {
 		if sum != 0 {
 			t.Errorf("%s sum for deleted project agentA = %d, want 0", mv, sum)
 		}
-	}
-
-	// Cleanup projB
-	if _, err := s.Logs().DeleteByProject(ctx, projB); err != nil {
-		t.Fatalf("cleanup projB: %v", err)
 	}
 }

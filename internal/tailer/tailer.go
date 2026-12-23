@@ -17,7 +17,7 @@ type Line struct {
 	Text     string    // The line content
 	FilePath string    // The source file path
 	Time     time.Time // When the line was read
-	Err      error     // Any error that occurred
+	Err      error     // A problem with FilePath, or that it is solved; reading goes on
 
 	// Cut is the number of bytes left out of Text because of Options.MaxLineBytes.
 	Cut int64
@@ -33,8 +33,6 @@ type Options struct {
 	Follow bool
 	// PollInterval is how often files are checked when no file events arrive.
 	PollInterval time.Duration
-	// ReOpen indicates whether to go on with the new file when a file is rotated.
-	ReOpen bool
 	// MustExist indicates whether the file must exist at startup.
 	MustExist bool
 
@@ -49,6 +47,9 @@ type Options struct {
 	Positions *position.Store
 	// Source names the reader in Positions.
 	Source string
+
+	closeAfter time.Duration // a file this long without new data is closed, but still checked
+	copyAfter  time.Duration // how long a file that does not grow may look like an unfinished copy, and copies of replaced contents are recognized
 }
 
 // DefaultOptions returns Options with sensible defaults.
@@ -56,7 +57,6 @@ func DefaultOptions() *Options {
 	return &Options{
 		Follow:       true,
 		PollInterval: 250 * time.Millisecond,
-		ReOpen:       true,
 		MustExist:    true,
 		PartialAfter: 5 * time.Second,
 	}

@@ -1,0 +1,11 @@
+{
+  "type": "apache-error",
+  "entries": [
+    {"lines": [1, 1], "time": "2026-12-22T21:34:31.482Z", "level": "info"},
+    {"lines": [2, 2], "time": "2026-12-22T21:34:31.483Z", "level": "info"},
+    {"lines": [3, 3], "time": "2026-12-22T21:34:37.199Z", "level": "error"},
+    {"lines": [4, 4], "time": "2026-12-22T21:34:37.707Z", "level": "error"},
+    {"lines": [5, 5], "time": "2026-12-22T21:34:37.873Z", "level": "warning"},
+    {"lines": [6, 6], "time": "2026-12-22T21:34:38.110Z", "level": "info"}
+  ]
+}

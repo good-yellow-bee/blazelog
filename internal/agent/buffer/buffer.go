@@ -31,7 +31,9 @@ const (
 	// The file is a header, [8 bytes magic][8 bytes offset of the first record that is
 	// not acknowledged][4 bytes CRC of both], then records:
 	// [4 bytes length][4 bytes CRC of the data][protobuf data].
+	// Each write ends with a note, a record with noteFlag in its length.
 	magic            = "BLZBUF2\n"
+	noteFlag         = 1 << 31
 	headerSize       = 20
 	recordHeaderSize = 8
 	maxRecordSize    = 64 * 1024 * 1024
@@ -41,10 +43,7 @@ const (
 	maxConvertedSize = 3 * 1024 * 1024
 
 	// compactMin is how many acknowledged bytes are worth rewriting the file for.
-	compactMin = 4 * 1024 * 1024
-
-	// recentRecords is how many of the last records Recent looks at.
-	recentRecords = 10000
+	compactMin = 16 * 1024 * 1024
 )
 
 // Config configures the disk buffer.
@@ -64,8 +63,8 @@ func DefaultConfig() Config {
 
 // Batch is a group of entries read from the buffer.
 type Batch struct {
-	Entries []*blazelogv1.LogEntry
-	Size    int64 // bytes the entries take, 0 for an empty batch
+	Entries [][]byte // as given to Write
+	Size    int64    // bytes the entries take, 0 for an empty batch
 	count   int
 	end     int64 // position after the last entry
 }
@@ -78,18 +77,23 @@ type Batch struct {
 type DiskBuffer struct {
 	config Config
 
-	mu      sync.Mutex
-	path    string
-	file    *os.File
-	reader  *bufio.Reader
-	base    int64
-	acked   int64 // position of the first record not acknowledged
-	next    int64 // position of the first record not read
-	end     int64 // position after the last record
-	count   int   // entries not acknowledged
+	lock   *os.File // held as long as the buffer is open
+	mu     sync.Mutex
+	path   string
+	file   *os.File
+	reader *bufio.Reader
+	base   int64
+	acked  int64 // position of the first record not acknowledged
+	next   int64 // position of the first record not read
+	ready  int64 // position Next reads up to
+	end    int64 // position after the last record
+
+	compactAt int64 // position from which compacting may be tried
+
+	count   int // entries not acknowledged
 	bad     map[int64]bool
 	damaged int
-	recent  map[string]bool
+	notes   [][]byte
 	closed  bool
 }
 
@@ -106,17 +110,22 @@ func NewDiskBuffer(cfg Config) (*DiskBuffer, error) {
 		return nil, fmt.Errorf("create buffer dir: %w", err)
 	}
 
+	lock, err := lockFile(filepath.Join(cfg.Dir, "buffer.lock"))
+	if err != nil {
+		return nil, fmt.Errorf("lock buffer directory %s, is another agent using it? %w", cfg.Dir, err)
+	}
 	b := &DiskBuffer{
 		config: cfg,
+		lock:   lock,
 		path:   filepath.Join(cfg.Dir, "buffer.dat"),
 		reader: bufio.NewReaderSize(nil, 64*1024),
 		bad:    make(map[int64]bool),
-		recent: make(map[string]bool),
 	}
 	if err := b.open(); err != nil {
 		if b.file != nil {
 			b.file.Close()
 		}
+		lock.Close()
 		return nil, err
 	}
 	if b.damaged > 0 {
@@ -139,13 +148,18 @@ func (b *DiskBuffer) open() error {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read buffer header: %w", err)
 	}
+	firstLength := binary.BigEndian.Uint32(header)
 	switch {
 	case n < headerSize && string(header[:min(n, len(magic))]) == magic[:min(n, len(magic))]:
 		// New, or a crash came while it was created.
 		return b.reset()
-	case string(header[:len(magic)]) != magic:
+	case string(header[1:len(magic)]) != magic[1:] && firstLength > 0 && firstLength <= maxRecordSize:
 		return b.convert()
+	case n < headerSize:
+		b.damaged++
+		return b.reset()
 	}
+	// With a damaged header everything still in the file is sent again.
 
 	b.end = info.Size()
 	b.acked = headerSize
@@ -179,50 +193,67 @@ func (b *DiskBuffer) openFile() error {
 	return nil
 }
 
-// scan counts the records, and cuts the file where a record is not complete.
+// scan counts the records and collects the notes. It cuts the file after the last
+// write that is complete.
+//
+// Damage in a write can mean that a crash came before it was synced. Its note is made
+// invalid then, for later starts too: if its positions were not saved, the agent reads
+// all of it again from the log, and the server recognizes what it gets twice.
 func (b *DiskBuffer) scan() error {
-	var starts []int64
-	pos := b.acked
+	pos, whole := b.acked, b.acked
+	count := 0 // entries since whole
+	var bad []int64
 	b.seek(pos)
 	for pos < b.end {
-		data, size, err := b.readRecord(pos)
+		rec, err := b.readRecord(pos)
 		if errors.Is(err, errIncomplete) {
 			b.damaged++
-			log.Printf("warning: cutting the last %d bytes of %s, they are not a whole record", b.end-pos, b.path)
-			if err := b.file.Truncate(pos - b.base); err != nil {
-				return fmt.Errorf("cut damaged record: %w", err)
-			}
-			b.end = pos
 			break
 		}
 		if err != nil {
 			return err
 		}
-		if data == nil {
+		if rec.data == nil {
 			b.damaged++
-			b.bad[pos] = true
-		} else {
-			b.count++
-			starts = append(starts, pos)
+			bad = append(bad, pos)
 		}
-		pos += size
+		pos += rec.size
+		switch {
+		case rec.note:
+			switch {
+			case len(bad) == 0:
+				b.notes = append(b.notes, rec.data)
+			case rec.data != nil:
+				wrong := binary.BigEndian.AppendUint32(nil, ^crc32.ChecksumIEEE(rec.data))
+				_, err := b.file.WriteAt(wrong, pos-rec.size+4-b.base)
+				if err == nil {
+					err = b.file.Sync()
+				}
+				if err != nil {
+					return fmt.Errorf("mark damaged write: %w", err)
+				}
+			}
+			for _, p := range bad {
+				b.bad[p] = true
+			}
+			bad = nil
+			b.count += count
+			whole, count = pos, 0
+		case rec.data != nil:
+			count++
+		}
+	}
+	if whole < b.end {
+		log.Printf("warning: cutting the last %d bytes of %s, from the first write that is not whole", b.end-whole, b.path)
+		if err := b.file.Truncate(whole - b.base); err != nil {
+			return fmt.Errorf("cut damaged records: %w", err)
+		}
+		b.end = whole
 	}
 
-	starts = starts[max(0, len(starts)-recentRecords):]
-	if len(starts) == 0 {
-		return nil
-	}
-	b.seek(starts[0])
-	for pos = starts[0]; pos < b.end; {
-		data, size, err := b.readRecord(pos)
-		if err != nil {
-			return err
-		}
-		entry := &blazelogv1.LogEntry{}
-		if data != nil && proto.Unmarshal(data, entry) == nil {
-			b.recent[entry.Id] = true
-		}
-		pos += size
+	b.ready = b.end
+	if b.count == 0 {
+		return b.reset() // only damaged records, if any
 	}
 	return nil
 }
@@ -234,33 +265,39 @@ func (b *DiskBuffer) seek(pos int64) {
 	b.reader.Reset(io.NewSectionReader(b.file, pos-b.base, b.end-pos))
 }
 
-// readRecord reads the record at pos, where the reader stands. Data is nil if its
-// checksum is wrong.
-func (b *DiskBuffer) readRecord(pos int64) (data []byte, size int64, err error) {
-	var header [recordHeaderSize]byte
-	if b.end-pos < recordHeaderSize {
-		return nil, 0, errIncomplete
-	}
-	if _, err := io.ReadFull(b.reader, header[:]); err != nil {
-		return nil, 0, fmt.Errorf("read record header: %w", err)
-	}
-	length := int64(binary.BigEndian.Uint32(header[:]))
-	size = recordHeaderSize + length
-	if length == 0 || length > maxRecordSize || size > b.end-pos {
-		return nil, 0, errIncomplete
-	}
-	data = make([]byte, length)
-	if _, err := io.ReadFull(b.reader, data); err != nil {
-		return nil, 0, fmt.Errorf("read record: %w", err)
-	}
-	if crc32.ChecksumIEEE(data) != binary.BigEndian.Uint32(header[4:]) {
-		return nil, size, nil
-	}
-	return data, size, nil
+type record struct {
+	data []byte // nil if the checksum is wrong
+	size int64  // with its header
+	note bool
 }
 
-func appendRecord(buf, data []byte) []byte {
-	buf = binary.BigEndian.AppendUint32(buf, uint32(len(data)))
+// readRecord reads the record at pos, where the reader stands.
+func (b *DiskBuffer) readRecord(pos int64) (record, error) {
+	var header [recordHeaderSize]byte
+	if b.end-pos < recordHeaderSize {
+		return record{}, errIncomplete
+	}
+	if _, err := io.ReadFull(b.reader, header[:]); err != nil {
+		return record{}, fmt.Errorf("read record header: %w", err)
+	}
+	field := binary.BigEndian.Uint32(header[:])
+	length := int64(field &^ noteFlag)
+	rec := record{size: recordHeaderSize + length, note: field&noteFlag != 0}
+	if field == 0 || length > maxRecordSize || rec.size > b.end-pos {
+		return record{}, errIncomplete
+	}
+	data := make([]byte, length)
+	if _, err := io.ReadFull(b.reader, data); err != nil {
+		return record{}, fmt.Errorf("read record: %w", err)
+	}
+	if crc32.ChecksumIEEE(data) == binary.BigEndian.Uint32(header[4:]) {
+		rec.data = data
+	}
+	return rec, nil
+}
+
+func appendRecord(buf, data []byte, flag uint32) []byte {
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(data))|flag)
 	buf = binary.BigEndian.AppendUint32(buf, crc32.ChecksumIEEE(data))
 	return append(buf, data...)
 }
@@ -270,16 +307,18 @@ func header(acked int64) []byte {
 	return binary.BigEndian.AppendUint32(h, crc32.ChecksumIEEE(h))
 }
 
-// reset empties the file.
+// reset empties the file. If it fails, the records so far stay valid, and at worst
+// acknowledged ones are sent again.
 func (b *DiskBuffer) reset() error {
-	if err := b.file.Truncate(0); err != nil {
-		return fmt.Errorf("empty buffer file: %w", err)
-	}
 	if _, err := b.file.WriteAt(header(headerSize), 0); err != nil {
 		return fmt.Errorf("write buffer header: %w", err)
 	}
+	if err := b.file.Truncate(headerSize); err != nil {
+		return fmt.Errorf("empty buffer file: %w", err)
+	}
 	b.base = max(b.end, headerSize) - headerSize
-	b.acked, b.next, b.end = b.base+headerSize, b.base+headerSize, b.base+headerSize
+	first := b.base + headerSize
+	b.acked, b.next, b.ready, b.end = first, first, first, first
 	b.bad = make(map[int64]bool)
 	return nil
 }
@@ -288,7 +327,13 @@ func (b *DiskBuffer) reset() error {
 // entry IDs: only [4 bytes length][protobuf data].
 func (b *DiskBuffer) convert() error {
 	reader := bufio.NewReader(io.NewSectionReader(b.file, 0, 1<<62))
-	err := b.replaceFile(func(w io.Writer) error {
+	converted := 0
+	err := b.replaceFile(func(w io.Writer) (err error) {
+		defer func() {
+			if err == nil {
+				_, err = w.Write(appendRecord(nil, nil, noteFlag))
+			}
+		}()
 		for {
 			var length [4]byte
 			if _, err := io.ReadFull(reader, length[:]); errors.Is(err, io.EOF) {
@@ -300,8 +345,9 @@ func (b *DiskBuffer) convert() error {
 				return err
 			}
 			size := int64(binary.BigEndian.Uint32(length[:]))
-			if size > maxRecordSize {
+			if size == 0 || size > maxRecordSize {
 				b.damaged++
+				log.Printf("warning: %s is damaged, entries after the first %d are lost", b.path, converted)
 				return nil
 			}
 			data := make([]byte, size)
@@ -321,9 +367,10 @@ func (b *DiskBuffer) convert() error {
 			if err != nil {
 				return err
 			}
-			if _, err := w.Write(appendRecord(nil, data)); err != nil {
+			if _, err := w.Write(appendRecord(nil, data, 0)); err != nil {
 				return err
 			}
+			converted++
 		}
 	})
 	if err != nil {
@@ -373,20 +420,22 @@ func (b *DiskBuffer) replaceFile(writeRecords func(io.Writer) error) error {
 	return renameErr
 }
 
-// Write adds entries to the buffer: all of them or, on an error, none. When it
-// returns nil they are on disk.
-func (b *DiskBuffer) Write(entries []*blazelogv1.LogEntry) error {
-	var records []byte
-	for _, entry := range entries {
-		data, err := proto.Marshal(entry)
-		if err != nil {
-			return fmt.Errorf("marshal entry: %w", err)
-		}
+// Write adds entries, each a marshaled LogEntry, and a note about them to the
+// buffer: all of it or, on an error, nothing. When it returns nil they are on disk.
+// Next returns the entries after Release.
+func (b *DiskBuffer) Write(entries [][]byte, note []byte) error {
+	size := recordHeaderSize + len(note)
+	for _, data := range entries {
 		if len(data) == 0 {
-			return errors.New("marshal entry: it is empty")
+			return errors.New("the entry is empty")
 		}
-		records = appendRecord(records, data)
+		size += recordHeaderSize + len(data)
 	}
+	records := make([]byte, 0, size)
+	for _, data := range entries {
+		records = appendRecord(records, data, 0)
+	}
+	records = appendRecord(records, note, noteFlag)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -413,6 +462,13 @@ func (b *DiskBuffer) Write(entries []*blazelogv1.LogEntry) error {
 	return nil
 }
 
+// Release lets Next return everything written so far.
+func (b *DiskBuffer) Release() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ready = b.end
+}
+
 // Next reads the entries after those already read: at most maxEntries, and at
 // most maxBytes of them unless the first alone is larger. The batch is empty when
 // there are none.
@@ -426,31 +482,38 @@ func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 
 	batch := Batch{end: b.next}
 	b.seek(b.next)
-	for batch.end < b.end && len(batch.Entries) < maxEntries {
-		data, size, err := b.readRecord(batch.end)
+	for batch.end < b.ready && len(batch.Entries) < maxEntries {
+		rec, err := b.readRecord(batch.end)
 		if err != nil {
 			return Batch{}, err
 		}
-		entry := &blazelogv1.LogEntry{}
-		if data == nil || proto.Unmarshal(data, entry) != nil {
+		if rec.note {
+			batch.end += rec.size
+			continue
+		}
+		if rec.data == nil {
 			if !b.bad[batch.end] {
 				log.Printf("warning: skipped a damaged record in %s", b.path)
 				b.bad[batch.end] = true
 				b.damaged++
 				b.count--
 			}
-			batch.end += size
+			batch.end += rec.size
 			continue
 		}
-		if len(batch.Entries) > 0 && batch.Size+size > int64(maxBytes) {
+		if len(batch.Entries) > 0 && batch.Size+rec.size > int64(maxBytes) {
 			break
 		}
-		batch.Size += size
-		batch.end += size
-		batch.Entries = append(batch.Entries, entry)
+		batch.Size += rec.size
+		batch.end += rec.size
+		batch.Entries = append(batch.Entries, rec.data)
 		batch.count++
 	}
 	b.next = batch.end
+	if b.count == 0 && b.next > b.acked {
+		// Damaged records are never acknowledged, but must not take up room for good.
+		return batch, b.reset()
+	}
 	return batch, nil
 }
 
@@ -461,8 +524,8 @@ func (b *DiskBuffer) Rewind() {
 	b.next = b.acked
 }
 
-// Ack removes the entries of a batch; its Entries need not be kept until then. Batches are acknowledged in the order Next
-// returned them, and not after a Rewind.
+// Ack removes the entries of a batch; its Entries need not be kept until then.
+// Batches are acknowledged in the order Next returned them, and not after a Rewind.
 func (b *DiskBuffer) Ack(batch Batch) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -470,23 +533,26 @@ func (b *DiskBuffer) Ack(batch Batch) error {
 	if b.closed {
 		return ErrBufferClosed
 	}
+	if batch.end < b.acked || batch.end > b.next {
+		return errors.New("batch acknowledged out of order")
+	}
 	b.acked = batch.end
 	b.count -= batch.count
 
-	if b.acked == b.end {
+	if b.count == 0 {
 		return b.reset()
-	}
-	if done := b.acked - b.base; done > compactMin && done > b.end-b.acked {
-		return b.compact()
 	}
 	// Not synced: after a power failure some entries are sent again.
 	if _, err := b.file.WriteAt(header(b.acked-b.base), 0); err != nil {
 		return fmt.Errorf("save acknowledged position: %w", err)
 	}
+	if done := b.acked - b.base; done > compactMin && done > b.end-b.acked && b.acked >= b.compactAt {
+		b.compactAt = b.acked + compactMin // if it fails, not again for every batch
+		return b.compact()
+	}
 	return nil
 }
 
-// compact removes the acknowledged records from the file.
 func (b *DiskBuffer) compact() error {
 	old := io.NewSectionReader(b.file, b.acked-b.base, b.end-b.acked)
 	err := b.replaceFile(func(w io.Writer) error {
@@ -500,15 +566,14 @@ func (b *DiskBuffer) compact() error {
 	return nil
 }
 
-// Recent returns the IDs of the last entries that were in the buffer when it was
-// opened. If a crash came between writing entries and saving their read position,
-// the same entries are read again.
-func (b *DiskBuffer) Recent() map[string]bool {
+// Notes returns the notes that were in the buffer when it was opened, oldest first.
+// The buffer does not keep them: a second call returns none.
+func (b *DiskBuffer) Notes() [][]byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	recent := b.recent
-	b.recent = nil
-	return recent
+	notes := b.notes
+	b.notes = nil
+	return notes
 }
 
 // Len returns the number of entries not acknowledged.
@@ -541,5 +606,5 @@ func (b *DiskBuffer) Close() error {
 		return nil
 	}
 	b.closed = true
-	return errors.Join(b.file.Sync(), b.file.Close())
+	return errors.Join(b.file.Sync(), b.file.Close(), b.lock.Close())
 }

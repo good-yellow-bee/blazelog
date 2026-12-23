@@ -85,6 +85,84 @@ func TestBeginAndForget(t *testing.T) {
 	}
 }
 
+func TestForgetKeepsPathWithoutFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+	s := reopen(t, path)
+	if err := s.Commit(at("a", 1, 10), at("a", 2, 20)); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := s.Forget("a", "/logs/*.log", at("a", 1, 0).File, at("a", 2, 0).File); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if got := offsets(t, reopen(t, path), "a"); got[1] != 10 || got[2] != 20 {
+		t.Errorf("positions of files out of reach: %v", got)
+	}
+
+	files := s.sources[sourceKey{"a", "/logs/*.log"}]
+	files[0].Gone = files[0].Gone.Add(-goneAge)
+	if err := s.Forget("a", "/logs/*.log", files[0].File); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if got := offsets(t, reopen(t, path), "a"); len(got) != 1 || got[2] != 20 {
+		t.Errorf("after a long time: %v", got)
+	}
+}
+
+func TestNoteOfReadFileIsDropped(t *testing.T) {
+	s := reopen(t, filepath.Join(t.TempDir(), "positions.json"))
+	note := at("a", 1, 10)
+	note.File.Head, note.File.HeadLen = "", 0
+	if err := s.Begin(note.Source, note.Pattern, []Position{note}); err != nil {
+		t.Fatal(err)
+	}
+	read := at("a", 1, 20)
+	read.Path += ".1" // rotated before it could be read
+	if err := s.Commit(read); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := s.Files(note.Source, note.Pattern); len(files) != 1 {
+		t.Errorf("positions: %+v", files)
+	}
+}
+
+func TestFoundIsSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+	s := reopen(t, path)
+	file := at("a", 1, 10).File
+	for _, step := range []func() error{
+		func() error { return s.Commit(at("a", 1, 10)) },
+		func() error { return s.Forget("a", "/logs/*.log", file) },
+		func() error { return s.Found("a", "/logs/*.log", file) },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files, _ := reopen(t, path).Files("a", "/logs/*.log"); len(files) != 1 || !files[0].Gone.IsZero() {
+		t.Errorf("after Found: %+v", files)
+	}
+}
+
+func TestFailedSaveIsTriedAgain(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "later")
+	path := filepath.Join(dir, "positions.json")
+	s := reopen(t, path)
+	for range 2 {
+		if err := s.Commit(at("a", 1, 10)); err == nil {
+			t.Fatal("Commit reported a save without a directory")
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(at("a", 1, 10)); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if got := offsets(t, reopen(t, path), "a"); got[1] != 10 {
+		t.Errorf("after the repeated commit: %v", got)
+	}
+}
+
 func TestOpenRefusesDamagedFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "positions.json")
 	for _, content := range []string{"", "{", `{"version":99}`} {

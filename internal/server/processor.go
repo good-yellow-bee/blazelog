@@ -2,6 +2,7 @@
 package server
 
 import (
+	"log"
 	"time"
 	"unicode/utf8"
 
@@ -39,7 +40,8 @@ func NewProcessor(verbose bool, logBuffer LogBuffer) *Processor {
 // project IDs will simply result in logs that are orphaned until the project is
 // created, or filtered out by project-scoped queries.
 //
-// The channel gets one result: nil once the entries are stored, or why they are not.
+// The channel gets one result: nil once the entries are stored (at once without a
+// log buffer), or why they are not.
 func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) <-chan error {
 	if p.logBuffer == nil {
 		done := make(chan error, 1)
@@ -74,6 +76,7 @@ func recordTime(entry *blazelogv1.LogEntry) time.Time {
 	}
 	ts := entry.Timestamp.AsTime()
 	if ts.Year() < minYear || ts.Year() > maxYear {
+		log.Printf("warning: entry with the time %s is stored as %d", ts.Format(time.RFC3339), minYear)
 		return time.Unix(0, 0).UTC()
 	}
 	return ts

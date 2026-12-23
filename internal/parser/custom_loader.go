@@ -25,7 +25,7 @@ func RegisterCustomParsers(registry *Registry, configs []CustomParserConfig) err
 	// Check for duplicate names with built-in parsers
 	for i := range configs {
 		name := configs[i].Name
-		if _, ok := registry.GetByName(name); ok {
+		if _, ok := registry.GetByName(name); ok || name == "auto" {
 			return fmt.Errorf("parser name %q conflicts with existing parser", name)
 		}
 	}

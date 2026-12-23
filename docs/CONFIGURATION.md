@@ -113,7 +113,8 @@ clickhouse:
   max_buffer_size: 100000
   # Log retention in days (default: 30). Applied on every server start to `logs`
   # and its summary views. Lowering retention_days deletes older logs; the server
-  # logs every TTL change at startup.
+  # logs every TTL change at startup. The shipped production settings had 90 days before:
+  # set that explicitly to keep logs longer.
   retention_days: 30
 
 # Authentication settings
@@ -177,14 +178,28 @@ server:
 
 # Agent settings
 agent:
+  # Unique ID of the agent. If empty, one is made at the first start and kept in
+  # buffer_dir. Do not change it: entries read again after a crash are recognized by it.
+  id: ""
+
   # Agent name (defaults to hostname)
   name: "my-server"
 
-  # Entries per batch
+  # Entries per batch, 1 to 100
   batch_size: 100  # default
 
-  # Batch flush interval
+  # Longest wait before entries are written to disk and sent
   flush_interval: 1s  # default
+
+# Entries stay here until the server has stored them
+reliability:
+  # Holds the entries, the read positions and the generated agent ID
+  # and belongs to one agent. Give an absolute path. Default: .blazelog/buffer in the home directory
+  buffer_dir: "/var/lib/blazelog/buffer"
+
+  # Entries waiting for the server. When this is reached, nothing is dropped: reading waits.
+  # Plan three times this size of free disk, at least 50 MB: the file is rewritten now and then
+  buffer_max_size: "100MB"  # default
 
 # Personal data masking (enabled by default before entries touch disk).
 # What was masked cannot be brought back.
@@ -206,9 +221,10 @@ sources:
     # masking: false  # explicitly disable masking for this source only
 
   - name: "nginx-error"
-    type: "nginx"
+    type: "nginx-error"
     path: "/var/log/nginx/error.log"
     follow: true
+    timezone: "Europe/Warsaw"  # zone of times that do not name one (default: UTC)
 
   # A path pattern: new files, such as one per day, are picked up while running
   - name: "prestashop"
@@ -223,45 +239,90 @@ labels:
   team: "ops"
 ```
 
+### Source Types
+
+| `type` | Reads | Stored `type` |
+|--------|-------|---------------|
+| `nginx` | access or error log, told apart line by line | `nginx` |
+| `nginx-access`, `nginx-error` | only that log | `nginx` |
+| `apache` | access or error log, told apart line by line | `apache` |
+| `apache-access`, `apache-error` | only that log | `apache` |
+| `magento` | `var/log/*.log` | `magento` |
+| `prestashop` | `var/logs/*.log` | `prestashop` |
+| `wordpress` | `wp-content/debug.log` | `wordpress` |
+| `auto` | any of these, told apart entry by entry | that of the format |
+| a name from `parsers` | your own format | `unknown` |
+
+The agent does not start with another name. Text that does not fit the type is kept with level
+`unknown`. Name the type where you know it: some formats look the same, so `auto` takes a
+PrestaShop log for a Magento one and an Apache access log for an nginx one. Fields per format:
+[Log Formats Guide](guides/log-formats/README.md).
+
+### Time Zones
+
+Some logs hold local time without its zone. `timezone` says which one it is; the default is
+`UTC`, whatever the zone of the machine. Use a name such as `Europe/Warsaw`, which follows
+summer time, or `Local` for the zone the agent itself runs in (in a container usually UTC).
+A zone written in the log always wins over the setting.
+
+| Log | Zone in the log |
+|-----|-----------------|
+| nginx and Apache access log | yes |
+| nginx and Apache error log | no: set the zone of the server |
+| Magento 2.4 | yes |
+| Magento 2.3 | no, Magento writes UTC: keep the default |
+
+In the hour that repeats when summer time ends, a time without a zone is ambiguous and may be
+one hour off. A wrong `timezone` name stops the agent at start.
+
 ### How Files Are Read
 
 **First start.** `start_at` decides what happens to content that is already there. The
 default, `end`, skips it, because old logs can be huge; `beginning` reads it all. It counts
 only once per source: from then on the agent goes on where it stopped, also after a crash.
-A changed `name` or `path` makes it a new source. Files that appear later are always read
-from their beginning.
+A changed `name` or `path` makes it a new source. Files that appear later, or whose
+directory could not be read at first, are always read from their beginning.
 
 **Saved positions.** `positions.json` in `reliability.buffer_dir` (default
-`~/.blazelog/buffer`) holds the place reached in each file. Keep this directory on a disk
-that survives restarts, in a container on a volume. The agent does not start with a damaged
+`.blazelog/buffer` in the home directory; give an absolute path, `~` is not expanded) holds
+the place reached in each file. Keep this directory on a disk that survives restarts, in a
+container on a volume. Without it a source starts anew, and the agent's log says so. The agent does not start with a damaged
 file, since going on without it would skip or repeat logs; delete the file to start anew.
 
 **Missing files.** The agent waits for a file or directory that does not exist yet, or that
 it may not read, and says so in its log. Other sources are not affected.
+When the files of a path are gone at a start, as on a disk that is mounted late, their
+positions are kept for 30 days, and reading goes on there once they are back.
 
 **Rotation.** Renamed files are read to their end, including lines written late, before and
 after an agent restart. After a restart the agent looks for them in the directory of the
 log, so keep at least one rotated file there uncompressed (`delaycompress` in logrotate).
-Compressed files are never read.
+Compressed files are never read. A path through a link is followed when the link changes
+while the agent runs. When it changes while the agent is off, lines added to the old target
+in the meantime may not be read. For daily files behind a link, give a pattern for the files
+themselves, like `app-*.log`.
 
-**copytruncate.** Lines written between the copy and the truncation are in neither file and
-cannot be saved by any reader. What was not read before the truncation is read from the
+**copytruncate.** Lines written between the copy and the truncation are only
+in the old content, and lost if the agent did not read them in that moment. What was not read before the truncation is read from the
 copy, as long as that is uncompressed, in the same directory and named like `app.log.1`,
 `app.log-20260102` or `app-20260102.log`. Contents are told apart by their first line and
 the last 256 bytes read, so logs without times in their lines can be mistaken for each
 other. Prefer rotation by rename where the program supports it.
+When the pattern also matches the copies (`app.log*`), a file that looks like an unfinished
+copy is read only after it has not grown for 10 seconds.
 
 **Entries of several lines.** Lines that do not start a new entry, such as a stack trace,
 belong to the entry before them: `message` is the first line, `fields.stack_trace` the rest.
-The last entry of a file is sent after one second without new lines, a last line without a
-line end after five.
+An access log line is always an entry of its own. The last entry of a file is sent after one second without new lines, a last line
+without a line end after five; what is added to them later becomes an entry of its own.
 
 **Limits.** `message`, `raw` and `fields.stack_trace` hold at most 65,536 bytes each. Longer
 text is cut at a character and ends with `[cut by blazelog: N bytes left out]`. Bytes that
 are not valid UTF-8 are replaced with `�`.
 
 **Lines that are not understood** are kept with level `unknown` and their raw text. The
-agent logs their number per source, and sends it to the server with its status.
+agent logs their number per source, and sends it with its status. The server does not show
+it yet.
 
 ---
 
@@ -274,8 +335,6 @@ agent logs their number per source, and sends it to the server with its status.
 | `magento` | Magento 2 logs | system.log, exception.log |
 | `prestashop` | PrestaShop logs | var/logs/*.log |
 | `wordpress` | WordPress debug logs | debug.log |
-| `syslog` | Standard syslog format | /var/log/syslog |
-| `json` | JSON-formatted logs | Structured logs |
 | `auto` | Auto-detect format | Any log type |
 
 ---
@@ -347,10 +406,22 @@ Configure via Docker Compose prod profile or external ClickHouse:
 
 ```yaml
 clickhouse:
-  address: "localhost:9000"
+  enabled: true
+  addresses: ["localhost:9000"]
   database: "blazelog"
-  user: "blazelog"
+  username: "blazelog"
   password_env: "CLICKHOUSE_PASSWORD"
+
+  # Waiting entries that start an insert (default: 1000, at most 10000)
+  batch_size: 1000
+
+  # Longest wait before an insert. Keep it under 1 minute, agents wait 2 for an answer
+  flush_interval: "5s"  # default
+
+  # Entries waiting in memory; at the limit agents are asked to send again
+  # later. Older agents cannot do that: their oldest entries are dropped. At least 15000;
+  # better 15000 for each agent
+  max_buffer_size: 100000  # default
 ```
 
 - Used for: log storage, high-volume queries

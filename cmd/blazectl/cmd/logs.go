@@ -3,107 +3,81 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
-
-	"github.com/good-yellow-bee/blazelog/internal/storage"
 )
 
 var (
-	logsDBPath      string
 	logsProjectName string
 	logsProjectID   string
 	logsSearchText  string
 	logsForce       bool
-	chAddr          string
-	chDatabase      string
-	chUsername      string
-	chPassword      string
 )
 
 var logsCmd = &cobra.Command{
 	Use:   "logs",
-	Short: "Log management and erasure commands (admin)",
-	Long: `Admin commands for managing stored logs in ClickHouse.
+	Short: "Manage stored logs (admin)",
+	Long: `Admin commands for stored logs. They work through the API of the running server.
 
 Examples:
-  # Preview and erase entries matching a searched text within a project
-  blazectl logs erase --project my-shop --text "jan.kowalski@example.com" --clickhouse-addr 127.0.0.1:9000`,
+  # Preview and erase entries containing a text within a project
+  blazectl logs erase --project my-shop --text "user@example.com" --server https://logs.example.com --admin-user admin`,
 }
 
 var logsEraseCmd = &cobra.Command{
 	Use:   "erase",
-	Short: "Delete entries matching a searched text within a project",
-	Long: `Find and delete log entries matching a searched text within a project.
+	Short: "Delete the entries of a project that contain a text",
+	Long: `Find and delete the log entries of a project that contain a text.
 
-First displays the number of matching log entries and asks for confirmation
-before deleting them from ClickHouse and updating the summary tables.
+First shows how many entries match and asks for confirmation. The running server
+deletes them and corrects its summary tables.
 
 Examples:
-  blazectl logs erase --project my-shop --text "user@example.com" --clickhouse-addr 127.0.0.1:9000
-  blazectl logs erase --project-id <uuid> --text "order-123" --clickhouse-addr 127.0.0.1:9000 --force`,
+  blazectl logs erase --project my-shop --text "user@example.com" --server https://logs.example.com --admin-user admin
+  blazectl logs erase --project-id <uuid> --text "order-123" --server https://logs.example.com --admin-user admin --force`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		text := strings.TrimSpace(logsSearchText)
 		if text == "" {
-			return fmt.Errorf("--text is required")
+			return errors.New("--text is required")
 		}
 		if logsProjectName == "" && logsProjectID == "" {
-			return fmt.Errorf("specify --project or --project-id")
+			return errors.New("specify --project or --project-id")
 		}
 
 		ctx := context.Background()
-		projectID := logsProjectID
-		projectLabel := logsProjectID
-
-		if logsProjectName != "" {
-			projectDBPath = logsDBPath
-			store, err := openProjectDB()
-			if err != nil {
-				return err
-			}
-			defer store.Close()
-
-			p, err := resolveProject(ctx, store.Projects(), logsProjectName, logsProjectID)
-			if err != nil {
-				return err
-			}
-			projectID = p.ID
-			projectLabel = fmt.Sprintf("%s (%s)", p.Name, p.ID)
-		}
-
-		logStore, err := openClickHouseFromFlags()
+		client, err := loginFromFlags(ctx)
 		if err != nil {
 			return err
 		}
-		defer logStore.Close()
+		defer client.logout(ctx)
 
-		count, err := logStore.Logs().CountByProjectText(ctx, projectID, text)
+		project, err := client.project(ctx, logsProjectName, logsProjectID)
+		if err != nil {
+			return err
+		}
+		preview, err := client.eraseLogs(ctx, project.ID, text, false)
 		if err != nil {
 			return fmt.Errorf("count matching logs: %w", err)
 		}
 
-		fmt.Printf("Found %d matching log entries in project %s.\n", count, projectLabel)
-		if count == 0 {
+		fmt.Printf("Found %d matching log entries in project '%s'.\n", preview.Matching, project.Name)
+		if preview.Matching == 0 {
 			return nil
 		}
-
-		if !logsForce {
-			if !confirmPrompt(fmt.Sprintf("Delete %d matching log entries from project %s? [y/N]: ", count, projectLabel)) {
-				fmt.Println("Canceled.")
-				return nil
-			}
+		prompt := fmt.Sprintf("Delete %d matching log entries from project '%s'? [y/N]: ", preview.Matching, project.Name)
+		if ok, err := confirmed(logsForce, prompt); !ok {
+			return err
 		}
 
-		deleted, err := logStore.Logs().DeleteByProjectText(ctx, projectID, text)
+		result, err := client.eraseLogs(ctx, project.ID, text, true)
 		if err != nil {
 			return fmt.Errorf("erase logs: %w", err)
 		}
-
-		fmt.Printf("Deleted %d matching log entries from project %s.\n", deleted, projectLabel)
+		fmt.Printf("Deleted %d matching log entries from project '%s'.\n", result.Deleted, project.Name)
 		return nil
 	},
 }
@@ -112,55 +86,27 @@ func init() {
 	rootCmd.AddCommand(logsCmd)
 	logsCmd.AddCommand(logsEraseCmd)
 
-	logsEraseCmd.Flags().StringVar(&logsDBPath, "db", defaultDBPath, "path to SQLite database file (when using --project)")
 	logsEraseCmd.Flags().StringVar(&logsProjectName, "project", "", "project name")
 	logsEraseCmd.Flags().StringVar(&logsProjectID, "project-id", "", "project ID")
 	logsEraseCmd.Flags().StringVar(&logsSearchText, "text", "", "text to search and erase (required)")
 	logsEraseCmd.Flags().BoolVar(&logsForce, "force", false, "skip confirmation prompt")
-	addClickHouseFlags(logsEraseCmd)
+	addAPIFlags(logsEraseCmd)
 	_ = logsEraseCmd.MarkFlagRequired("text")
 }
 
-func addClickHouseFlags(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&chAddr, "clickhouse-addr", os.Getenv("BLAZELOG_CLICKHOUSE_ADDR"), "ClickHouse native address (host:port, or BLAZELOG_CLICKHOUSE_ADDR)")
-	cmd.Flags().StringVar(&chDatabase, "clickhouse-db", envOrDefault("BLAZELOG_CLICKHOUSE_DB", "blazelog"), "ClickHouse database name")
-	cmd.Flags().StringVar(&chUsername, "clickhouse-user", envOrDefault("BLAZELOG_CLICKHOUSE_USER", "blazelog"), "ClickHouse username")
-	cmd.Flags().StringVar(&chPassword, "clickhouse-password", "", "ClickHouse password (or CLICKHOUSE_PASSWORD env var)")
-}
-
-func envOrDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+// confirmed asks for a yes unless force is set. No answer at all is an error, so that a script notices.
+func confirmed(force bool, prompt string) (bool, error) {
+	if force {
+		return true, nil
 	}
-	return def
-}
-
-func openClickHouseFromFlags() (*storage.ClickHouseStorage, error) {
-	addr := strings.TrimSpace(chAddr)
-	if addr == "" {
-		return nil, fmt.Errorf("--clickhouse-addr (or BLAZELOG_CLICKHOUSE_ADDR) is required")
-	}
-	password := chPassword
-	if password == "" {
-		password = os.Getenv("CLICKHOUSE_PASSWORD")
-	}
-	store := storage.NewClickHouseStorage(&storage.ClickHouseConfig{
-		Addresses:   strings.Split(addr, ","),
-		Database:    chDatabase,
-		Username:    chUsername,
-		Password:    password,
-		DialTimeout: 5 * time.Second,
-		Compression: true,
-	})
-	if err := store.Open(); err != nil {
-		return nil, fmt.Errorf("connect to clickhouse at %s: %w", addr, err)
-	}
-	return store, nil
-}
-
-func confirmPrompt(prompt string) bool {
 	fmt.Print(prompt)
-	reader := bufio.NewReader(os.Stdin)
-	line, _ := reader.ReadString('\n')
-	return strings.EqualFold(strings.TrimSpace(line), "y")
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return false, fmt.Errorf("no answer, nothing was deleted (--force skips the question): %w", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(line), "y") {
+		fmt.Println("Canceled.")
+		return false, nil
+	}
+	return true, nil
 }

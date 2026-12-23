@@ -89,7 +89,7 @@ func init() {
 	rootCmd.AddCommand(tailCmd)
 
 	tailCmd.Flags().BoolVarP(&tailFollow, "follow", "f", true, "follow the file(s) and output new lines as they're written")
-	tailCmd.Flags().StringVarP(&tailParserType, "parser", "p", "", "parser type to use (nginx, apache, magento, prestashop, wordpress, auto)")
+	tailCmd.Flags().StringVarP(&tailParserType, "parser", "p", "", "parser type to use ("+parser.Names()+", auto)")
 	tailCmd.Flags().BoolVar(&tailShowFile, "show-file", true, "show file path for each line (useful with multiple files)")
 
 	// Alert flags
@@ -116,7 +116,6 @@ func runTail(cmd *cobra.Command, args []string) {
 	// Create tailer options
 	opts := tailer.DefaultOptions()
 	opts.Follow = tailFollow
-	opts.ReOpen = true
 	opts.MustExist = true
 
 	// Determine if we're tailing multiple files
@@ -141,7 +140,7 @@ func runTail(cmd *cobra.Command, args []string) {
 			p = nil
 		} else {
 			var ok bool
-			p, ok = getParser(tailParserType)
+			p, ok = parser.New(tailParserType, nil)
 			if !ok {
 				PrintError(fmt.Sprintf("unknown parser type: %s", tailParserType), true)
 				return
@@ -285,7 +284,7 @@ func runTail(cmd *cobra.Command, args []string) {
 		}
 
 		// Process for output and alerting
-		entry := processLine(line, p, multiFile && tailShowFile)
+		entry := processLine(&line, p, multiFile && tailShowFile)
 
 		// Evaluate against alert rules if engine is configured
 		if engine != nil && entry != nil {
@@ -295,7 +294,7 @@ func runTail(cmd *cobra.Command, args []string) {
 }
 
 // processLine parses and outputs a line, returning the parsed entry for alerting.
-func processLine(line tailer.Line, p parser.Parser, showFile bool) *models.LogEntry {
+func processLine(line *tailer.Line, p parser.Parser, showFile bool) *models.LogEntry {
 	outputFormat := GetOutput()
 
 	// If no parser specified, output raw line
@@ -391,7 +390,7 @@ func expandGlobs(patterns []string) []string {
 	return files
 }
 
-func outputRawLine(line tailer.Line, showFile bool) {
+func outputRawLine(line *tailer.Line, showFile bool) {
 	switch GetOutput() {
 	case "json":
 		data := map[string]interface{}{

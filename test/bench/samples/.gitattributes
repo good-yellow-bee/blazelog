@@ -1,0 +1,2 @@
+# Samples keep their own line ends.
+*.txt -text

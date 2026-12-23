@@ -62,14 +62,14 @@ This document describes the internal architecture of BlazeLog.
 |-----------|---------|-------------|
 | Tailer | `internal/tailer` | Watches log files using fsnotify |
 | Parser | `internal/parser` | Parses raw lines into LogEntry |
-| Buffer | `internal/agent` | Buffers entries for batching |
+| Buffer | `internal/agent/buffer` | Keeps entries on disk until the server has stored them |
 | gRPC Client | `internal/agent` | Streams logs to server |
 
 **Data Flow:**
 1. Tailer watches files for new content
 2. New lines passed to appropriate parser
-3. Parsed LogEntry added to buffer
-4. Buffer flushes to server periodically or when full
+3. Parsed entries are written to the disk buffer, then the read position is saved
+4. Entries are sent in batches and leave the buffer when the server has stored them
 
 ### Server Components
 
@@ -102,10 +102,11 @@ Log File → Tailer → Parser → Buffer → gRPC Stream → Server
 
 1. **Tailer** detects new content via fsnotify
 2. **Parser** converts raw lines to structured LogEntry
-3. **Buffer** collects entries (max 100 or 1 second)
+3. **Buffer** writes entries to the agent's disk (after 1 second at the latest, sooner at 5000 entries or 4 MB), then the read position is saved
 4. **gRPC Stream** sends LogBatch to server
-5. **Batch Writer** buffers for ClickHouse (5000 rows or 5 seconds)
-6. **ClickHouse** stores logs with MergeTree engine
+5. **Batch Writer** (`internal/storage/log_buffer.go`) joins the batches of all agents (1000 rows or 5 seconds)
+6. **ClickHouse** stores logs with MergeTree engine; entries whose ID is in the table already are left out
+7. The server acknowledges the batch, and the agent removes it from its disk
 
 ### Log Ingestion (SSH Mode)
 
@@ -204,7 +205,8 @@ TTL _date + INTERVAL 30 DAY DELETE;
 
 - Batches inserts for efficiency (1000 rows or 5 seconds)
 - Uses ClickHouse's batch insert API
-- Handles backpressure via buffering
+- If an insert fails, the batches go back to their agents, which keep them on disk and send them again
+- Looks up the entry IDs before each insert, so entries sent again are stored once. This needs one server per table
 
 ---
 

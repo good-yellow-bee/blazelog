@@ -1,10 +1,13 @@
 package privacy
 
 import (
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestMaskingReplacesPersonalDataAndSecrets(t *testing.T) {
@@ -487,5 +490,107 @@ func BenchmarkMaskText(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = m.MaskText(lines[i%len(lines)])
+	}
+}
+
+func TestFieldsAreMaskedWhateverTheirName(t *testing.T) {
+	t.Parallel()
+	canaries := []string{
+		"jan.kowalski@example.com", "203.0.113.7", "2001:db8::7", "601 234 567",
+		"000000123", "4111111111111111", "hunter2", "Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD",
+	}
+	values := map[string]any{
+		"http_x_forwarded_for": "203.0.113.7, 2001:db8::7",
+		"client_ip":            "203.0.113.7",
+		"remote_addr":          "2001:db8::7",
+		"request":              "POST /pay?email=jan.kowalski@example.com&password=hunter2 HTTP/1.1",
+		"context_text": `{"password":"hunter2","email":"jan.kowalski@example.com","order_id":"000000123",` +
+			`"cc":"4111111111111111","phone":"+48 601 234 567","ip":"203.0.113.7","key":"Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD"`,
+	}
+	for name, value := range values {
+		for _, field := range []string{name, "never_heard_of"} {
+			for kind, v := range map[string]any{
+				"text": value, "bytes": []byte(value.(string)),
+				"list": []any{value}, "map": map[string]any{field: value}, "text map": map[string]string{field: value.(string)},
+			} {
+				got := fmt.Sprint(Default().MaskFields(map[string]any{field: v}))
+				for _, canary := range canaries {
+					if strings.Contains(got, canary) {
+						t.Errorf("%s as %s in %s: %q stayed in %s", name, kind, field, canary, got)
+					}
+				}
+			}
+		}
+	}
+	for _, card := range []any{uint(4111111111111111), json.Number("4111111111111111")} {
+		if got := Default().MaskValue(card); got != Card {
+			t.Errorf("%T: got %v", card, got)
+		}
+	}
+}
+
+func TestSafeCutLeavesNoPartOfAValue(t *testing.T) {
+	t.Parallel()
+	custom, err := New([]CustomPattern{{Name: "tax-id", Pattern: `\bNIP-\d{10}\b`}, {Name: "customer", Pattern: `CUST-\d+\s`, Replacement: "[customer] "}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{
+		"jan.kowalski@example.com", "+48 601 234 567", "203.0.113.77", "order #000000123",
+		"4111 1111 1111 1111", "Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD", "NIP-1234567890", "00-950 Warszawa", "CUST-123456",
+	} {
+		before := strings.Repeat("żółw ", 50) + "x: "
+		text := before + value + " and more text"
+		want := custom.MaskText(text)
+		for limit := len(before); limit <= len(before)+len(value); limit++ {
+			got := custom.SafeCut(text, limit)
+			if len(got) > limit || !utf8.ValidString(got) || !strings.HasPrefix(text, got) {
+				t.Fatalf("%s at %d: bad cut %q", value, limit, got)
+			}
+			if masked := custom.MaskText(got); !strings.HasPrefix(want, masked) {
+				t.Errorf("%s at %d: left %q", value, limit-len(before), masked[len(masked)-min(40, len(masked)):])
+			}
+			const next = "\nmore"
+			if masked := strings.TrimSuffix(custom.MaskText(got+next), next); !strings.HasPrefix(want, masked) {
+				t.Errorf("%s at %d, more lines after it: left %q", value, limit-len(before), masked[len(masked)-min(40, len(masked)):])
+			}
+			if len(got) < limit-200 {
+				t.Errorf("%s at %d: %d bytes lost", value, limit, limit-len(got))
+			}
+		}
+	}
+	if got := custom.SafeCut("short", 10); got != "short" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSafeCutLosesLittleInTextFullOfValues(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"jan@example.com,", "203.0.113.77, ", `{"email":"jan@example.com","ip":"203.0.113.7"},`} {
+		text := strings.Repeat(value, 400)
+		for limit := len(text) / 2; limit < len(text)/2+2*len(value); limit++ {
+			got := Default().SafeCut(text, limit)
+			if lost := limit - len(got); lost > 100 {
+				t.Errorf("%q cut at %d: %d bytes lost", value, limit, lost)
+			}
+		}
+	}
+}
+
+func TestIPv6WithPort(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		"[client 2001:db8::7:45614] x":              "[client [ip]:45614] x",
+		"[client 2001:db8:1:2:3:4:5:6:45614] x":     "[client [ip]:45614] x",
+		"[client 2001:db8:1:2:3:4:5:6:80] x":        "[client [ip]:80] x",
+		"2001:db8::7:45614":                         "[ip]:45614",
+		"2001:db8::7:45614: refused":                "[ip]:45614: refused",
+		"[2001:db8::7]:45614":                       "[[ip]]:45614",
+		"took 12:30:45:123456 in a:b:c:d:e:f:12345": "took 12:30:45:123456 in a:b:c:d:e:f:12345",
+		"Class::method:45614":                       "Class::method:45614",
+	} {
+		if got := Default().MaskText(text); got != want {
+			t.Errorf("%q: got %q, want %q", text, got, want)
+		}
 	}
 }

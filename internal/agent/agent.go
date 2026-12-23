@@ -20,7 +20,6 @@ import (
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/good-yellow-bee/blazelog/pkg/config"
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/proto"
 )
 
 // Config contains agent configuration.
@@ -46,13 +45,12 @@ type Config struct {
 
 // Agent is the main BlazeLog agent with reliability features.
 type Agent struct {
-	config       *Config
-	connMgr      *ConnManager
-	heartbeater  *Heartbeater
-	buffer       *buffer.DiskBuffer
-	positions    *position.Store
-	collectorsMu sync.RWMutex
-	collectors   []*Collector
+	config      *Config
+	connMgr     *ConnManager
+	heartbeater *Heartbeater
+	buffer      *buffer.DiskBuffer
+	positions   *position.Store
+	collectors  []*Collector
 
 	entriesChan chan *models.LogEntry
 	stored      chan struct{} // signals new entries in the buffer
@@ -63,12 +61,14 @@ type Agent struct {
 	entriesSent      uint64
 	entriesRefused   uint64
 	bufferFull       uint64 // how often reading had to wait for room in the buffer
+	saveFailures     uint64 // how often reading had to wait because of a disk error
 	errorCount       uint64
 }
 
 const (
 	// storeEntries and storeBytes end the collecting of entries for one buffer write.
-	storeEntries = 1000
+	// A write waits for the disk twice, so small ones would limit the speed.
+	storeEntries = 5000
 	storeBytes   = 4 * 1024 * 1024
 
 	// drainTimeout is how long a stopping agent goes on sending. It is longer than
@@ -121,6 +121,18 @@ func New(cfg *Config) (*Agent, error) {
 	if err != nil {
 		return fail(err)
 	}
+	// A crash can come between writing entries and saving their read positions.
+	var ends []position.Position
+	for _, note := range buf.Notes() {
+		noted, err := decodeEnds(note)
+		if err != nil {
+			return fail(fmt.Errorf("restore read positions: %w", err))
+		}
+		ends = append(ends, noted...)
+	}
+	if err := positions.Commit(lastEnds(ends)...); err != nil {
+		return fail(fmt.Errorf("restore read positions: %w", err))
+	}
 	if cfg.ID == "" {
 		if cfg.ID, err = savedAgentID(filepath.Join(bufCfg.Dir, "agent_id")); err != nil {
 			return fail(err)
@@ -149,10 +161,30 @@ func savedAgentID(path string) (string, error) {
 		return "", fmt.Errorf("read agent ID: %w", err)
 	}
 	id := uuid.NewString()
-	if err := os.WriteFile(path, []byte(id+"\n"), 0600); err != nil {
+	if err := writeSynced(path, id+"\n"); err != nil {
 		return "", fmt.Errorf("save agent ID: %w", err)
 	}
 	return id, nil
+}
+
+// writeSynced writes a file that is whole or missing after a power failure.
+func writeSynced(path, content string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // fails after the rename, as it should
+	_, err = tmp.WriteString(content)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // Run starts the agent and blocks until the context is canceled.
@@ -209,8 +241,8 @@ func (a *Agent) Run(ctx context.Context) error {
 			select {
 			case <-sendCtx.Done():
 				return
-			case <-hbReconnectCh:
-				a.connMgr.TriggerReconnect()
+			case broken := <-hbReconnectCh:
+				a.connMgr.TriggerReconnect(broken)
 			}
 		}
 	}()
@@ -223,10 +255,7 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	<-ctx.Done()
 	a.logf("shutting down...")
-	a.collectorsMu.RLock()
-	collectors := append([]*Collector(nil), a.collectors...)
-	a.collectorsMu.RUnlock()
-	for _, c := range collectors {
+	for _, c := range a.collectors {
 		c.Stop()
 	}
 	<-allStored
@@ -280,15 +309,11 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 
-	a.collectorsMu.RLock()
-	activeSources := int32(len(a.collectors))
-	a.collectorsMu.RUnlock()
-
 	return &blazelogv1.AgentStatus{
 		Errors:           a.problems(),
 		EntriesProcessed: atomic.LoadUint64(&a.entriesProcessed),
 		BufferSize:       uint64(a.buffer.Len()),
-		ActiveSources:    activeSources,
+		ActiveSources:    int32(len(a.collectors)),
 		MemoryBytes:      memStats.Alloc,
 	}
 }
@@ -296,22 +321,22 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 // problems describes what went wrong since the start, for the server's log.
 func (a *Agent) problems() []string {
 	var problems []string
-	a.collectorsMu.RLock()
-	collectors := append([]*Collector(nil), a.collectors...)
-	a.collectorsMu.RUnlock()
-	for _, c := range collectors {
-		if p := c.Problems(); p != "" {
-			problems = append(problems, p)
-		}
-	}
 	if n := atomic.LoadUint64(&a.bufferFull); n > 0 {
 		problems = append(problems, fmt.Sprintf("disk buffer was full %d times, reading waited", n))
+	}
+	if n := atomic.LoadUint64(&a.saveFailures); n > 0 {
+		problems = append(problems, fmt.Sprintf("entries could not be saved on disk %d times, reading waited", n))
 	}
 	if n := a.buffer.Damaged(); n > 0 {
 		problems = append(problems, fmt.Sprintf("%d damaged records skipped in the disk buffer", n))
 	}
 	if n := atomic.LoadUint64(&a.entriesRefused); n > 0 {
 		problems = append(problems, fmt.Sprintf("%d entries refused by the server", n))
+	}
+	for _, c := range a.collectors {
+		if p := c.Problems(); p != "" {
+			problems = append(problems, p)
+		}
 	}
 	return problems
 }
@@ -328,9 +353,7 @@ func (a *Agent) startCollectors(ctx context.Context) error {
 			return fmt.Errorf("start collector for %s: %w", src.Name, err)
 		}
 
-		a.collectorsMu.Lock()
 		a.collectors = append(a.collectors, collector)
-		a.collectorsMu.Unlock()
 		a.logf("started collector: %s (%s)", src.Name, src.Path)
 	}
 
@@ -365,8 +388,7 @@ func (a *Agent) storeCollected(ctx context.Context) {
 	ticker := time.NewTicker(a.config.FlushInterval)
 	defer ticker.Stop()
 
-	recent := a.buffer.Recent()
-	var entries []*blazelogv1.LogEntry
+	var entries [][]byte
 	var ends []position.Position
 	size := 0
 
@@ -383,11 +405,15 @@ func (a *Agent) storeCollected(ctx context.Context) {
 			if entry.Position != nil {
 				ends = append(ends, *entry.Position)
 			}
-			if recent[protoEntry.Id] {
+			data, err := marshalEntry(protoEntry)
+			if err != nil {
+				// ToProtoLogEntry leaves nothing that cannot be marshaled.
+				atomic.AddUint64(&a.errorCount, 1)
+				log.Printf("[agent] ERROR: left out an entry from %s: %v", entry.Source, err)
 				continue
 			}
-			entries = append(entries, protoEntry)
-			size += proto.Size(protoEntry)
+			entries = append(entries, data)
+			size += len(data)
 			full = len(entries) >= storeEntries || size >= storeBytes
 		case <-ticker.C:
 			full = true
@@ -406,22 +432,49 @@ func (a *Agent) storeCollected(ctx context.Context) {
 	}
 }
 
-// store writes entries to the disk buffer, then saves how far the files were read.
-// While the buffer is full it waits, and reading waits with it. It returns false if
-// ctx ended before the entries were written.
-func (a *Agent) store(ctx context.Context, entries []*blazelogv1.LogEntry, ends []position.Position) bool {
-	for attempt := 0; len(entries) > 0; attempt++ {
-		err := a.buffer.Write(entries)
-		if err == nil {
-			break
+// store writes entries and how far the files were read to the disk buffer, saves the
+// same positions in their own file, and only then lets the entries be sent: once they
+// have left the buffer, their positions must be known. So no crash makes the agent
+// read an entry again that it has on disk.
+// While the buffer is full or the disk fails, store waits, and reading waits with it.
+// It returns false if ctx ended before that.
+func (a *Agent) store(ctx context.Context, entries [][]byte, ends []position.Position) bool {
+	ends = lastEnds(ends)
+	note, err := encodeEnds(ends)
+	if err != nil {
+		log.Printf("[agent] ERROR: cannot encode read positions: %v", err)
+		return false
+	}
+	written := len(entries) == 0
+	var full, failed bool
+	var logged time.Time
+	for {
+		var err error
+		if !written {
+			err = a.buffer.Write(entries, note)
+			written = err == nil
 		}
-		if attempt == 0 {
-			atomic.AddUint64(&a.errorCount, 1)
-			if errors.Is(err, buffer.ErrBufferFull) {
+		if written {
+			if err = a.positions.Commit(ends...); err == nil {
+				break
+			}
+		}
+		if errors.Is(err, buffer.ErrBufferFull) {
+			if !full {
+				full = true
+				atomic.AddUint64(&a.errorCount, 1)
 				total := atomic.AddUint64(&a.bufferFull, 1)
 				log.Printf("[agent] warning: disk buffer is full (%d entries), reading waits for room; %d times since start", a.buffer.Len(), total)
-			} else {
-				log.Printf("[agent] ERROR: cannot buffer %d entries, trying again: %v", len(entries), err)
+			}
+		} else {
+			if !failed {
+				failed = true
+				atomic.AddUint64(&a.errorCount, 1)
+				atomic.AddUint64(&a.saveFailures, 1)
+			}
+			if time.Since(logged) >= repeatLogAfter {
+				logged = time.Now()
+				log.Printf("[agent] ERROR: cannot save %d entries and their read positions, reading waits: %v", len(entries), err)
 			}
 		}
 		select {
@@ -432,9 +485,10 @@ func (a *Agent) store(ctx context.Context, entries []*blazelogv1.LogEntry, ends 
 		}
 	}
 
-	if err := a.positions.Commit(ends...); err != nil {
-		log.Printf("[agent] ERROR: cannot save read positions: %v", err)
+	if failed {
+		log.Printf("[agent] entries can be saved again")
 	}
+	a.buffer.Release()
 	notify(a.stored)
 	return true
 }

@@ -359,9 +359,7 @@ func TestStreamDisconnectTriggersBuffer(t *testing.T) {
 	}
 
 	// Send a batch - should succeed
-	batch := []*blazelogv1.LogEntry{
-		{Message: "test entry 1"},
-	}
+	batch := marshalEntries(t, &blazelogv1.LogEntry{Message: "test entry 1"})
 	if _, err := client.SendBatch(batch); err != nil {
 		t.Errorf("first batch should succeed, got %v", err)
 	}

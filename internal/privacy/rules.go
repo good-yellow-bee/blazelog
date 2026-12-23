@@ -83,6 +83,8 @@ var (
 
 	// 13. IPv6
 	reIPv6 = regexp.MustCompile(`(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}`)
+	// Apache writes address:port without brackets.
+	reIPv6Port = regexp.MustCompile(`^:\d{1,5}(?::?$|:?[^\w:])`)
 
 	// 14a. print_r personal field: [street] => ...
 	rePrintRPersonal = regexp.MustCompile(`(?i)\[(?P<key>[\w-]*?(?:` + anyPersonalPattern + `))\]\s*=>\s*`)
@@ -436,7 +438,7 @@ func isQuoteStart(text string, i int) bool {
 		return true
 	}
 	prev := text[i-1]
-	if !((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9')) {
+	if prev == '_' || !isWordByte(prev) {
 		return true
 	}
 	// Python string prefixes: b'...', u'...', r'...', f'...', rb'...', etc.
@@ -690,7 +692,7 @@ func maskSecretFields(text string) string {
 		}
 
 		// Determine value extent
-		valEnd := -1
+		var valEnd int
 		isBlock := false
 		isLine := false
 
@@ -960,11 +962,16 @@ func maskIPv6(text string) string {
 				continue
 			}
 		}
-		if loc[1] < len(text) && (isWordByte(text[loc[1]]) || text[loc[1]] == ':') {
-			continue
-		}
-		word := text[loc[0]:loc[1]]
 		matchEnd := loc[1]
+		if matchEnd < len(text) && (isWordByte(text[matchEnd]) || text[matchEnd] == ':') {
+			if text[matchEnd] != ':' { // the match took a part of the port
+				matchEnd = strings.LastIndexByte(text[:matchEnd], ':')
+			}
+			if !reIPv6Port.MatchString(text[matchEnd:]) {
+				continue
+			}
+		}
+		word := text[loc[0]:matchEnd]
 		addr, err := netip.ParseAddr(word)
 		if (err != nil || !addr.Is6()) && strings.HasSuffix(word, ":") && !strings.HasSuffix(word, "::") {
 			// Retry without a single trailing ':' (e.g. "2001:db8::1: Connection refused")
@@ -1465,7 +1472,7 @@ func maskURLQueries(text string) string {
 			return m
 		}
 		val := m[eq+1:]
-		if ploc := rePlaceholderExact.FindStringIndex(val); ploc != nil && ploc[1] == len(val) {
+		if rePlaceholderExact.FindString(val) == val {
 			return m
 		}
 		return m[:eq+1] + Query

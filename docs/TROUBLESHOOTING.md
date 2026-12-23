@@ -129,9 +129,9 @@ systemctl status clickhouse-server
 
 1. **Too many buffered logs:**
    ```yaml
-   # Reduce buffer sizes in server.yaml
-   buffer:
-     max_size: "50MB"  # Reduce from default
+   # server.yaml: entries waiting for ClickHouse
+   clickhouse:
+     max_buffer_size: 50000  # default 100000
    ```
 
 2. **Too many concurrent connections:**
@@ -271,25 +271,61 @@ sudo systemctl restart blazelog-agent
 
 ### Agent Buffer Full
 
-**Symptom:** "buffer full, dropping logs"
+**Symptom:** "disk buffer is full (... entries), reading waits for room" in the agent's log,
+"disk buffer was full ... times, reading waited" in the server's.
+
+Nothing is dropped: the agent stops reading its files and goes on from the same place when
+the server has taken entries. Entries are lost only if a log file is deleted or compressed
+meanwhile, so keep at least one rotated file uncompressed.
 
 **Causes and solutions:**
 
-1. **Network issues:**
+1. **The server or ClickHouse is away:**
    - Check connectivity to server
-   - Review agent logs for errors
+   - "cannot connect to ..." or "connection to the server failed" in the agent's log: the server is away
+   - "the server cannot store entries now" there: ClickHouse is away or the server is overloaded, with the server's reason
 
 2. **Server overloaded:**
-   - Check server health
-   - Scale server resources
+   - Check server health and `blazelog_buffer_pending_entries`
+   - Set `clickhouse.batch_size: 10000` in server.yaml
 
-3. **Increase buffer:**
+3. **The buffer is too small for the outages you expect:**
    ```yaml
    # agent.yaml
-   buffer:
-     max_size: "200MB"  # Increase from default
-     path: "/var/lib/blazelog/buffer"
+   reliability:
+     buffer_dir: "/var/lib/blazelog/buffer"
+     buffer_max_size: "500MB"  # default 100MB
    ```
+
+### Entries Refused by the Server
+
+**Symptom:** "the server refused ... entries for good" in the agent's log
+
+The batch was larger than the server takes. The agent keeps to the server's limit, so this
+points to a server and an agent of different versions. These entries are not sent again.
+
+### Buffer Directory in Use
+
+**Symptom:** "lock buffer directory ..., is another agent using it?" when the agent starts
+
+The end of the message says why. "resource temporarily unavailable" means that another agent
+uses it: each agent needs its own `reliability.buffer_dir`. If only one should run, the other is still
+stopping (up to about 10 seconds) or was started by hand. "permission denied" means that
+`buffer.lock` belongs to another user.
+
+### Damaged Records in the Buffer
+
+**Symptom:** "skipped ... damaged records" or "skipped a damaged record" in the agent's log
+
+The machine lost power or the disk failed while the agent wrote. The damaged entries are
+left out and counted. If the crash came before their read position was saved, the agent
+reads them from the log file again.
+
+### Entries Stored Twice
+
+- Two servers write to the same table, see [One Server per Table](DEPLOYMENT.md#one-server-per-table)
+- "cannot see running inserts" in the server's log: give its ClickHouse user the right named there
+- Two agents read the same file. Each has its own ID, so these are different entries
 
 ---
 
@@ -566,7 +602,7 @@ ls /var/log/nginx/*.log
 
 ### Parser Errors
 
-**Symptom:** "failed to parse log line"
+**Symptom:** "entries not understood (kept with level unknown)" in the agent's log
 
 **Check 1: Correct parser type**
 ```yaml
@@ -577,8 +613,7 @@ sources:
 ```
 
 **Check 2: Custom log format**
-- If using custom Nginx/Apache format, try `type: "auto"`
-- Consider custom regex parser
+- Describe a custom Nginx/Apache format under `parsers`
 
 **Check 3: Log file content**
 ```bash
@@ -641,13 +676,9 @@ LIMIT 10;
 
 **Symptom:** Excessive bandwidth between agent and server
 
-**Solution 1: Increase batch size**
-```yaml
-# agent.yaml
-batch:
-  max_size: 1000  # Fewer, larger batches
-  max_wait: "5s"
-```
+**Solution 1: Do not lower the batch size**
+
+Remove `agent.batch_size` from agent.yaml if it is under 100, the default and maximum.
 
 **Solution 2: Filter at source**
 - Only collect necessary log files

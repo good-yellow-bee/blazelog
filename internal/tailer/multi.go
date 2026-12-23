@@ -39,6 +39,12 @@ func NewMultiTailer(patterns []string, opts *Options) (*MultiTailer, error) {
 	if opts == nil {
 		opts = DefaultOptions()
 	}
+	if opts.closeAfter == 0 {
+		opts.closeAfter = 10 * time.Minute
+	}
+	if opts.copyAfter == 0 {
+		opts.copyAfter = 10 * time.Second
+	}
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -62,7 +68,8 @@ func (mt *MultiTailer) Lines() <-chan Line {
 // Start begins tailing all files matching the patterns.
 // When Follow is false, reads existing content from the beginning.
 // When Follow is true, starts from the end and follows new content.
-// Files that appear later are read from their beginning.
+// Files that appear later are read from their beginning. With Options.Positions, all this
+// counts only for the first start of a source.
 func (mt *MultiTailer) Start(ctx context.Context) error {
 	return mt.start(ctx, mt.opts.Follow)
 }
@@ -75,6 +82,7 @@ func (mt *MultiTailer) StartFromBeginning(ctx context.Context) error {
 func (mt *MultiTailer) start(ctx context.Context, fromEnd bool) error {
 	r := &reader{mt: mt, opts: mt.opts, ctx: ctx, reported: make(map[string]string), buf: make([]byte, tailLen+chunkLen)}
 	if err := r.open(fromEnd); err != nil {
+		r.close()
 		return err
 	}
 

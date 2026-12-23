@@ -23,57 +23,64 @@ func ToProtoLogEntry(entry *models.LogEntry) *blazelogv1.LogEntry {
 	}
 
 	timestamp := entry.Timestamp
-	if timestamp.IsZero() {
-		timestamp = time.Now()
+	if year := timestamp.Year(); year < 1970 || year > 2105 {
+		timestamp = time.Now() // missing, or one the database cannot hold
 	}
 	protoEntry := &blazelogv1.LogEntry{
 		Timestamp:  timestamppb.New(timestamp),
 		Level:      ToProtoLogLevel(entry.Level),
-		Message:    limitProtoText(entry.Message, maxMessageBytes),
-		Source:     limitProtoText(entry.Source, maxMessageBytes),
+		Message:    fitText(entry.Message, maxMessageBytes),
+		Source:     fitText(entry.Source, maxMessageBytes),
 		Type:       ToProtoLogType(entry.Type),
-		Raw:        limitProtoText(entry.Raw, maxRawBytes),
+		Raw:        fitText(entry.Raw, maxRawBytes),
 		LineNumber: entry.LineNumber,
-		FilePath:   limitProtoText(entry.FilePath, maxMessageBytes),
+		FilePath:   fitText(entry.FilePath, maxMessageBytes),
 	}
 
 	if len(entry.Labels) > 0 {
 		protoEntry.Labels = make(map[string]string, len(entry.Labels))
 		for k, v := range entry.Labels {
-			protoEntry.Labels[limitProtoText(k, maxMessageBytes)] = limitProtoText(v, maxMessageBytes)
+			protoEntry.Labels[fitText(k, maxMessageBytes)] = fitText(v, maxMessageBytes)
 		}
 	}
 
 	if len(entry.Fields) > 0 {
 		protoEntry.Fields = &structpb.Struct{Fields: make(map[string]*structpb.Value, len(entry.Fields))}
 		for k, v := range entry.Fields {
-			value, err := structpb.NewValue(limitValue(v))
+			value, err := structpb.NewValue(fitValue(v))
 			if err != nil {
 				log.Printf("[agent] warning: left out field %q of an entry from %s: %v", k, entry.Source, err)
 				continue
 			}
-			protoEntry.Fields.Fields[limitProtoText(k, maxMessageBytes)] = value
-		}
-		if size := proto.Size(protoEntry.Fields); size > maxFieldsBytes {
-			log.Printf("[agent] warning: left out the fields of an entry from %s, %d bytes are over the limit of %d", entry.Source, size, maxFieldsBytes)
-			protoEntry.Fields = nil
+			protoEntry.Fields.Fields[fitText(k, maxMessageBytes)] = value
 		}
 	}
 
 	return protoEntry
 }
 
+// marshalEntry encodes an entry, without its fields if they make it too large.
+func marshalEntry(entry *blazelogv1.LogEntry) ([]byte, error) {
+	data, err := proto.Marshal(entry)
+	if err != nil || len(data) <= maxEntryBytes || entry.Fields == nil {
+		return data, err
+	}
+	log.Printf("[agent] warning: left out the fields of an entry from %s, its %d bytes are over the limit of %d", entry.Source, len(data), maxEntryBytes)
+	entry.Fields = nil
+	return proto.Marshal(entry)
+}
+
 // The server cuts message and raw to these lengths. Together with the limit on
-// fields they keep every entry well under the size of a gRPC message.
+// an entry they keep it well under the size of a gRPC message.
 const (
 	maxMessageBytes = 64 * 1024
 	maxRawBytes     = 128 * 1024
-	maxFieldsBytes  = 1024 * 1024
+	maxEntryBytes   = 1024 * 1024
 )
 
-// limitProtoText makes text fit for protobuf, which takes only valid UTF-8, and cuts it
+// fitText makes text fit for protobuf, which takes only valid UTF-8, and cuts it
 // at a character to at most limit bytes.
-func limitProtoText(text string, limit int) string {
+func fitText(text string, limit int) string {
 	text = strings.ToValidUTF8(text, "\uFFFD")
 	if len(text) <= limit {
 		return text
@@ -84,21 +91,21 @@ func limitProtoText(text string, limit int) string {
 	return text[:limit]
 }
 
-// limitValue applies limitProtoText to all texts in a field value.
-func limitValue(value interface{}) interface{} {
+// fitValue applies fitText to all texts in a field value.
+func fitValue(value interface{}) interface{} {
 	switch v := value.(type) {
 	case string:
-		return limitProtoText(v, maxMessageBytes)
+		return fitText(v, maxMessageBytes)
 	case []interface{}:
 		out := make([]interface{}, len(v))
 		for i := range v {
-			out[i] = limitValue(v[i])
+			out[i] = fitValue(v[i])
 		}
 		return out
 	case map[string]interface{}:
 		out := make(map[string]interface{}, len(v))
 		for k := range v {
-			out[limitProtoText(k, maxMessageBytes)] = limitValue(v[k])
+			out[fitText(k, maxMessageBytes)] = fitValue(v[k])
 		}
 		return out
 	default:
@@ -106,8 +113,8 @@ func limitValue(value interface{}) interface{} {
 	}
 }
 
-// entryNamespace is the UUID namespace of entry IDs. Changing it would make a
-// resent entry look new.
+// entryNamespace is the UUID namespace of entry IDs. Changing it would make an
+// entry that is read again look new.
 var entryNamespace = uuid.MustParse("5f0f2f0e-3a55-4c52-9d0c-0f6f3b7c1c1a")
 
 // entryID returns the ID of the entry that ends at pos: the same one each time the

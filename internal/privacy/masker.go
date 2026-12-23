@@ -2,11 +2,13 @@
 package privacy
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Fixed placeholders agreed across agent, server, and panel.
@@ -101,6 +103,34 @@ func (m *Masker) MaskText(text string) string {
 	return prefix + text
 }
 
+// SafeCut returns at most limit bytes of text, less where the cut would split a value that is masked only when whole.
+func (m *Masker) SafeCut(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	masked := m.MaskText(text)
+	for least := 1; limit > 0; least *= 2 {
+		for limit > 0 && !utf8.RuneStart(text[limit]) {
+			limit--
+		}
+		// A rule may need the end of the text, or a character after the value: test the cut with both.
+		differs := 0
+		for _, end := range []string{"", "\n."} {
+			start := strings.TrimSuffix(m.MaskText(text[:limit]+end), end)
+			same := 0
+			for same < min(len(start), len(masked)) && start[same] == masked[same] {
+				same++
+			}
+			differs = max(differs, len(start)-same)
+		}
+		if differs == 0 {
+			return text[:limit]
+		}
+		limit -= max(differs, least)
+	}
+	return ""
+}
+
 // MaskValue recursively masks structured values (maps, slices, strings, and Luhn-valid card numbers).
 // Map values whose key names a secret become [secret]; map values whose key names customer data
 // become that placeholder whole (unless nil or bool).
@@ -125,6 +155,15 @@ func (m *Masker) MaskValue(value any) any {
 			return Card
 		}
 		return v
+	case uint:
+		return m.MaskValue(uint64(v))
+	case json.Number:
+		if luhnValid(v.String()) {
+			return Card
+		}
+		return v
+	case []byte:
+		return m.MaskText(string(v))
 	case float64:
 		if v >= 1e12 && v < 1e19 && math.Trunc(v) == v {
 			if luhnValid(strconv.FormatInt(int64(v), 10)) {
@@ -149,6 +188,12 @@ func (m *Masker) MaskValue(value any) any {
 			out[mk] = m.MaskValue(val)
 		}
 		return out
+	case map[string]string:
+		out := make(map[string]any, len(v))
+		for k, val := range v {
+			out[k] = val
+		}
+		return m.MaskValue(out)
 	case []any:
 		out := make([]any, len(v))
 		for i, item := range v {

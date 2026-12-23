@@ -109,7 +109,7 @@ func hasFieldSeparator(s string, h textHints) bool {
 			for d > 0 && s[d-1] >= '0' && s[d-1] <= '9' {
 				d--
 			}
-			if d == 0 || !((s[d-1] >= 'a' && s[d-1] <= 'z') || (s[d-1] >= 'A' && s[d-1] <= 'Z') || s[d-1] == '_') {
+			if d == 0 || !isWordByte(s[d-1]) { // no digit can stand there
 				continue
 			}
 		}

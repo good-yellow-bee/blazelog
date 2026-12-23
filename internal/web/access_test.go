@@ -69,6 +69,22 @@ func (r *webInMemoryLogRepo) DeleteBefore(ctx context.Context, before time.Time)
 	return 0, nil
 }
 
+func (r *webInMemoryLogRepo) CountByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (r *webInMemoryLogRepo) DeleteByProject(ctx context.Context, projectID string) (int64, error) {
+	return 0, nil
+}
+
+func (r *webInMemoryLogRepo) CountByProjectText(ctx context.Context, projectID, text string) (int64, error) {
+	return 0, nil
+}
+
+func (r *webInMemoryLogRepo) DeleteByProjectText(ctx context.Context, projectID, text string) (int64, error) {
+	return 0, nil
+}
+
 func (r *webInMemoryLogRepo) GetErrorRates(ctx context.Context, filter *storage.AggregationFilter) (*storage.ErrorRateResult, error) {
 	var total, errs int64
 	for _, rec := range r.records {

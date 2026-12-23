@@ -137,7 +137,7 @@ func TestLongTextIsCutAtACharacter(t *testing.T) {
 		}
 	}
 	if entries[1].Message != "traced" || entries[2].Message != "short" {
-		t.Errorf("neighbours harmed: %q, %q", entries[1].Message, entries[2].Message)
+		t.Errorf("neighbors harmed: %q, %q", entries[1].Message, entries[2].Message)
 	}
 }
 
@@ -181,5 +181,25 @@ func TestLastEntryArrivesWhileFollowing(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("the last entry did not arrive")
 		}
+	}
+}
+
+func TestSourceLocationAppliesToTimesWithoutZone(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "error.log")
+	if err := os.WriteFile(path, []byte("2026/12/22 20:50:04 [error] 24#24: *1 boom\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewCollector(SourceConfig{Name: "web", Type: "nginx-error", Path: path, Location: time.FixedZone("", 3600)}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	want := time.Date(2026, 12, 22, 19, 50, 4, 0, time.UTC)
+	if e := <-c.Entries(); e == nil || !e.Timestamp.Equal(want) {
+		t.Errorf("got %v, want time %v", e, want)
 	}
 }
