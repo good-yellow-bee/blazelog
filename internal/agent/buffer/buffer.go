@@ -425,20 +425,37 @@ func (b *DiskBuffer) replaceFile(writeRecords func(io.Writer) error) error {
 // buffer: all of it or, on an error, nothing. When it returns nil they are on disk.
 // Next returns the entries after Release.
 func (b *DiskBuffer) Write(entries [][]byte, note []byte) error {
-	return b.write(entries, note, b.config.MaxSize)
+	_, err := b.write(entries, note, b.config.MaxSize)
+	return err
 }
 
 // Take adds entries that come from another buffer, also over the maximum size:
-// they took up their room before.
-func (b *DiskBuffer) Take(entries [][]byte) error {
-	return b.write(entries, nil, math.MaxInt64)
+// they took up their room before. undo removes them again; it may only be called
+// before anything else changes the buffer.
+func (b *DiskBuffer) Take(entries [][]byte) (undo func() error, err error) {
+	added, err := b.write(entries, nil, math.MaxInt64)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if err := b.file.Truncate(b.end - added - b.base); err != nil {
+			return fmt.Errorf("remove added entries: %w", err)
+		}
+		b.end -= added
+		b.ready = min(b.ready, b.end)
+		b.count -= len(entries)
+		return nil
+	}, nil
 }
 
-func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64) error {
+// write returns how many bytes it added.
+func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64) (int64, error) {
 	size := recordHeaderSize + len(note)
 	for _, data := range entries {
 		if len(data) == 0 {
-			return errors.New("the entry is empty")
+			return 0, errors.New("the entry is empty")
 		}
 		size += recordHeaderSize + len(data)
 	}
@@ -452,11 +469,11 @@ func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64) error {
 	defer b.mu.Unlock()
 
 	if b.closed {
-		return ErrBufferClosed
+		return 0, ErrBufferClosed
 	}
 	used := b.end - b.acked
 	if used > 0 && used+int64(len(records)) > maxSize {
-		return ErrBufferFull
+		return 0, ErrBufferFull
 	}
 
 	_, err := b.file.WriteAt(records, b.end-b.base)
@@ -466,11 +483,11 @@ func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64) error {
 	if err != nil {
 		// Leave no half-written record; if this fails too, the next write covers it.
 		_ = b.file.Truncate(b.end - b.base)
-		return fmt.Errorf("write buffer: %w", err)
+		return 0, fmt.Errorf("write buffer: %w", err)
 	}
 	b.end += int64(len(records))
 	b.count += len(entries)
-	return nil
+	return int64(len(records)), nil
 }
 
 // Release lets Next return everything written so far.
@@ -482,7 +499,7 @@ func (b *DiskBuffer) Release() {
 
 // Next reads the entries after those already read: at most maxEntries, and at
 // most maxBytes of them unless the first alone is larger. The batch is empty when
-// there are none.
+// there are none. An error comes only once the entries before it were returned.
 func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -496,6 +513,9 @@ func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 	for batch.end < b.ready && len(batch.Entries) < maxEntries {
 		rec, err := b.readRecord(batch.end)
 		if err != nil {
+			if len(batch.Entries) > 0 {
+				break // the next call starts at the record and fails
+			}
 			return Batch{}, err
 		}
 		if rec.note {

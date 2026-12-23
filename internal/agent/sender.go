@@ -121,7 +121,8 @@ func (a *Agent) sendOver(ctx context.Context, l *lane, client *Client) error {
 		idle := !room || pause != nil
 		if !idle {
 			batch, err := l.buffer.Next(batchSize, maxBatchBytes)
-			if err != nil {
+			// What was sent leaves the buffer first, else it would be sent over and over.
+			if err != nil && len(sent) == 0 {
 				return fmt.Errorf("%w: %w", errReadBuffer, err)
 			}
 			if len(batch.Entries) > 0 {

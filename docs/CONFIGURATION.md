@@ -145,7 +145,8 @@ agent:
 # Entries stay on disk until the server has stored them
 reliability:
   # Holds the entries, the read positions and the generated ID, and belongs to one agent.
-  # Give an absolute path. Default: .blazelog/buffer in the home directory
+  # Give an absolute path, or one starting with ~/ for the home directory of the agent's user.
+  # Default: .blazelog/buffer there
   buffer_dir: "/var/lib/blazelog/buffer"
   # Entries waiting for the server. When this is reached, nothing is dropped: reading waits.
   # Counts for each project of the agent. Plan three times this size of free disk for each,
@@ -241,7 +242,7 @@ A changed `name` or `path` makes it a new source. Files that appear later, or wh
 directory could not be read at first, are always read from their beginning.
 
 **Saved positions.** `positions.json` in `reliability.buffer_dir` (default
-`.blazelog/buffer` in the home directory; give an absolute path, `~` is not expanded) holds
+`.blazelog/buffer` in the home directory) holds
 the place reached in each file. Keep this directory on a disk that survives restarts, in a
 container on a volume. Without it a source starts anew, and the agent's log says so. The agent does not start with a damaged
 file, since going on without it would skip or repeat logs; delete the file to start anew.
