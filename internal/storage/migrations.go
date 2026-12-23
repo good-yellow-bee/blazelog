@@ -169,7 +169,7 @@ var migrations = []Migration{
 		Name:    "add_user_token_version",
 		Up: `
 			ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;
-			ALTER TABLE refresh_tokens ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;
+			ALTER TABLE refresh_tokens ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;
 		`,
 	},
 }

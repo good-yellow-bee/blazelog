@@ -21,6 +21,9 @@ func (r *sqliteTokenRepo) Create(ctx context.Context, token *models.RefreshToken
 	if token.ID == "" {
 		token.ID = uuid.New().String()
 	}
+	if token.TokenVersion <= 0 {
+		token.TokenVersion = 1
+	}
 
 	query := `
 		INSERT INTO refresh_tokens (id, user_id, token_hash, token_version, expires_at, created_at, revoked)

@@ -27,7 +27,7 @@ func NewTokenService(store storage.Storage, ttl time.Duration) *TokenService {
 // CreateRefreshToken creates and stores a new refresh token for the user.
 // Returns the plaintext token to send to the client.
 func (s *TokenService) CreateRefreshToken(ctx context.Context, userID string) (string, error) {
-	return s.CreateRefreshTokenWithVersion(ctx, userID, 0)
+	return s.CreateRefreshTokenWithVersion(ctx, userID, 1)
 }
 
 // CreateRefreshTokenWithVersion creates and stores a refresh token bound to a user's token version.
@@ -69,7 +69,7 @@ func (s *TokenService) ValidateRefreshToken(ctx context.Context, plainToken stri
 	if user == nil {
 		return nil, fmt.Errorf("user not found")
 	}
-	if token.TokenVersion > 0 && user.TokenVersion > 0 && token.TokenVersion != user.TokenVersion {
+	if user.TokenVersion > 0 && token.TokenVersion != user.TokenVersion {
 		return nil, fmt.Errorf("token version mismatch")
 	}
 
@@ -90,7 +90,7 @@ func (s *TokenService) RevokeAllUserTokens(ctx context.Context, userID string) e
 // RotateRefreshToken revokes the old token and creates a new one.
 // Returns the new plaintext token.
 func (s *TokenService) RotateRefreshToken(ctx context.Context, oldPlainToken string, userID string) (string, error) {
-	return s.RotateRefreshTokenWithVersion(ctx, oldPlainToken, userID, 0)
+	return s.RotateRefreshTokenWithVersion(ctx, oldPlainToken, userID, 1)
 }
 
 // RotateRefreshTokenWithVersion revokes the old token and creates a new one bound to tokenVersion.
