@@ -46,6 +46,9 @@ type Masker struct {
 
 var defaultMasker = &Masker{}
 
+// reShopVersion matches PrestaShop's own versions: 1.x.y.z, 8.x.y and 9.x.y.
+var reShopVersion = regexp.MustCompile(`^(1\.[4-7](\.\d{1,3}){2}|[89](\.\d{1,3}){2})$`)
+
 // Default returns a Masker with the built-in rules and no custom patterns.
 func Default() *Masker {
 	return defaultMasker
@@ -175,8 +178,8 @@ func (m *Masker) MaskValue(value any) any {
 		out := make(map[string]any, len(v))
 		for k, val := range v {
 			mk := m.MaskText(k)
-			if k == "prestashop_version" { // four numbers look like an IP address
-				out[mk] = val
+			if s, ok := val.(string); ok && k == "prestashop_version" && reShopVersion.MatchString(s) {
+				out[mk] = s // four numbers look like an IP address
 				continue
 			}
 			if IsSecretKey(k) {
