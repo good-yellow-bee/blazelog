@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,9 @@ func trial(platformName, version string) (ok bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	if *only != "" && !slices.ContainsFunc(cases, func(tc testCase) bool { return pattern.MatchString(tc.name) }) {
+		return false, fmt.Errorf("no case matches %q", *only)
+	}
 	repo, err := os.Getwd()
 	if err != nil {
 		return false, err
@@ -66,9 +70,7 @@ func trial(platformName, version string) (ok bool, err error) {
 
 	d := &driver{platform: p, work: work, tag: strconv.FormatInt(36+rand.Int64N(36*35), 36), skip: map[string]int64{}}
 	defer func() {
-		if d.blazelog != nil && d.shop != nil {
-			d.saveLogs()
-		}
+		d.saveLogs()
 		if !*keep {
 			d.remove()
 		}
@@ -84,14 +86,24 @@ func trial(platformName, version string) (ok bool, err error) {
 	if d.missing, err = missingSources(d.shop, p); err != nil {
 		return false, err
 	}
+	if d.before, err = d.countEntries("before"); err != nil {
+		return false, err
+	}
 	if err := d.blazelog.startAgent(); err != nil {
 		return false, err
 	}
 	time.Sleep(5 * time.Second)
 
-	for _, tc := range cases {
-		if *only == "" || pattern.MatchString(tc.name) {
-			d.runCase(tc)
+	for _, afterAudit := range []bool{false, true} {
+		for _, tc := range cases {
+			if tc.afterAudit == afterAudit && (*only == "" || pattern.MatchString(tc.name)) {
+				d.runCase(tc)
+			}
+		}
+		if !afterAudit {
+			if err := d.audit(); err != nil {
+				return false, err
+			}
 		}
 	}
 	return d.report(platformName + " " + version)
@@ -115,16 +127,14 @@ func (d *driver) report(title string) (ok bool, err error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n| Case | Source | Caused | Written | Read | Lost | Doubled | Damaged | |\n|---|---|---|---|---|---|---|---|---|\n", title)
 	ok = true
-	compared := map[string]bool{}
 	for _, r := range d.results {
 		if r.Source == "" {
-			if !compared[r.Case] {
+			if r.Failed {
 				ok = false
-				fmt.Fprintf(&b, "| %s | | | | | | | | BROKEN |\n", r.Case)
+				fmt.Fprintf(&b, "| %s | | | | | | | | FAILED, see below |\n", r.Case)
 			}
 			continue
 		}
-		compared[r.Case] = true
 		verdict := "ok"
 		if !r.ok() {
 			verdict, ok = "FAILED", false

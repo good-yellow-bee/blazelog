@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"maps"
@@ -23,6 +24,8 @@ type driver struct {
 	work     string
 	tag      string           // tells the IDs of this run from others
 	missing  map[string]bool  // sources without a file when the agent started
+	before   map[string]int   // entries each source had then
+	runs     []*run           // compared so far
 	skip     map[string]int64 // bytes at the begin of a file that hold no entry of a case
 	results  []*result
 }
@@ -31,11 +34,12 @@ type driver struct {
 type result struct {
 	Case, Source string // without a source: notes of the whole case
 	ledger.Result
-	Notes []string
+	Notes  []string
+	Failed bool // the case did not do what it is there for
 }
 
 func (r *result) ok() bool {
-	return r.Lost+r.Doubled+r.Damaged+r.Silent == 0 && r.Caused > 0
+	return !r.Failed && (r.Source == "" || r.Lost+r.Doubled+r.Damaged+r.Silent == 0 && r.Caused > 0)
 }
 
 // request is one error the driver asked for.
@@ -52,6 +56,12 @@ type run struct {
 	patience time.Duration // how long a missing entry is waited for
 	windows  []window      // times the errors may have; empty: now
 	notes    []string
+	failed   bool
+	omit     map[string]bool // sources this case says nothing about
+
+	expect   map[string]map[string]string // source: ID: level
+	written  map[string]map[string]ledger.Written
+	triggers sync.WaitGroup // errors caused in the background
 
 	mu       sync.Mutex
 	number   int
@@ -75,8 +85,19 @@ func (c *run) note(format string, args ...any) {
 	c.notes = append(c.notes, fmt.Sprintf(format, args...))
 }
 
+// fail notes why the case did not do what it is there for.
+func (c *run) fail(format string, args ...any) {
+	c.note(format, args...)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failed = true
+}
+
 // add registers one error under a new ID.
 func (c *run) add(kind, to string) (string, *request) {
+	if _, ok := c.platform.Outputs[to]; !ok || c.platform.Kinds[kind] == nil {
+		panic(fmt.Sprintf("platform.yaml has no kind %q or no output %q", kind, to))
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.number++
@@ -92,7 +113,7 @@ func (c *run) cause(kind, to string) {
 	switch kind {
 	case "cli":
 		if _, err := c.shop.compose("run", "--rm", "-T", "cli", "wp", "eval", `do_action("blz_job", "`+id+`");`); err == nil {
-			c.note("%s: the command did not fail", id)
+			c.fail("%s: the command did not fail", id)
 		}
 		return
 	case "plain":
@@ -108,14 +129,14 @@ func (c *run) cause(kind, to string) {
 			}
 			time.Sleep(5 * time.Second)
 		}
-		c.note("%s: the job did not run", id)
+		c.fail("%s: the job did not run", id)
 	}
 }
 
 func (c *run) request(req *request, path string) {
 	status, err := c.shop.get(path)
 	if err != nil {
-		c.note("no answer: %v", err)
+		c.fail("no answer: %v", err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -151,11 +172,11 @@ func (c *run) steady(n, parallel int, over time.Duration, kind, to string) {
 
 // meanwhile causes errors in the background; the returned function waits for the last one.
 func (c *run) meanwhile(n, parallel int, over time.Duration, kind, to string) (wait func()) {
-	done := make(chan any)
-	go func() {
+	done := make(chan any, 1)
+	c.triggers.Go(func() {
 		defer func() { done <- recover() }()
 		c.steady(n, parallel, over, kind, to)
-	}()
+	})
 	return func() {
 		if p := <-done; p != nil {
 			panic(p)
@@ -169,8 +190,7 @@ func (c *run) at(t time.Time, length time.Duration) {
 	c.windows = append(c.windows, window{t.Add(-time.Minute), t.Add(length)})
 }
 
-// written reads the shop's own files.
-func (c *run) written() map[string]map[string]ledger.Written {
+func (c *run) readFiles() map[string]map[string]ledger.Written {
 	out := map[string]map[string]ledger.Written{}
 	for name, src := range c.platform.Sources {
 		out[name] = map[string]ledger.Written{}
@@ -188,13 +208,13 @@ func (c *run) written() map[string]map[string]ledger.Written {
 // compare waits until the count of stored entries rests and compares the three sides.
 func (c *run) compare() []*result {
 	facts := must(c.shop.facts())
-	expect := map[string]map[string]string{} // source: ID: level
+	c.expect = map[string]map[string]string{}
 	access := c.platform.access()
 	for id, req := range c.requests {
 		if f, ok := facts[id]; ok {
 			req.fact = f
 		} else if req.fact.ID == "" {
-			c.note("%s: the trigger did not note %s", id, req.kind)
+			c.fail("%s: the trigger did not note %s", id, req.kind)
 		}
 		levels := c.platform.levels(req.kind, req.to)
 		if access != "" && req.status != 0 {
@@ -204,56 +224,69 @@ func (c *run) compare() []*result {
 			}
 		}
 		for name, level := range levels {
-			if expect[name] == nil {
-				expect[name] = map[string]string{}
+			if c.omit[name] {
+				continue
 			}
-			expect[name][id] = level
+			if c.expect[name] == nil {
+				c.expect[name] = map[string]string{}
+			}
+			c.expect[name][id] = level
 		}
 	}
 
-	written := c.written()
-	windows := c.windows
-	if len(windows) == 0 {
+	c.written = c.readFiles()
+	if len(c.windows) == 0 {
 		begin := time.Now()
 		for _, req := range c.requests {
 			if t := time.Unix(req.fact.Time, 0); req.fact.Time > 0 && t.Before(begin) {
 				begin = t
 			}
 		}
-		windows = []window{{begin.Add(-5 * time.Minute), time.Now().Add(time.Hour)}}
+		c.windows = []window{{begin.Add(-5 * time.Minute), time.Now().Add(time.Hour)}}
 	}
 
 	const step, quiet = 5 * time.Second, 15 * time.Second
 	last, resting := -1, time.Now()
 	for begin := time.Now(); ; time.Sleep(step) {
-		rows := must(c.blazelog.rows(windows))
-		results := c.judge(expect, written, rows)
+		rows := must(c.blazelog.rows(c.windows))
+		results := c.judge(rows)
 		if len(rows) != last {
 			last, resting = len(rows), time.Now()
 		}
 		missing := slices.ContainsFunc(results, func(r *result) bool { return r.Lost > 0 })
 		rest := time.Since(resting)
-		if rest >= quiet && !missing || rest >= c.patience || time.Since(begin) > 15*time.Minute {
+		if late := time.Since(begin) > 15*time.Minute; rest >= quiet && !missing || rest >= c.patience || late {
+			if late {
+				c.fail("the count of stored entries did not come to rest")
+			}
+			c.save("rows.json", rows)
+			c.save("expected.json", c.expect)
+			c.runs = append(c.runs, c)
 			return results
 		}
 	}
 }
 
-func (c *run) judge(expect map[string]map[string]string, written map[string]map[string]ledger.Written, rows []shownRow) []*result {
+// save keeps one side of the comparison beside the copied log files.
+func (c *run) save(name string, data any) {
+	check(os.WriteFile(filepath.Join(c.work, "written", c.name, name), must(json.MarshalIndent(data, "", " ")), 0o600))
+}
+
+func (c *run) judge(rows []shownRow) []*result {
 	bySource := map[string][]ledger.Row{}
 	for i := range rows {
 		row := &rows[i]
-		bySource[row.source] = append(bySource[row.source], row.Row)
+		bySource[row.Source] = append(bySource[row.Source], row.Row)
 	}
-	out := make([]*result, 0, len(expect))
-	for _, name := range slices.Sorted(maps.Keys(expect)) {
-		src, levels := c.platform.Sources[name], expect[name]
+	out := make([]*result, 0, len(c.expect))
+	for _, name := range slices.Sorted(maps.Keys(c.expect)) {
+		src, levels := c.platform.Sources[name], c.expect[name]
 		var caused []ledger.Caused
 		for _, id := range slices.Sorted(maps.Keys(levels)) {
 			caused = append(caused, ledger.Caused{ID: id})
 		}
 		problems := map[string]string{}
-		res := ledger.Compare(caused, written[name], bySource[name], ledger.Options{
+		res := ledger.Compare(caused, c.written[name], bySource[name], ledger.Options{
 			Background: true,
 			Same: func(id, text string, row *ledger.Row) bool {
 				problem := c.problem(src, levels[id], c.requests[id], text, row)
@@ -267,6 +300,10 @@ func (c *run) judge(expect map[string]map[string]string, written map[string]map[
 		for _, problem := range slices.Sorted(maps.Keys(problems)) {
 			r.Notes = append(r.Notes, problems[problem]+": "+problem)
 		}
+		if r.Written > r.Caused {
+			r.Notes = append(r.Notes, fmt.Sprintf("%d entries stand more than once in the log, their text was not compared", r.Written-r.Caused))
+			r.Failed = true
+		}
 		out = append(out, r)
 	}
 	return out
@@ -276,11 +313,16 @@ func (c *run) judge(expect map[string]map[string]string, written map[string]map[
 func (c *run) problem(src *source, level string, req *request, text string, row *ledger.Row) string {
 	known := src.head.MatchString(text)
 	head := src.head
-	if !known {
+	if !known && level == "unknown" { // a line in no known format is stored as it stands
 		head = anything
 	}
 	if problem := ledger.SameShown(text, head, row, ledger.PersonalData(c.platform.Personal...)); problem != "" {
 		return problem
+	}
+	for _, personal := range c.platform.Personal {
+		if strings.Contains(strings.Join(append(row.Extra, row.Message), "\n"), personal) {
+			return fmt.Sprintf("personal data is not masked: %q", personal)
+		}
 	}
 	if row.Level != level {
 		return fmt.Sprintf("level %s instead of %s", row.Level, level)
@@ -317,20 +359,29 @@ func (c *run) problem(src *source, level string, req *request, text string, row 
 func (d *driver) runCase(tc testCase) {
 	log.Printf("%s: %s", tc.name, tc.what)
 	begin := time.Now()
-	c := &run{driver: d, name: tc.name, patience: time.Minute, requests: map[string]*request{}}
+	c := &run{driver: d, name: tc.name, patience: time.Minute, requests: map[string]*request{}, omit: map[string]bool{}}
 	var results []*result
 	func() {
 		defer func() {
 			if p := recover(); p != nil {
-				c.note("the case broke: %v", p)
+				c.fail("the case broke: %v", p)
+				c.triggers.Wait()
+				if err := d.blazelog.startAgent(); err != nil { // the case may have stopped it
+					c.note("%v", err)
+				}
 			}
 		}()
 		tc.run(c)
 		results = c.compare()
 	}()
 	if len(results) == 0 || len(c.notes) > 0 {
-		results = append(results, &result{Case: tc.name, Notes: c.notes})
+		results = append(results, &result{Case: tc.name, Notes: c.notes, Failed: c.failed})
 	}
+	d.add(results)
+	log.Printf("  %s took %s", tc.name, time.Since(begin).Round(time.Second))
+}
+
+func (d *driver) add(results []*result) {
 	for _, r := range results {
 		if r.Source != "" {
 			log.Printf("  %-14s caused %d written %d read %d lost %d doubled %d damaged %d %s", r.Source, r.Caused, r.Written, r.Read, r.Lost, r.Doubled, r.Damaged, r.Example)
@@ -339,6 +390,5 @@ func (d *driver) runCase(tc testCase) {
 			log.Printf("    %.400s", note)
 		}
 	}
-	log.Printf("  %s took %s", tc.name, time.Since(begin).Round(time.Second))
 	d.results = append(d.results, results...)
 }

@@ -62,8 +62,11 @@ func startShop(p *platform, version, name, downloads string, port int, subnet st
 }
 
 func download(url, to string) error {
-	if _, err := os.Stat(to); err == nil || url == "" {
-		return err
+	if url == "" {
+		return nil
+	}
+	if _, err := os.Stat(to); err == nil {
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 		return err
@@ -111,7 +114,7 @@ func (s *shop) get(path string) (int, error) {
 
 // facts returns the notes of the trigger by ID.
 func (s *shop) facts() (map[string]fact, error) {
-	text, err := s.sh("shop", "touch /state/caused.jsonl; cat /state/caused.jsonl")
+	text, err := s.sh("shop", "[ ! -f /state/caused.jsonl ] || cat /state/caused.jsonl")
 	if err != nil {
 		return nil, err
 	}

@@ -77,4 +77,4 @@ kinds:
 apache_error_levels: {fatal: error, warning: warning, error: info, unknown: info}
 
 # Texts the trigger uses as personal data; masking them is right.
-personal: ["600 100 200", "tel. 600 100 200"]
+personal: ["600 100 200", "jan.kowalski@example.com", "anna.nowak@example.com"]

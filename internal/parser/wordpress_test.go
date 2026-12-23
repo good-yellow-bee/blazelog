@@ -841,6 +841,10 @@ func TestPHPLocation(t *testing.T) {
 		{`Uncaught Exception: x in C:\my shop\a.php:3`, `C:\my shop\a.php`, "3"},
 		{"cannot read in /srv/a.txt, failed in /srv/my shop/b.php:4", "/srv/my shop/b.php", "4"},
 		{"no place in this text.php", "", ""},
+		{"no stock in /srv/data for the item, see b.php:3", "", ""},
+		{"Uncaught Exception: cannot read in /srv/old.php:8 in /srv/my shop/a.php:3", "/srv/my shop/a.php", "3"},
+		{"Too few arguments to function f(), 0 passed in /srv/b.php on line 5 and exactly 1 expected in /srv/a.php:9", "/srv/a.php", "9"},
+		{"Undefined variable $x in /srv/a.php on line 7, referer: http://localhost/", "/srv/a.php", "7"},
 		{"stock in the shop index.php:3", "", ""},
 	}
 	for _, tt := range tests {

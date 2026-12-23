@@ -23,9 +23,9 @@ var (
 
 	phpInLine = regexp.MustCompile(` in (\S+\.php) on line (\d+)`)
 	phpColon  = regexp.MustCompile(` in (\S+\.php):(\d+)`)
-	// The same for a whole path with spaces in it. The greedy start finds the last " in /".
-	phpSpaceInLine = regexp.MustCompile(`^.* in ((?:/|[A-Za-z]:\\).*?\.php) on line (\d+)`)
-	phpSpaceColon  = regexp.MustCompile(`^.* in ((?:/|[A-Za-z]:\\).*?\.php):(\d+)`)
+	// PHP writes the place at the end of the line; places before it belong to the text. A path may
+	// have spaces in its folders. The greedy start finds the last " in /".
+	phpEnd = regexp.MustCompile(`^.* in ((?:/|[A-Za-z]:\\)(?:.*[/\\])?\S+\.php)(?::| on line )(\d+)\s*$`)
 
 	fpmLevel = regexp.MustCompile(`^(DEBUG|NOTICE|WARNING|ERROR|ALERT): (.*)$`)
 	// fpmCaller is what log_level = debug puts before a text: "pid 8, fpm_init(), line 83: "
@@ -94,10 +94,10 @@ func parsePHPLevel(message string) (models.LogLevel, string) {
 	return models.LevelUnknown, message
 }
 
-// setPHPLocation stores the first "in file.php on line 12" or "in file.php:12" of the lines.
+// setPHPLocation stores the place of the first line that names one, "in file.php on line 12" or "in file.php:12".
 func setPHPLocation(entry *models.LogEntry, lines []string) {
 	for _, line := range lines {
-		for _, regex := range []*regexp.Regexp{phpInLine, phpColon, phpSpaceInLine, phpSpaceColon} {
+		for _, regex := range []*regexp.Regexp{phpEnd, phpInLine, phpColon} {
 			if m := regex.FindStringSubmatch(line); m != nil {
 				entry.SetField("php_file", m[1])
 				entry.SetField("php_line", m[2])

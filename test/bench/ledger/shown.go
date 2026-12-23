@@ -6,44 +6,57 @@ import (
 	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-// Masked is one text that the agent replaced with a placeholder.
-type Masked struct{ Placeholder, Original string }
+// Masked is one text that the agent replaced with a placeholder, with what stands around it in its line.
+type Masked struct{ Placeholder, Original, Before, After string }
 
 var (
 	placeholder  = regexp.MustCompile(`\[(?:email|ip|token|secret|card|name|address|phone|order|query)\]`)
-	emailPattern = regexp.MustCompile(`^[^\s@]+@[^\s@]+$`)
-	orderPattern = regexp.MustCompile(`^[\d-]+$`)
+	emailPattern = regexp.MustCompile(`^[^\s@/\\:]+@[\w-]+(\.[\w-]+)+$`)
+	numberOnly   = regexp.MustCompile(`^[\d-]+$`)
+	orderBefore  = regexp.MustCompile(`(?i)\b(order|order_id|zam[óo]wieni[ea])["\s:=#]*$`)
+	queryBefore  = regexp.MustCompile(`[?&][\w.%\[\]-]+=$`)
+	wordAtEnd    = regexp.MustCompile(`[\pL\d_]$`)
+	wordAtBegin  = regexp.MustCompile(`^[\pL\d_]`)
 )
 
 // maxMasked is the longest text one placeholder may stand for.
 const maxMasked = 300
 
-// PersonalData returns a judge for masked texts: an e-mail or IP address, the number of an order and the
-// values in the query of a web address may be masked, and any text that the trigger planted as personal data.
+// PersonalData returns a judge for masked texts: an e-mail or IP address, a number behind the word order
+// and the values in the query of a web address may be masked, and any text planted as personal data.
 func PersonalData(planted ...string) func(Masked) bool {
 	return func(m Masked) bool {
 		switch m.Placeholder {
 		case "[email]":
 			return emailPattern.MatchString(m.Original)
 		case "[ip]":
+			if wordAtEnd.MatchString(m.Before) || wordAtBegin.MatchString(m.After) {
+				return false
+			}
 			host, _, err := net.SplitHostPort(m.Original)
-			return net.ParseIP(m.Original) != nil || err == nil && net.ParseIP(host) != nil
+			return isAddress(m.Original) || err == nil && isAddress(host)
 		case "[order]":
-			return orderPattern.MatchString(m.Original)
-		case "[query]": // every value in the query of an address
-			return !strings.ContainsAny(m.Original, "?& ")
+			return numberOnly.MatchString(m.Original) && orderBefore.MatchString(m.Before)
+		case "[query]":
+			return queryBefore.MatchString(m.Before) && !strings.ContainsAny(m.Original, "?& ")
 		}
 		return slices.Contains(planted, m.Original)
 	}
 }
 
+// isAddress reports an IP address. The short IPv6 forms look like PHP, as "Cafe::add" does.
+func isAddress(text string) bool {
+	return net.ParseIP(text) != nil && (strings.Contains(text, ".") || strings.Count(text, ":") > 2 || text == "::1")
+}
+
 // SameShown compares a written entry with the one the API returns, which has no raw text: message,
 // trace and context together must hold the whole entry behind head, with nothing left out or added.
-// It returns what differs, or nothing.
+// Of an access log entry only the message is compared. It returns what differs, or nothing.
 func SameShown(written string, head *regexp.Regexp, row *Row, personal func(Masked) bool) string {
 	text := written
 	if row.Type == "apache" {
@@ -69,6 +82,9 @@ func SameShown(written string, head *regexp.Regexp, row *Row, personal func(Mask
 	match(text, at[1], message, personal, func(end int) bool {
 		if cut {
 			problem = checkCut(row.Message, len(written), len(text)-end)
+			if problem == "" && row.Trace != "" {
+				problem = "a trace behind a message that was cut"
+			}
 		} else {
 			problem = sameRest(text, end, len(written), row, personal)
 		}
@@ -80,12 +96,13 @@ func SameShown(written string, head *regexp.Regexp, row *Row, personal func(Mask
 // sameRest checks what follows the message: the trace, then the context of WooCommerce.
 func sameRest(text string, from, size int, row *Row, personal func(Masked) bool) string {
 	trace, cut := cutMark(row.Trace)
-	if trace == "" {
+	context, _ := row.Fields["context"].(map[string]any)
+	frames, _ := context["backtrace"].([]any)
+	if trace == joinFrames(frames) {
 		return sameContext(text[from:], size, row, personal)
 	}
-	context, _ := row.Fields["context"].(map[string]any)
-	if frames, ok := context["backtrace"].([]any); ok && trace == joinFrames(frames) {
-		return sameContext(text[from:], size, row, personal)
+	if trace == "" {
+		return "the trace is missing"
 	}
 	problem := "the trace differs from the log"
 	if !strings.HasPrefix(text[from:], "\n") {
@@ -108,6 +125,9 @@ func sameRest(text string, from, size int, row *Row, personal func(Masked) bool)
 func sameContext(rest string, size int, row *Row, personal func(Masked) bool) string {
 	rest = strings.TrimRight(rest, " \t\r\n")
 	if rest == "" {
+		if row.Fields["context"] != nil || row.Fields["context_text"] != nil {
+			return "a context that is not in the log"
+		}
 		return ""
 	}
 	written, ok := strings.CutPrefix(rest, " CONTEXT: ")
@@ -143,7 +163,11 @@ func sameValue(path string, want, got any, personal func(Masked) bool) string {
 			return path + " differs from the log"
 		}
 		for key, value := range want {
-			if problem := sameValue(path+"."+key, value, have[key], personal); problem != "" {
+			stored, ok := have[key]
+			if !ok {
+				return path + "." + key + " is missing"
+			}
+			if problem := sameValue(path+"."+key, value, stored, personal); problem != "" {
 				return problem
 			}
 		}
@@ -164,8 +188,15 @@ func sameValue(path string, want, got any, personal func(Masked) bool) string {
 		return ""
 	}
 	original := fmt.Sprint(want)
-	if stored, ok := got.(string); ok &&
-		match(original, 0, stored, personal, func(end int) bool { return end == len(original) }) {
+	if number, ok := want.(float64); ok {
+		original = strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	inside := func(m Masked) bool {
+		m.Before = path + ": " + m.Before
+		return personal(m)
+	}
+	if stored, ok := got.(string); ok && placeholder.MatchString(stored) &&
+		match(original, 0, stored, inside, func(end int) bool { return end == len(original) }) {
 		return ""
 	}
 	return fmt.Sprintf("%s is %.80q instead of %.80q", path, fmt.Sprint(got), original)
@@ -186,6 +217,9 @@ func joinFrames(frames []any) string {
 func checkCut(stored string, size, missing int) string {
 	if size <= maxText {
 		return "cut although it is short"
+	}
+	if len(stored) < maxText/2 {
+		return "cut much shorter than needed"
 	}
 	mark := markPattern.FindString(stored)
 	var left int
@@ -227,7 +261,7 @@ func match(text string, from int, stored string, personal func(Masked) bool, don
 		if end < len(text) && !utf8.RuneStart(text[end]) || !strings.HasPrefix(text[end:], literal) {
 			continue
 		}
-		if personal(Masked{stored[at[0]:at[1]], text[from:end]}) && match(text, end, rest, personal, done) {
+		if personal(Masked{stored[at[0]:at[1]], text[from:end], text[max(0, from-maxMasked):from], text[end:min(len(text), end+utf8.UTFMax)]}) && match(text, end, rest, personal, done) {
 			return true
 		}
 	}

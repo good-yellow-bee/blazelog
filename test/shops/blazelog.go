@@ -190,7 +190,7 @@ func decode(resp *http.Response, data any) error {
 type window struct{ from, to time.Time }
 
 type shownRow struct {
-	source string
+	Source string
 	ledger.Row
 }
 

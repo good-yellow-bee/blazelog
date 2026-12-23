@@ -9,8 +9,14 @@ A real shop writes errors, an install of BlazeLog made with the steps of
 
 Lost, doubled and damaged count as in the [test bench](../bench/README.md), which has the many small
 cases with a log writer. Here an entry is damaged when any of this differs from the log: message,
-trace, context, level, type, time, file and line. Masking is on, so a placeholder is right where
-personal data stood, and damage where a class name, a path or a number did.
+trace, context, level, type, time, and file and line where the source has `place` in `platform.yaml`.
+Of an access log only message, level, type and time are compared. Masking is on: a placeholder is right
+where personal data stood, and damage where a class name, a path or a number did.
+
+At the end an audit waits longer than the agent needs to send something again, judges all cases once
+more and compares the number of all entries in each log with the number of stored ones ("all entries"),
+so that late copies and torn pieces without an ID are found too. T4-line and T11 run after it: they
+tear entries or start a new agent.
 
 ## Run
 
@@ -25,7 +31,8 @@ go run ./test/shops -keep -only T2 woocommerce 7.2        # leaves everything ru
 The report, the copied log files and the logs of agent, server and shop are in
 `build/shops/<time>-<platform>-<version>/`. Every port is on 127.0.0.1 (`-port`), the networks have
 fixed addresses (`-subnet`), and all names begin with `-prefix`. The exit code is 1 when anything was
-lost, doubled or damaged, or when a caused error never reached the log.
+lost, doubled or damaged, when a caused error never reached the log, or when a case did not do what
+it is there for.
 
 Read more often than written, together with "not logged", means that the shop itself removed a file
 after the agent had read it.
@@ -66,6 +73,6 @@ Make a folder with:
   path since masking hides the values of a query.
 
 `/state/clock` holds the seconds by which the shop's clock is moved (T7, T14); `clock.c` does that for
-every program in the container.
+the web server and PHP in it, not for commands started with `docker compose exec`.
 
 Only invented data and throwaway shops: this repository is public.
