@@ -4,23 +4,7 @@
 # line out in the same change.
 
 # Stops of the agent
-agent-kill-early-in-resend    lost doubled # depends on the moment
-agent-kill-late-in-resend     lost doubled # depends on the moment
-agent-buffer-cut              lost-all
-agent-start-before-server     lost
-
-# Stops of the server, the database and the network
-server-stop-quiet             lost-all
-server-stop-outage            lost
-server-kill-outage            lost
-server-kill-during-resend     lost
-database-outage-long          lost
-database-outage-server-stop   lost-all
-network-cut                   lost
-agent-batch-500               lost-all
-
-# Content of the lines
-many-lines-50k                lost
+agent-buffer-cut              lost # cuts bytes that were synced, which no crash does
 
 # Entries of one line
 one-line-prestashop-iso-time  damaged
@@ -29,9 +13,3 @@ one-line-prestashop-iso-time  damaged
 time-prestashop-local         damaged
 time-wordpress-short-name     damaged
 time-wordpress-zone-name      damaged
-
-# Full part
-server-stop-60s               lost
-server-kill-60s               lost
-database-outage-60s-heavy     lost
-network-silent-5min           lost

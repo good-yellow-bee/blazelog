@@ -200,12 +200,11 @@ var cases = []testCase{
 	}},
 	{"agent-kill-midstream", false, func(e *env) {
 		w := e.file("magento")
-		e.agent.flush = "60s" // the last half batch is then surely unsent
 		e.up()
-		w.burst(250)
+		w.burst(200)
 		e.waitStored(200)
-		e.stop(e.agent.proc, syscall.SIGKILL)
-		e.agent.flush = ""
+		w.burst(50)
+		e.stop(e.agent.proc, syscall.SIGKILL) // the last lines may be read, on disk or sent, but not stored
 		e.startAgent()
 	}},
 	{"agent-kill-early-in-resend", false, func(e *env) { e.killDuringResend(3000) }},
