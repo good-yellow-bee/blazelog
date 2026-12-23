@@ -16,9 +16,11 @@ import (
 // Every platform folder must load and name types the agent knows.
 func TestPlatforms(t *testing.T) {
 	files, err := filepath.Glob("*/platform.yaml")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no platforms: %v", err)
+	nested, nestedErr := filepath.Glob("*/*/platform.yaml")
+	if err != nil || nestedErr != nil || len(files) == 0 || len(nested) == 0 {
+		t.Fatalf("no platforms: %v, %v", err, nestedErr)
 	}
+	files = append(files, nested...)
 	for _, file := range files {
 		p, err := loadPlatform(filepath.Dir(file))
 		if err != nil {
@@ -63,6 +65,87 @@ func TestLevels(t *testing.T) {
 		if got := p.levels(tt.kind, tt.to); !maps.Equal(got, tt.want) {
 			t.Errorf("%s to %q: got %v, want %v", tt.kind, tt.to, got, tt.want)
 		}
+	}
+}
+
+// PHP-FPM wraps each line of a message by itself.
+func TestWrappedSource(t *testing.T) {
+	p, err := loadPlatform("web/nginx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrap := `[01-Jul-2026 12:00:00] WARNING: [pool quiet] child 7 said into stderr: "`
+	text := wrap + `NOTICE: PHP message: PHP Fatal error:  Uncaught A: x"` + "\n" + wrap + `say "no""`
+	want := `[01-Jul-2026 12:00:00] WARNING: [pool quiet] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught A: x` +
+		"\n" + `say "no"`
+	if got, err := p.Sources["fpm"].unwrap(text); err != nil || got != want {
+		t.Errorf("got %q, %v, want %q", got, err, want)
+	}
+	for _, other := range []string{strings.Replace(wrap, "child 7", "child 8", 1), strings.Replace(wrap, "12:00:00", "13:00:00", 1)} {
+		if _, err := p.Sources["fpm"].unwrap(text + "\n" + other + `#1"`); err == nil {
+			t.Errorf("a line after %q passed", other)
+		}
+	}
+	levels := map[string]string{"fpm": "info"}
+	if got := p.levels("text", "fpm"); !maps.Equal(got, levels) {
+		t.Errorf("levels: got %v, want %v", got, levels)
+	}
+}
+
+func TestNginxErrorLevelsAndExceptionPlace(t *testing.T) {
+	dir := t.TempDir()
+	doc := `
+sources:
+  sw:
+    type: shopware
+    path: /var/log/prod-*.log
+    files: /var/log/prod-*.log*
+    head: '^\[(?P<time>[^\]]+)\] [\w.-]+\.\w+: '
+    layout: "2006-01-02T15:04:05.000000Z07:00"
+    place: true
+  ng:
+    type: nginx-error
+    path: /logs/nginx/error.log
+    files: /logs/nginx/error.log*
+    timezone: Europe/Warsaw
+    head: '^(?P<time>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[\w+\] \d+#\d+: (?:\*\d+ )?'
+    layout: "2006/01/02 15:04:05"
+    levels: {fatal: error}
+outputs: {"": sw, nginx: ng}
+kinds:
+  exception: {output: fatal}
+`
+	if err := os.WriteFile(filepath.Join(dir, "platform.yaml"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadPlatform(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := p.levels("exception", "nginx"), map[string]string{"ng": "error"}; !maps.Equal(got, want) {
+		t.Errorf("nginx levels: got %v, want %v", got, want)
+	}
+	at := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	text := `[2026-07-01T10:00:00.000000+00:00] request.CRITICAL: Uncaught RuntimeException: x {"exception":"[object] (RuntimeException(code: 0): x at /srv/a.php:7)"} []`
+	row := &ledger.Row{
+		Type:    "shopware",
+		Level:   "fatal",
+		Time:    at,
+		Message: "Uncaught RuntimeException: x",
+		Fields: map[string]any{
+			"context":        map[string]any{"exception": "[object] (RuntimeException(code: 0): x at /srv/a.php:7)"},
+			"exception_file": "/srv/a.php",
+			"exception_line": float64(7),
+		},
+	}
+	c := &run{driver: &driver{platform: p}}
+	f := fact{Time: at.Unix(), Class: "RuntimeException", File: "/srv/a.php", Line: 7}
+	if got := c.problem(p.Sources["sw"], "fatal", &request{fact: f}, text, row); got != "" {
+		t.Errorf("unexpected problem: %s", got)
+	}
+	f.Line = 8
+	if got := c.problem(p.Sources["sw"], "fatal", &request{fact: f}, text, row); got != "place /srv/a.php:7 instead of /srv/a.php:8" {
+		t.Errorf("wrong place error: %q", got)
 	}
 }
 
@@ -160,6 +243,10 @@ kinds:
 		{"plain without trigger", base + "  plain: {output: fatal}\n", "trigger.plain"},
 		{"unknown skip case", base + "skip:\n  T99: reason\n", "unknown case"},
 		{"empty skip reason", base + "skip:\n  T7: \"  \"\n", "non-empty reason"},
+		{"down without outage", base + "  down: {app: fatal}\n", "trigger.outage"},
+		{"outage without start", base + "  down: {app: fatal}\ntrigger:\n  outage: {service: a, stop: [x]}\n", "trigger.outage"},
+		{"bad wrapped", strings.Replace(base, "  glob:", "    wrapped: '('\n  glob:", 1), "wrapped of app"},
+		{"wrapped without group", strings.Replace(base, "  glob:", "    wrapped: x\n  glob:", 1), "no group time"},
 		{"unknown yaml key", base + "cases:\n  t_15: [exception]\n", "not found"},
 		{"both layout and layouts", "sources:\n  app:\n    type: php\n    path: /a.log\n    head: '^(?P<time>\\S+) '\n    layout: '2006-01-02'\n    layouts: ['2006-01-02']\noutputs: {\"\": app}\nkinds:\n  exception: {output: fatal}\n", "both layout and layouts"},
 		{"missing layout", "sources:\n  app:\n    type: php\n    path: /a.log\n    head: '^(?P<time>\\S+) '\noutputs: {\"\": app}\nkinds:\n  exception: {output: fatal}\n", "has no layout"},

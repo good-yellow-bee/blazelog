@@ -18,17 +18,17 @@ import (
 
 // Mock repositories
 type mockProjectRepository struct {
-	projects         []*models.Project
-	members          []*models.ProjectMember
-	getByIDError     error
-	getByNameError   error
-	createError      error
-	updateError      error
-	deleteError      error
-	listError        error
-	addUserError     error
-	removeUserError  error
-	getMembersError  error
+	projects        []*models.Project
+	members         []*models.ProjectMember
+	getByIDError    error
+	getByNameError  error
+	createError     error
+	updateError     error
+	deleteError     error
+	listError       error
+	addUserError    error
+	removeUserError error
+	getMembersError error
 }
 
 func (m *mockProjectRepository) Create(ctx context.Context, project *models.Project) error {
@@ -163,6 +163,10 @@ func (m *mockUserRepository) Update(ctx context.Context, user *models.User) erro
 	return nil
 }
 
+func (m *mockUserRepository) UpdatePassword(ctx context.Context, id, passwordHash string) error {
+	return nil
+}
+
 func (m *mockUserRepository) Delete(ctx context.Context, id string) error {
 	return nil
 }
@@ -180,17 +184,17 @@ type mockStorage struct {
 	userRepo    *mockUserRepository
 }
 
-func (m *mockStorage) Open() error                        { return nil }
-func (m *mockStorage) Close() error                       { return nil }
-func (m *mockStorage) Migrate() error                     { return nil }
-func (m *mockStorage) EnsureAdminUser() error             { return nil }
-func (m *mockStorage) Users() storage.UserRepository      { return m.userRepo }
-func (m *mockStorage) Projects() storage.ProjectRepository { return m.projectRepo }
-func (m *mockStorage) Alerts() storage.AlertRepository     { return nil }
-func (m *mockStorage) Connections() storage.ConnectionRepository { return nil }
-func (m *mockStorage) Tokens() storage.TokenRepository     { return nil }
+func (m *mockStorage) Open() error                                  { return nil }
+func (m *mockStorage) Close() error                                 { return nil }
+func (m *mockStorage) Migrate() error                               { return nil }
+func (m *mockStorage) EnsureAdminUser() error                       { return nil }
+func (m *mockStorage) Users() storage.UserRepository                { return m.userRepo }
+func (m *mockStorage) Projects() storage.ProjectRepository          { return m.projectRepo }
+func (m *mockStorage) Alerts() storage.AlertRepository              { return nil }
+func (m *mockStorage) Connections() storage.ConnectionRepository    { return nil }
+func (m *mockStorage) Tokens() storage.TokenRepository              { return nil }
 func (m *mockStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
-func (m *mockStorage) Agents() storage.AgentRepository { return nil }
+func (m *mockStorage) Agents() storage.AgentRepository              { return nil }
 
 func newMockStorage() (*mockStorage, *mockProjectRepository, *mockUserRepository) {
 	projectRepo := &mockProjectRepository{}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"log"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ func TestServerIntegration(t *testing.T) {
 	cfg := &Config{
 		GRPCAddress: addr,
 		Agents:      newFakeAgents("shop-a"),
+		LogBuffer:   storingBuffer{},
 		Verbose:     true,
 	}
 	srv, err := New(cfg)
@@ -213,12 +215,21 @@ func TestProcessor_DoesNotPrintEntriesToConsole(t *testing.T) {
 				{Timestamp: timestamppb.Now(), Level: blazelogv1.LogLevel_LOG_LEVEL_FATAL, Message: "fatal secret-marker", Source: "nginx"},
 			},
 		}
-		if err := <-processor.ProcessBatch(batch); err != nil {
-			t.Fatalf("ProcessBatch(verbose=%v): %v", verbose, err)
-		}
+		<-processor.ProcessBatch(batch)
 	}
 
-	if buf.Len() > 0 {
+	if strings.Contains(buf.String(), "secret-marker") {
 		t.Errorf("server printed log entries to console: %q", buf.String())
 	}
 }
+
+// storingBuffer stores every batch at once.
+type storingBuffer struct{}
+
+func (storingBuffer) AddBatch([]*LogRecord) <-chan error {
+	done := make(chan error, 1)
+	done <- nil
+	return done
+}
+
+func (storingBuffer) Close() error { return nil }

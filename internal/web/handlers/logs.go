@@ -376,6 +376,14 @@ func (h *Handler) queryError(ctx context.Context, w http.ResponseWriter, err err
 		http.Error(w, "query needs too much memory, choose a shorter time range", http.StatusBadRequest)
 		return
 	}
+	if errors.Is(err, storage.ErrSearchText) || errors.Is(err, storage.ErrLogID) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, storage.ErrFilter) {
+		http.Error(w, storage.ErrFilter.Error(), http.StatusBadRequest)
+		return
+	}
 	if !storage.Reachable(ctx, h.logStorage) {
 		logStorageError(w, "Log storage cannot be reached. Try again later.")
 		return
@@ -616,6 +624,11 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := storage.CheckSearchText(baseFilter.MessageContains, baseFilter.SearchMode); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	// Set SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -650,11 +663,43 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
-			// Query new logs
+			// Query new logs with refreshed account and project access
 			filter := *baseFilter
 			filter.StartTime = position.Timestamp
 			filter.After = &position
 			filter.EndTime = time.Now()
+			if h.storage != nil {
+				role := models.ParseRole(sess.Role)
+				if h.storage.Users() != nil {
+					user, userErr := h.storage.Users().GetByID(ctx, sess.UserID)
+					if userErr != nil {
+						log.Printf("streaming logs user lookup error: %v", userErr)
+						fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"access_error\"}\n\n")
+						flusher.Flush()
+						return
+					}
+					if user == nil || user.Role != role || (user.TokenVersion > 0 && sess.TokenVersion != user.TokenVersion) {
+						fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"unauthorized\"}\n\n")
+						flusher.Flush()
+						return
+					}
+				}
+				access, accErr := middleware.GetProjectAccess(ctx, sess.UserID, role, h.storage)
+				if accErr != nil {
+					log.Printf("streaming logs project access error: %v", accErr)
+					fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"access_error\"}\n\n")
+					flusher.Flush()
+					return
+				}
+				filter.ProjectID = ""
+				filter.ProjectIDs = nil
+				filter.IncludeUnassigned = false
+				if err := access.ApplyToLogFilter(&filter, projectID); err != nil {
+					fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"forbidden\"}\n\n")
+					flusher.Flush()
+					return
+				}
+			}
 
 			result, err := h.logStorage.Logs().Query(ctx, &filter)
 			if err != nil {

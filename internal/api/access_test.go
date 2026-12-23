@@ -209,6 +209,7 @@ func newAccessFixture(t *testing.T) *accessFixture {
 	for _, p := range []*models.Project{
 		{ID: "proj-a", Name: "project-a", Description: "Project A", CreatedAt: now, UpdatedAt: now},
 		{ID: "proj-b", Name: "project-b", Description: "Project B", CreatedAt: now, UpdatedAt: now},
+		{ID: "proj-empty", Name: "project-empty", Description: "Project without logs", CreatedAt: now, UpdatedAt: now},
 	} {
 		if err := store.Projects().Create(ctx, p); err != nil {
 			t.Fatalf("create project %s: %v", p.ID, err)
@@ -218,14 +219,19 @@ func newAccessFixture(t *testing.T) *accessFixture {
 	// Seed users
 	uAdmin := createTestUser(t, store, "admin-u", "ValidPassword123!", models.RoleAdmin)
 	uOpA := createTestUser(t, store, "op-a", "ValidPassword123!", models.RoleOperator)
+	uOpNone := createTestUser(t, store, "op-none", "ValidPassword123!", models.RoleOperator)
 	uViewerA := createTestUser(t, store, "viewer-a", "ValidPassword123!", models.RoleViewer)
 	uViewerNone := createTestUser(t, store, "viewer-none", "ValidPassword123!", models.RoleViewer)
+	uViewerEmpty := createTestUser(t, store, "viewer-empty", "ValidPassword123!", models.RoleViewer)
 
 	if err := store.Projects().AddUser(ctx, "proj-a", uOpA.ID, models.RoleOperator); err != nil {
 		t.Fatalf("add op-a to proj-a: %v", err)
 	}
 	if err := store.Projects().AddUser(ctx, "proj-a", uViewerA.ID, models.RoleViewer); err != nil {
 		t.Fatalf("add viewer-a to proj-a: %v", err)
+	}
+	if err := store.Projects().AddUser(ctx, "proj-empty", uViewerEmpty.ID, models.RoleViewer); err != nil {
+		t.Fatalf("add viewer-empty to proj-empty: %v", err)
 	}
 
 	// Seed connections
@@ -260,10 +266,12 @@ func newAccessFixture(t *testing.T) *accessFixture {
 
 	jwtSvc := auth.NewJWTService(jwtSecret, 15*time.Minute)
 	usersMap := map[string]*models.User{
-		"admin":       uAdmin,
-		"op-a":        uOpA,
-		"viewer-a":    uViewerA,
-		"viewer-none": uViewerNone,
+		"admin":        uAdmin,
+		"op-a":         uOpA,
+		"op-none":      uOpNone,
+		"viewer-a":     uViewerA,
+		"viewer-none":  uViewerNone,
+		"viewer-empty": uViewerEmpty,
 	}
 	tokens := make(map[string]string, len(usersMap))
 	for k, u := range usersMap {
@@ -311,23 +319,27 @@ func TestAccess_APILogsList(t *testing.T) {
 	start := url.QueryEscape(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339))
 
 	tests := []struct {
-		name       string
-		actor      string
-		query      string
-		wantStatus int
-		wantIDs    []string
+		name          string
+		actor         string
+		query         string
+		wantStatus    int
+		wantErrorCode string
+		wantIDs       []string
 	}{
-		{"unauthenticated", "", "", http.StatusUnauthorized, nil},
-		{"admin all logs", "admin", "", http.StatusOK, []string{"log-a", "log-b", "log-u"}},
-		{"admin project b", "admin", "&project_id=proj-b", http.StatusOK, []string{"log-b"}},
-		{"operator-a default includes assigned and unassigned", "op-a", "", http.StatusOK, []string{"log-a", "log-u"}},
-		{"operator-a project a", "op-a", "&project_id=proj-a", http.StatusOK, []string{"log-a"}},
-		{"operator-a project b denied", "op-a", "&project_id=proj-b", http.StatusForbidden, nil},
-		{"viewer-a default sees project a only", "viewer-a", "", http.StatusOK, []string{"log-a"}},
-		{"viewer-a project a", "viewer-a", "&project_id=proj-a", http.StatusOK, []string{"log-a"}},
-		{"viewer-a project b denied", "viewer-a", "&project_id=proj-b", http.StatusForbidden, nil},
-		{"viewer-none default sees unassigned only", "viewer-none", "", http.StatusOK, []string{"log-u"}},
-		{"viewer-none project a denied", "viewer-none", "&project_id=proj-a", http.StatusForbidden, nil},
+		{"unauthenticated", "", "", http.StatusUnauthorized, "UNAUTHORIZED", nil},
+		{"admin all logs", "admin", "", http.StatusOK, "", []string{"log-a", "log-b", "log-u"}},
+		{"admin project b", "admin", "&project_id=proj-b", http.StatusOK, "", []string{"log-b"}},
+		{"operator-a default sees only project a", "op-a", "", http.StatusOK, "", []string{"log-a"}},
+		{"operator-a project a", "op-a", "&project_id=proj-a", http.StatusOK, "", []string{"log-a"}},
+		{"operator-a project b denied", "op-a", "&project_id=proj-b", http.StatusForbidden, "FORBIDDEN", nil},
+		{"operator-none default returns no_project_access", "op-none", "", http.StatusForbidden, "no_project_access", nil},
+		{"operator-none project a denied", "op-none", "&project_id=proj-a", http.StatusForbidden, "FORBIDDEN", nil},
+		{"viewer-a default sees project a only", "viewer-a", "", http.StatusOK, "", []string{"log-a"}},
+		{"viewer-a project a", "viewer-a", "&project_id=proj-a", http.StatusOK, "", []string{"log-a"}},
+		{"viewer-a project b denied", "viewer-a", "&project_id=proj-b", http.StatusForbidden, "FORBIDDEN", nil},
+		{"viewer-none default returns no_project_access", "viewer-none", "", http.StatusForbidden, "no_project_access", nil},
+		{"viewer-none project a denied", "viewer-none", "&project_id=proj-a", http.StatusForbidden, "FORBIDDEN", nil},
+		{"viewer with empty project returns 200 empty list", "viewer-empty", "", http.StatusOK, "", []string{}},
 	}
 
 	for _, tt := range tests {
@@ -337,6 +349,19 @@ func TestAccess_APILogsList(t *testing.T) {
 				t.Fatalf("status = %d, want %d; body: %s", rec.Code, tt.wantStatus, rec.Body.String())
 			}
 			if tt.wantStatus != http.StatusOK {
+				if tt.wantErrorCode != "" {
+					var errResp struct {
+						Error struct {
+							Code string `json:"code"`
+						} `json:"error"`
+					}
+					if err := json.NewDecoder(rec.Body).Decode(&errResp); err != nil {
+						t.Fatalf("decode error response: %v", err)
+					}
+					if errResp.Error.Code != tt.wantErrorCode {
+						t.Errorf("error.code = %q, want %q", errResp.Error.Code, tt.wantErrorCode)
+					}
+				}
 				return
 			}
 			var resp struct {
@@ -379,12 +404,14 @@ func TestAccess_APILogsStats(t *testing.T) {
 		{"unauthenticated", "", "", http.StatusUnauthorized, 0},
 		{"admin all", "admin", "", http.StatusOK, 3},
 		{"admin project b", "admin", "&project_id=proj-b", http.StatusOK, 1},
-		{"operator-a default", "op-a", "", http.StatusOK, 2},
+		{"operator-a default", "op-a", "", http.StatusOK, 1},
 		{"operator-a project a", "op-a", "&project_id=proj-a", http.StatusOK, 1},
 		{"operator-a project b denied", "op-a", "&project_id=proj-b", http.StatusForbidden, 0},
+		{"operator-none default zero counts", "op-none", "", http.StatusOK, 0},
+		{"operator-none project a denied", "op-none", "&project_id=proj-a", http.StatusForbidden, 0},
 		{"viewer-a default", "viewer-a", "", http.StatusOK, 1},
 		{"viewer-a project b denied", "viewer-a", "&project_id=proj-b", http.StatusForbidden, 0},
-		{"viewer-none default", "viewer-none", "", http.StatusOK, 1},
+		{"viewer-none default zero counts", "viewer-none", "", http.StatusOK, 0},
 		{"viewer-none project a denied", "viewer-none", "&project_id=proj-a", http.StatusForbidden, 0},
 	}
 
@@ -430,12 +457,14 @@ func TestAccess_APILogsContext(t *testing.T) {
 		{"admin log-u", "admin", "log-u", http.StatusOK},
 		{"operator-a log-a", "op-a", "log-a", http.StatusOK},
 		{"operator-a log-b hidden as 404", "op-a", "log-b", http.StatusNotFound},
-		{"operator-a log-u", "op-a", "log-u", http.StatusOK},
+		{"operator-a log-u hidden as 404", "op-a", "log-u", http.StatusNotFound},
+		{"operator-none log-a hidden as 404", "op-none", "log-a", http.StatusNotFound},
+		{"operator-none log-u hidden as 404", "op-none", "log-u", http.StatusNotFound},
 		{"viewer-a log-a", "viewer-a", "log-a", http.StatusOK},
 		{"viewer-a log-b hidden as 404", "viewer-a", "log-b", http.StatusNotFound},
 		{"viewer-a log-u hidden as 404", "viewer-a", "log-u", http.StatusNotFound},
 		{"viewer-none log-a hidden as 404", "viewer-none", "log-a", http.StatusNotFound},
-		{"viewer-none log-u", "viewer-none", "log-u", http.StatusOK},
+		{"viewer-none log-u hidden as 404", "viewer-none", "log-u", http.StatusNotFound},
 	}
 
 	for _, tt := range tests {
@@ -472,7 +501,7 @@ func TestAccess_APILogsStream(t *testing.T) {
 		StreamMaxDuration:  5 * time.Second,
 		StreamPollInterval: 50 * time.Millisecond,
 	})
-	streamHandler := middleware.JWTAuth(f.jwtService)(http.HandlerFunc(logsHandler.Stream))
+	streamHandler := middleware.JWTAuth(f.jwtService, f.store)(http.HandlerFunc(logsHandler.Stream))
 
 	tests := []struct {
 		name       string
@@ -485,6 +514,8 @@ func TestAccess_APILogsStream(t *testing.T) {
 		{"admin project b", "admin", "?project_id=proj-b", http.StatusOK},
 		{"operator-a project a", "op-a", "?project_id=proj-a", http.StatusOK},
 		{"operator-a project b denied", "op-a", "?project_id=proj-b", http.StatusForbidden},
+		{"operator-none default", "op-none", "", http.StatusOK},
+		{"operator-none project a denied", "op-none", "?project_id=proj-a", http.StatusForbidden},
 		{"viewer-a project a", "viewer-a", "?project_id=proj-a", http.StatusOK},
 		{"viewer-a project b denied", "viewer-a", "?project_id=proj-b", http.StatusForbidden},
 		{"viewer-none default", "viewer-none", "", http.StatusOK},
@@ -529,8 +560,9 @@ func TestAccess_APIProjects(t *testing.T) {
 		wantIDs    []string // checked when non-nil on GET /api/v1/projects
 	}{
 		{"list unauthenticated", http.MethodGet, "/api/v1/projects", "", "", http.StatusUnauthorized, nil},
-		{"list admin sees all", http.MethodGet, "/api/v1/projects", "admin", "", http.StatusOK, []string{"proj-a", "proj-b"}},
+		{"list admin sees all", http.MethodGet, "/api/v1/projects", "admin", "", http.StatusOK, []string{"proj-a", "proj-b", "proj-empty"}},
 		{"list operator-a sees proj-a", http.MethodGet, "/api/v1/projects", "op-a", "", http.StatusOK, []string{"proj-a"}},
+		{"list operator-none sees empty", http.MethodGet, "/api/v1/projects", "op-none", "", http.StatusOK, []string{}},
 		{"list viewer-a sees proj-a", http.MethodGet, "/api/v1/projects", "viewer-a", "", http.StatusOK, []string{"proj-a"}},
 		{"list viewer-none sees empty", http.MethodGet, "/api/v1/projects", "viewer-none", "", http.StatusOK, []string{}},
 
@@ -538,12 +570,14 @@ func TestAccess_APIProjects(t *testing.T) {
 		{"get proj-b admin", http.MethodGet, "/api/v1/projects/proj-b", "admin", "", http.StatusOK, nil},
 		{"get proj-a operator-a", http.MethodGet, "/api/v1/projects/proj-a", "op-a", "", http.StatusOK, nil},
 		{"get proj-b operator-a denied", http.MethodGet, "/api/v1/projects/proj-b", "op-a", "", http.StatusForbidden, nil},
+		{"get proj-a operator-none denied", http.MethodGet, "/api/v1/projects/proj-a", "op-none", "", http.StatusForbidden, nil},
 		{"get proj-a viewer-a", http.MethodGet, "/api/v1/projects/proj-a", "viewer-a", "", http.StatusOK, nil},
 		{"get proj-b viewer-a denied", http.MethodGet, "/api/v1/projects/proj-b", "viewer-a", "", http.StatusForbidden, nil},
 		{"get proj-a viewer-none denied", http.MethodGet, "/api/v1/projects/proj-a", "viewer-none", "", http.StatusForbidden, nil},
 
 		{"get users proj-a operator-a", http.MethodGet, "/api/v1/projects/proj-a/users", "op-a", "", http.StatusOK, nil},
 		{"get users proj-b operator-a denied", http.MethodGet, "/api/v1/projects/proj-b/users", "op-a", "", http.StatusForbidden, nil},
+		{"get users proj-a operator-none denied", http.MethodGet, "/api/v1/projects/proj-a/users", "op-none", "", http.StatusForbidden, nil},
 		{"get users proj-a viewer-a", http.MethodGet, "/api/v1/projects/proj-a/users", "viewer-a", "", http.StatusOK, nil},
 		{"get users proj-a viewer-none denied", http.MethodGet, "/api/v1/projects/proj-a/users", "viewer-none", "", http.StatusForbidden, nil},
 
@@ -669,19 +703,24 @@ func TestAccess_APIConnections(t *testing.T) {
 		{"list admin all", http.MethodGet, "/api/v1/connections", "admin", "", http.StatusOK, []string{"conn-a", "conn-b", "conn-u"}},
 		{"list operator-a assigned", http.MethodGet, "/api/v1/connections", "op-a", "", http.StatusOK, []string{"conn-a"}},
 		{"list operator-a project b denied", http.MethodGet, "/api/v1/connections?project_id=proj-b", "op-a", "", http.StatusForbidden, nil},
+		{"list operator-none empty", http.MethodGet, "/api/v1/connections", "op-none", "", http.StatusOK, []string{}},
+		{"list operator-none project a denied", http.MethodGet, "/api/v1/connections?project_id=proj-a", "op-none", "", http.StatusForbidden, nil},
 		{"list viewer-a assigned only", http.MethodGet, "/api/v1/connections", "viewer-a", "", http.StatusOK, []string{"conn-a"}},
 		{"list viewer-a project b denied", http.MethodGet, "/api/v1/connections?project_id=proj-b", "viewer-a", "", http.StatusForbidden, nil},
 		{"list viewer-none empty", http.MethodGet, "/api/v1/connections", "viewer-none", "", http.StatusOK, []string{}},
 		{"list viewer-none project a denied", http.MethodGet, "/api/v1/connections?project_id=proj-a", "viewer-none", "", http.StatusForbidden, nil},
 
 		{"get conn-a admin", http.MethodGet, "/api/v1/connections/conn-a", "admin", "", http.StatusOK, nil},
+		{"get conn-u admin", http.MethodGet, "/api/v1/connections/conn-u", "admin", "", http.StatusOK, nil},
 		{"get conn-a operator-a", http.MethodGet, "/api/v1/connections/conn-a", "op-a", "", http.StatusOK, nil},
 		{"get conn-b operator-a denied", http.MethodGet, "/api/v1/connections/conn-b", "op-a", "", http.StatusForbidden, nil},
-		{"get conn-u operator-a", http.MethodGet, "/api/v1/connections/conn-u", "op-a", "", http.StatusOK, nil},
+		{"get conn-u operator-a denied", http.MethodGet, "/api/v1/connections/conn-u", "op-a", "", http.StatusForbidden, nil},
+		{"get conn-a operator-none denied", http.MethodGet, "/api/v1/connections/conn-a", "op-none", "", http.StatusForbidden, nil},
+		{"get conn-u operator-none denied", http.MethodGet, "/api/v1/connections/conn-u", "op-none", "", http.StatusForbidden, nil},
 		{"get conn-a viewer-a", http.MethodGet, "/api/v1/connections/conn-a", "viewer-a", "", http.StatusOK, nil},
 		{"get conn-b viewer-a denied", http.MethodGet, "/api/v1/connections/conn-b", "viewer-a", "", http.StatusForbidden, nil},
 		{"get conn-u viewer-a denied", http.MethodGet, "/api/v1/connections/conn-u", "viewer-a", "", http.StatusForbidden, nil},
-		{"get conn-u viewer-none", http.MethodGet, "/api/v1/connections/conn-u", "viewer-none", "", http.StatusOK, nil},
+		{"get conn-u viewer-none denied", http.MethodGet, "/api/v1/connections/conn-u", "viewer-none", "", http.StatusForbidden, nil},
 		{"get conn-a viewer-none denied", http.MethodGet, "/api/v1/connections/conn-a", "viewer-none", "", http.StatusForbidden, nil},
 
 		{"create operator denied", http.MethodPost, "/api/v1/connections", "op-a", `{"name":"c-new","type":"local","project_id":"proj-a"}`, http.StatusForbidden, nil},
@@ -727,6 +766,8 @@ func TestAccess_APIAlerts(t *testing.T) {
 	defer f.cleanup()
 
 	validCreate := `{"name":"rule-new","type":"pattern","condition":"error","severity":"high","window":"5m","cooldown":"10m","project_id":"proj-a"}`
+	createProjB := `{"name":"rule-proj-b","type":"pattern","condition":"error","severity":"high","window":"5m","cooldown":"10m","project_id":"proj-b"}`
+	createUnassigned := `{"name":"rule-unassigned","type":"pattern","condition":"error","severity":"high","window":"5m","cooldown":"10m"}`
 
 	tests := []struct {
 		name       string
@@ -741,6 +782,8 @@ func TestAccess_APIAlerts(t *testing.T) {
 		{"list admin all", http.MethodGet, "/api/v1/alerts", "admin", "", http.StatusOK, []string{"alert-a", "alert-b", "alert-u"}},
 		{"list operator-a assigned", http.MethodGet, "/api/v1/alerts", "op-a", "", http.StatusOK, []string{"alert-a"}},
 		{"list operator-a project b denied", http.MethodGet, "/api/v1/alerts?project_id=proj-b", "op-a", "", http.StatusForbidden, nil},
+		{"list operator-none empty", http.MethodGet, "/api/v1/alerts", "op-none", "", http.StatusOK, []string{}},
+		{"list operator-none project a denied", http.MethodGet, "/api/v1/alerts?project_id=proj-a", "op-none", "", http.StatusForbidden, nil},
 		{"list viewer-a assigned only", http.MethodGet, "/api/v1/alerts", "viewer-a", "", http.StatusOK, []string{"alert-a"}},
 		{"list viewer-a project b denied", http.MethodGet, "/api/v1/alerts?project_id=proj-b", "viewer-a", "", http.StatusForbidden, nil},
 		{"list viewer-none empty", http.MethodGet, "/api/v1/alerts", "viewer-none", "", http.StatusOK, []string{}},
@@ -748,20 +791,30 @@ func TestAccess_APIAlerts(t *testing.T) {
 
 		{"get alert-a operator-a", http.MethodGet, "/api/v1/alerts/alert-a", "op-a", "", http.StatusOK, nil},
 		{"get alert-b operator-a denied", http.MethodGet, "/api/v1/alerts/alert-b", "op-a", "", http.StatusForbidden, nil},
+		{"get alert-u operator-a denied", http.MethodGet, "/api/v1/alerts/alert-u", "op-a", "", http.StatusForbidden, nil},
+		{"get alert-a operator-none denied", http.MethodGet, "/api/v1/alerts/alert-a", "op-none", "", http.StatusForbidden, nil},
 		{"get alert-a viewer-a", http.MethodGet, "/api/v1/alerts/alert-a", "viewer-a", "", http.StatusOK, nil},
 		{"get alert-u viewer-a denied", http.MethodGet, "/api/v1/alerts/alert-u", "viewer-a", "", http.StatusForbidden, nil},
-		{"get alert-u viewer-none", http.MethodGet, "/api/v1/alerts/alert-u", "viewer-none", "", http.StatusOK, nil},
+		{"get alert-u viewer-none denied", http.MethodGet, "/api/v1/alerts/alert-u", "viewer-none", "", http.StatusForbidden, nil},
 
 		{"history admin all", http.MethodGet, "/api/v1/alerts/history", "admin", "", http.StatusOK, nil},
 		{"history operator-a proj-a", http.MethodGet, "/api/v1/alerts/history?project_id=proj-a", "op-a", "", http.StatusOK, nil},
 		{"history operator-a proj-b denied", http.MethodGet, "/api/v1/alerts/history?project_id=proj-b", "op-a", "", http.StatusForbidden, nil},
+		{"history operator-none empty", http.MethodGet, "/api/v1/alerts/history", "op-none", "", http.StatusOK, nil},
 		{"history viewer-a alert-b denied", http.MethodGet, "/api/v1/alerts/history?alert_id=alert-b", "viewer-a", "", http.StatusForbidden, nil},
 
 		{"create viewer denied", http.MethodPost, "/api/v1/alerts", "viewer-a", validCreate, http.StatusForbidden, nil},
 		{"create viewer-none denied", http.MethodPost, "/api/v1/alerts", "viewer-none", validCreate, http.StatusForbidden, nil},
 		{"create operator-a on proj-a allowed", http.MethodPost, "/api/v1/alerts", "op-a", validCreate, http.StatusCreated, nil},
+		{"create operator-a on proj-b denied", http.MethodPost, "/api/v1/alerts", "op-a", createProjB, http.StatusForbidden, nil},
+		{"create operator-a unassigned denied", http.MethodPost, "/api/v1/alerts", "op-a", createUnassigned, http.StatusForbidden, nil},
+		{"create operator-none on proj-a denied", http.MethodPost, "/api/v1/alerts", "op-none", validCreate, http.StatusForbidden, nil},
+		{"create admin unassigned allowed", http.MethodPost, "/api/v1/alerts", "admin", createUnassigned, http.StatusCreated, nil},
 
 		{"update alert-a operator-a allowed", http.MethodPut, "/api/v1/alerts/alert-a", "op-a", `{"description":"updated"}`, http.StatusOK, nil},
+		{"update alert-a move to proj-b operator-a denied", http.MethodPut, "/api/v1/alerts/alert-a", "op-a", `{"project_id":"proj-b"}`, http.StatusForbidden, nil},
+		{"update alert-a move to nonexistent project admin rejected", http.MethodPut, "/api/v1/alerts/alert-a", "admin", `{"project_id":"proj-missing"}`, http.StatusBadRequest, nil},
+		{"update alert-a operator-none denied", http.MethodPut, "/api/v1/alerts/alert-a", "op-none", `{"description":"updated"}`, http.StatusForbidden, nil},
 		{"update alert-b operator-a denied", http.MethodPut, "/api/v1/alerts/alert-b", "op-a", `{"description":"updated"}`, http.StatusForbidden, nil},
 		{"update alert-a viewer-a denied", http.MethodPut, "/api/v1/alerts/alert-a", "viewer-a", `{"description":"updated"}`, http.StatusForbidden, nil},
 

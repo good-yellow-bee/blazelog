@@ -43,6 +43,7 @@ sources:
     start: '^\[[A-Z][a-z]{2} [A-Z][a-z]{2} '
     head: '^\[[A-Z][a-z]{2} (?P<time>[^\]]+)\] \[[^\]]+\] \[pid [^\]]+\] (?:\[client [^\]]+\] )?'
     layout: "Jan _2 15:04:05.000000 2006"
+    levels: {fatal: error, error: info, unknown: info} # Apache has levels of its own for PHP
   apache-access:
     type: apache-access
     path: /logs/apache/access.log
@@ -73,9 +74,6 @@ kinds:
   plain:      {php: fatal}
   half:       {debug: fatal}
   raw:        {woocommerce: unknown}
-# Apache has levels of its own for the messages of PHP.
-apache_error_levels: {fatal: error, warning: warning, error: info, unknown: info}
-
 # Texts the trigger uses as personal data; masking them is right.
 personal: ["600 100 200", "jan.kowalski@example.com", "anna.nowak@example.com"]
 

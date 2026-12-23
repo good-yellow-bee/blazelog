@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
@@ -13,13 +14,16 @@ type sqliteUserRepo struct {
 }
 
 func (r *sqliteUserRepo) Create(ctx context.Context, user *models.User) error {
+	if user.TokenVersion <= 0 {
+		user.TokenVersion = 1
+	}
 	query := `
-		INSERT INTO users (id, username, email, password_hash, role, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO users (id, username, email, password_hash, role, token_version, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`
 	_, err := r.db.ExecContext(ctx, query,
 		user.ID, user.Username, user.Email, user.PasswordHash, user.Role,
-		user.CreatedAt, user.UpdatedAt,
+		user.TokenVersion, user.CreatedAt, user.UpdatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert user: %w", err)
@@ -29,13 +33,13 @@ func (r *sqliteUserRepo) Create(ctx context.Context, user *models.User) error {
 
 func (r *sqliteUserRepo) GetByID(ctx context.Context, id string) (*models.User, error) {
 	query := `
-		SELECT id, username, email, password_hash, role, created_at, updated_at
+		SELECT id, username, email, password_hash, role, token_version, created_at, updated_at
 		FROM users WHERE id = ?
 	`
 	user := &models.User{}
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
 		&user.ID, &user.Username, &user.Email, &user.PasswordHash, &user.Role,
-		&user.CreatedAt, &user.UpdatedAt,
+		&user.TokenVersion, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
 		//nolint:nilnil
@@ -49,13 +53,13 @@ func (r *sqliteUserRepo) GetByID(ctx context.Context, id string) (*models.User, 
 
 func (r *sqliteUserRepo) GetByUsername(ctx context.Context, username string) (*models.User, error) {
 	query := `
-		SELECT id, username, email, password_hash, role, created_at, updated_at
+		SELECT id, username, email, password_hash, role, token_version, created_at, updated_at
 		FROM users WHERE username = ?
 	`
 	user := &models.User{}
 	err := r.db.QueryRowContext(ctx, query, username).Scan(
 		&user.ID, &user.Username, &user.Email, &user.PasswordHash, &user.Role,
-		&user.CreatedAt, &user.UpdatedAt,
+		&user.TokenVersion, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
 		//nolint:nilnil
@@ -69,13 +73,13 @@ func (r *sqliteUserRepo) GetByUsername(ctx context.Context, username string) (*m
 
 func (r *sqliteUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	query := `
-		SELECT id, username, email, password_hash, role, created_at, updated_at
+		SELECT id, username, email, password_hash, role, token_version, created_at, updated_at
 		FROM users WHERE email = ?
 	`
 	user := &models.User{}
 	err := r.db.QueryRowContext(ctx, query, email).Scan(
 		&user.ID, &user.Username, &user.Email, &user.PasswordHash, &user.Role,
-		&user.CreatedAt, &user.UpdatedAt,
+		&user.TokenVersion, &user.CreatedAt, &user.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
 		//nolint:nilnil
@@ -89,11 +93,11 @@ func (r *sqliteUserRepo) GetByEmail(ctx context.Context, email string) (*models.
 
 func (r *sqliteUserRepo) Update(ctx context.Context, user *models.User) error {
 	query := `
-		UPDATE users SET username = ?, email = ?, password_hash = ?, role = ?, updated_at = ?
+		UPDATE users SET username = ?, email = ?, role = ?, updated_at = ?
 		WHERE id = ?
 	`
 	result, err := r.db.ExecContext(ctx, query,
-		user.Username, user.Email, user.PasswordHash, user.Role, user.UpdatedAt,
+		user.Username, user.Email, user.Role, user.UpdatedAt,
 		user.ID,
 	)
 	if err != nil {
@@ -102,6 +106,22 @@ func (r *sqliteUserRepo) Update(ctx context.Context, user *models.User) error {
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
 		return fmt.Errorf("user not found: %s", user.ID)
+	}
+	return nil
+}
+
+func (r *sqliteUserRepo) UpdatePassword(ctx context.Context, id, passwordHash string) error {
+	query := `
+		UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ?
+		WHERE id = ?
+	`
+	result, err := r.db.ExecContext(ctx, query, passwordHash, time.Now(), id)
+	if err != nil {
+		return fmt.Errorf("update password: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return fmt.Errorf("user not found: %s", id)
 	}
 	return nil
 }
@@ -120,7 +140,7 @@ func (r *sqliteUserRepo) Delete(ctx context.Context, id string) error {
 
 func (r *sqliteUserRepo) List(ctx context.Context) ([]*models.User, error) {
 	query := `
-		SELECT id, username, email, password_hash, role, created_at, updated_at
+		SELECT id, username, email, password_hash, role, token_version, created_at, updated_at
 		FROM users ORDER BY username
 	`
 	rows, err := r.db.QueryContext(ctx, query)
@@ -134,7 +154,7 @@ func (r *sqliteUserRepo) List(ctx context.Context) ([]*models.User, error) {
 		user := &models.User{}
 		err := rows.Scan(
 			&user.ID, &user.Username, &user.Email, &user.PasswordHash, &user.Role,
-			&user.CreatedAt, &user.UpdatedAt,
+			&user.TokenVersion, &user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan user: %w", err)

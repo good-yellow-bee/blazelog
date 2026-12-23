@@ -60,6 +60,7 @@ func trial(platformName, version string) (ok bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	platformName = strings.ReplaceAll(platformName, "/", "-") // of a folder in a folder
 	name := *prefix + "-" + platformName + strings.ReplaceAll(version, ".", "")
 	root := filepath.Join(repo, "build", "shops")
 	work := filepath.Join(root, time.Now().Format("20060102-150405")+"-"+platformName+"-"+version)

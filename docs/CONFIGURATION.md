@@ -62,7 +62,7 @@ database:
 
 # Log storage
 clickhouse:
-  # Default: false. Without ClickHouse the server stores no logs: what agents send is lost
+  # Default: false. Without ClickHouse the server stores no logs: agents keep them, see below
   enabled: true
   addresses: ["localhost:9000"]
   database: "blazelog"
@@ -95,6 +95,8 @@ auth:
 ```
 
 ### Log Retention
+
+**Without log storage** (`enabled: false`) the server confirms no entry, and says so at start and every 10 minutes while agents send. Each agent keeps its entries in its disk buffer (`reliability.buffer_max_size` for each of its projects, 100 MB by default) and tries again every 1 to 10 seconds; when the buffer is full it stops reading its files. Turn ClickHouse on and restart the server: the waiting entries arrive. ClickHouse deletes entries older than the retention time, also those that waited. Lines of a log file that is deleted or compressed while the agent waits are lost.
 
 `clickhouse.retention_days` is the age in days at which logs are deleted, 30 by default. The server applies it to all stored logs, not only new ones, at every start, and logs each change. **A lower value deletes the older logs for good.**
 

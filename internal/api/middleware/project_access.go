@@ -36,35 +36,10 @@ func GetProjectAccess(ctx context.Context, userID string, role models.Role, stor
 		projectIDs[i] = p.ID
 	}
 
-	// Operator with no assignments = legacy mode (full access + warning)
-	if role == models.RoleOperator && len(projectIDs) == 0 {
-		return &ProjectAccess{
-			AllProjects:       true,
-			IncludeUnassigned: true,
-			LegacyMode:        true, // Triggers UI warning
-		}, nil
-	}
-
-	// Operator with assignments = assigned projects + unassigned
-	if role == models.RoleOperator {
-		return &ProjectAccess{
-			ProjectIDs:        projectIDs,
-			IncludeUnassigned: true,
-		}, nil
-	}
-
-	// Viewer with assignments = assigned projects only (no unassigned)
-	if role == models.RoleViewer && len(projectIDs) > 0 {
-		return &ProjectAccess{
-			ProjectIDs:        projectIDs,
-			IncludeUnassigned: false,
-		}, nil
-	}
-
-	// Viewer with no assignments = unassigned only
+	// Non-admin accounts only access their assigned projects.
 	return &ProjectAccess{
-		ProjectIDs:        []string{},
-		IncludeUnassigned: true, // Only unassigned visible
+		ProjectIDs:        projectIDs,
+		IncludeUnassigned: false,
 	}, nil
 }
 
@@ -101,7 +76,11 @@ func (pa *ProjectAccess) ApplyToLogFilter(filter *storage.LogFilter, requestedPr
 	}
 
 	// Apply multi-project access restriction
-	filter.ProjectIDs = pa.ProjectIDs
+	if pa.ProjectIDs == nil {
+		filter.ProjectIDs = []string{}
+	} else {
+		filter.ProjectIDs = pa.ProjectIDs
+	}
 	filter.IncludeUnassigned = pa.IncludeUnassigned
 	return nil
 }
@@ -120,7 +99,11 @@ func (pa *ProjectAccess) ApplyToAggregationFilter(filter *storage.AggregationFil
 		return nil
 	}
 
-	filter.ProjectIDs = pa.ProjectIDs
+	if pa.ProjectIDs == nil {
+		filter.ProjectIDs = []string{}
+	} else {
+		filter.ProjectIDs = pa.ProjectIDs
+	}
 	filter.IncludeUnassigned = pa.IncludeUnassigned
 	return nil
 }
