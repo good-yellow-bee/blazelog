@@ -55,7 +55,8 @@ agent:
 # start_at: where the first start of a source begins, "end" (default, old logs can be huge)
 # or "beginning". After that the agent goes on where it stopped.
 # timezone: the zone of times in logs that do not name one, such as "Europe/Warsaw"
-# (default: UTC). It matters for the error logs of nginx and Apache.
+# (default: UTC). It matters for the error logs of nginx and Apache,
+# PrestaShop before 9 and its exception file, and the PHP-FPM log.
 # masking: set to false on a source to disable masking for that source only.
 sources:
   # Nginx access logs
@@ -88,12 +89,31 @@ sources:
   # - name: "prestashop-logs"
   #   type: "prestashop"
   #   path: "/var/www/prestashop/var/logs/*.log"
+  #   timezone: "Europe/Warsaw"
+  #   follow: true
+
+  # Shopware logs
+  # - name: "shopware"
+  #   type: "shopware"
+  #   path: "/var/www/shopware/var/log/*.log"
   #   follow: true
 
   # WordPress debug logs
   # - name: "wordpress-debug"
   #   type: "wordpress"
   #   path: "/var/www/wordpress/wp-content/debug.log"
+  #   follow: true
+
+  # WooCommerce logs
+  # - name: "woocommerce"
+  #   type: "woocommerce"
+  #   path: "/var/www/wordpress/wp-content/uploads/wc-logs/*.log"
+  #   follow: true
+
+  # PHP error log or PHP-FPM log
+  # - name: "php-errors"
+  #   type: "php"
+  #   path: "/var/log/php_errors.log"
   #   follow: true
 
   # Apache access logs

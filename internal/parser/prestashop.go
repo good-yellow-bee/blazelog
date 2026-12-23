@@ -3,41 +3,58 @@ package parser
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
+	"html"
 	"regexp"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
 
-// maxJSONSize is the maximum size for JSON context/extra in log lines (1MB).
-const prestashopMaxJSONSize = 1024 * 1024
-
-// PrestaShopParser parses PrestaShop logs (dev.log, prod.log).
-// PrestaShop uses Symfony/Monolog format: [YYYY-MM-DD HH:MM:SS] channel.LEVEL: message {context} [extra]
+// PrestaShopParser parses PrestaShop logs: prod.log and dev.log, written by Monolog, and
+// <YYYYMMDD>_exception.log, written by PrestaShop itself.
 type PrestaShopParser struct {
-	*BaseParser
-	// Main regex for parsing log lines
-	// Groups: 1=timestamp, 2=channel, 3=level, 4=message_and_context
-	regex *regexp.Regexp
-	// Regex to detect the start of a new log entry
-	startRegex *regexp.Regexp
+	monologParser
 }
 
-// PrestaShop timestamp format (same as Magento, using Monolog default)
-const prestashopTimeFormat = "2006-01-02 15:04:05"
+const prestashopFileTimeFormat = "2006/01/02 - 15:04:05"
+
+var (
+	// *ERROR* \tv8.2.9\t2026/12/22 - 20:54:52: message at line 2 in file x.php
+	prestashopFileRegex = regexp.MustCompile(`^\*(\w+)\* \s*(?:v(\S+)\s+)?(\d{4}/\d{2}/\d{2} - \d{2}:\d{2}:\d{2}): (.*)$`)
+	prestashopFilePlace = regexp.MustCompile(` at line (\d+) in file (.+)$`)
+)
 
 // NewPrestaShopParser creates a new PrestaShop log parser.
 func NewPrestaShopParser(opts *Options) *PrestaShopParser {
-	return &PrestaShopParser{
+	return &PrestaShopParser{monologParser{
 		BaseParser: NewBaseParser(opts),
-		// Main pattern: [timestamp] channel.LEVEL: message {context} [extra]
-		// The message can contain anything including JSON objects
-		regex: regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] (\w+)\.(\w+): (.*)$`),
-		// Pattern to detect start of a new entry
-		startRegex: regexp.MustCompile(`^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]`),
+		name:       "prestashop",
+		logType:    models.LogTypePrestaShop,
+		addContext: addPrestaShopContext,
+	}}
+}
+
+func addPrestaShopContext(entry *models.LogEntry, context map[string]interface{}) {
+	if exception, ok := context["exception"]; ok {
+		entry.SetField("is_exception", true)
+		if details, ok := exception.(map[string]interface{}); ok {
+			if class, ok := details["class"].(string); ok {
+				entry.SetField("exception_class", class)
+			}
+			if file, ok := details["file"].(string); ok {
+				entry.SetField("exception_file", file)
+			}
+			if line, ok := details["line"].(float64); ok {
+				entry.SetField("exception_line", int(line))
+			}
+		}
+	}
+	if uri, ok := context["uri"].(string); ok {
+		entry.SetField("uri", uri)
+	}
+	if method, ok := context["method"].(string); ok {
+		entry.SetField("method", method)
 	}
 }
 
@@ -48,215 +65,59 @@ func (p *PrestaShopParser) Parse(line string) (*models.LogEntry, error) {
 
 // ParseWithContext parses a single PrestaShop log line with context support.
 func (p *PrestaShopParser) ParseWithContext(ctx context.Context, line string) (*models.LogEntry, error) {
-	if line == "" {
-		return nil, ErrEmptyLine
+	if strings.HasPrefix(line, "*") {
+		return p.parseExceptionFile([]string{line})
 	}
-
-	matches := p.regex.FindStringSubmatch(line)
-	if matches == nil {
-		return nil, ErrInvalidFormat
-	}
-
-	entry := models.NewLogEntry()
-	entry.Type = models.LogTypePrestaShop
-
-	// Parse timestamp
-	timestamp, err := time.Parse(prestashopTimeFormat, matches[1])
-	if err != nil {
-		return nil, ErrInvalidFormat
-	}
-	entry.Timestamp = timestamp
-
-	// Parse channel (e.g., request, php, security, console, app)
-	channel := matches[2]
-	entry.SetField("channel", channel)
-
-	// Parse level
-	level := strings.ToUpper(matches[3])
-	entry.Level = prestashopLevelToLogLevel(level)
-	entry.SetField("prestashop_level", level)
-
-	// Parse message and context
-	messageAndContext := matches[4]
-	message, prestashopContext, extra := parsePrestashopMessageAndContext(messageAndContext)
-	entry.Message = message
-
-	// Store context if present
-	if prestashopContext != nil {
-		entry.SetField("context", prestashopContext)
-		// Check for exception-related fields in context
-		if exceptionClass, ok := prestashopContext["exception"].(map[string]interface{}); ok {
-			if class, ok := exceptionClass["class"].(string); ok {
-				entry.SetField("exception_class", class)
-			}
-			if file, ok := exceptionClass["file"].(string); ok {
-				entry.SetField("exception_file", file)
-			}
-			if line, ok := exceptionClass["line"].(float64); ok {
-				entry.SetField("exception_line", int(line))
-			}
-		}
-		// Handle Doctrine DBAL exceptions
-		if _, ok := prestashopContext["exception"]; ok {
-			entry.SetField("is_exception", true)
-		}
-		// Handle request-specific fields
-		if uri, ok := prestashopContext["uri"].(string); ok {
-			entry.SetField("uri", uri)
-		}
-		if method, ok := prestashopContext["method"].(string); ok {
-			entry.SetField("method", method)
-		}
-	}
-
-	// Store extra if present
-	if len(extra) > 0 {
-		entry.SetField("extra", extra)
-	}
-
-	p.ApplyOptions(entry, line)
-	return entry, nil
+	return p.monologParser.ParseWithContext(ctx, line)
 }
 
-// parsePrestashopMessageAndContext extracts the message, context object, and extra array from the log line.
-// Format: message {context} [extra] or message [] []
-// Symfony/Monolog format typically ends with: {} [] or {"key":"value"} [] or [] []
-func parsePrestashopMessageAndContext(s string) (string, map[string]interface{}, []interface{}) {
-	s = strings.TrimSpace(s)
-
-	// Reject lines that are too large to prevent unbounded JSON parsing
-	if len(s) > prestashopMaxJSONSize {
-		return fmt.Sprintf("[line truncated: exceeds %d bytes]", prestashopMaxJSONSize), nil, nil
-	}
-
-	var extra []interface{}
-	var prestashopContext map[string]interface{}
-
-	// The standard Symfony format ends with {context} [extra] or [] []
-	// We need to find and parse from the end backwards
-
-	// First, try to find and remove the trailing [] (extra array)
-	if strings.HasSuffix(s, " []") {
-		s = strings.TrimSuffix(s, " []")
-		extra = []interface{}{}
-	} else {
-		// Try to find a JSON array at the end
-		lastBracket := strings.LastIndex(s, " [")
-		if lastBracket != -1 {
-			possibleExtra := s[lastBracket+1:]
-			var parsedExtra []interface{}
-			if err := json.Unmarshal([]byte(possibleExtra), &parsedExtra); err == nil {
-				extra = parsedExtra
-				s = strings.TrimSpace(s[:lastBracket])
-			}
-		}
-	}
-
-	// Now try to find and parse the context - can be {} object or [] array
-	if strings.HasSuffix(s, " {}") {
-		s = strings.TrimSuffix(s, " {}")
-		prestashopContext = nil // Empty context object
-	} else if strings.HasSuffix(s, " []") {
-		// Context can also be an empty array in Monolog format
-		s = strings.TrimSuffix(s, " []")
-		prestashopContext = nil // Empty context (as array)
-	} else {
-		// Try to find a JSON object at the end
-		lastBrace := strings.LastIndex(s, " {")
-		if lastBrace != -1 {
-			possibleContext := s[lastBrace+1:]
-			var parsedContext map[string]interface{}
-			if err := json.Unmarshal([]byte(possibleContext), &parsedContext); err == nil {
-				prestashopContext = parsedContext
-				s = strings.TrimSpace(s[:lastBrace])
-			}
-		}
-	}
-
-	return s, prestashopContext, extra
-}
-
-// prestashopLevelToLogLevel converts Symfony/Monolog log level to models.LogLevel.
-func prestashopLevelToLogLevel(level string) models.LogLevel {
-	switch level {
-	case "DEBUG":
-		return models.LevelDebug
-	case "INFO", "NOTICE":
-		return models.LevelInfo
-	case "WARNING":
-		return models.LevelWarning
-	case "ERROR":
-		return models.LevelError
-	case "CRITICAL", "ALERT", "EMERGENCY":
-		return models.LevelFatal
-	default:
-		return models.LevelUnknown
-	}
-}
-
-// Name returns the parser name.
-func (p *PrestaShopParser) Name() string {
-	return "prestashop"
-}
-
-// Type returns the log type this parser handles.
-func (p *PrestaShopParser) Type() models.LogType {
-	return models.LogTypePrestaShop
-}
-
-// CanParse returns true if the line looks like a PrestaShop log.
-func (p *PrestaShopParser) CanParse(line string) bool {
-	return p.regex.MatchString(line)
-}
-
-// IsStartOfEntry returns true if the line is the start of a new log entry.
-// This is used for multiline parsing (e.g., stack traces).
-func (p *PrestaShopParser) IsStartOfEntry(line string) bool {
-	return p.startRegex.MatchString(line)
-}
-
-// ParseMultiLine parses multiple lines as a single log entry.
-// This handles stack traces and other multiline content in PrestaShop logs.
+// ParseMultiLine parses the lines of one entry.
 func (p *PrestaShopParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
-	if len(lines) == 0 {
-		return nil, ErrEmptyLine
+	if len(lines) > 0 && strings.HasPrefix(lines[0], "*") {
+		return p.parseExceptionFile(lines)
 	}
+	return p.monologParser.ParseMultiLine(lines)
+}
 
-	// Parse the first line normally
-	entry, err := p.Parse(lines[0])
+// parseExceptionFile parses an entry of <YYYYMMDD>_exception.log.
+func (p *PrestaShopParser) parseExceptionFile(lines []string) (*models.LogEntry, error) {
+	m := prestashopFileRegex.FindStringSubmatch(lines[0])
+	if m == nil {
+		return nil, ErrInvalidFormat
+	}
+	timestamp, err := p.parseLocal(prestashopFileTimeFormat, m[3])
 	if err != nil {
 		return nil, err
 	}
 
-	// If there are additional lines, they are part of the message (stack trace)
-	if len(lines) > 1 {
-		// Combine all lines for the raw field
-		fullRaw := strings.Join(lines, "\n")
-
-		// Extract stack trace from continuation lines
-		stackTraceLines := lines[1:]
-		stackTrace := strings.Join(stackTraceLines, "\n")
-		entry.SetField("stack_trace", stackTrace)
-
-		// Count stack frames
-		frameCount := 0
-		for _, line := range stackTraceLines {
-			if strings.HasPrefix(strings.TrimSpace(line), "#") {
-				frameCount++
-			}
-		}
-		if frameCount > 0 {
-			entry.SetField("stack_frame_count", frameCount)
-		}
-
-		// Update raw to include all lines if IncludeRaw is enabled
-		if p.options != nil && p.options.IncludeRaw {
-			entry.Raw = fullRaw
-		}
-
-		// Mark this as a multiline entry
-		entry.SetField("multiline", true)
+	entry := models.NewLogEntry()
+	entry.Type = p.logType
+	entry.Timestamp = timestamp
+	entry.Level = psrLevel(m[1])
+	entry.SetField("prestashop_level", m[1])
+	if m[2] != "" {
+		entry.SetField("prestashop_version", m[2])
+	}
+	// The text is written for HTML, with ó as &oacute;
+	entry.Message = html.UnescapeString(m[4])
+	setTrace(entry, strings.Split(html.UnescapeString(strings.Join(lines, "\n")), "\n")[1:])
+	last := lines[len(lines)-1]
+	if place := prestashopFilePlace.FindStringSubmatch(last); place != nil {
+		number, _ := strconv.Atoi(place[1])
+		entry.SetField("exception_file", place[2])
+		entry.SetField("exception_line", number)
 	}
 
+	p.ApplyOptions(entry, strings.Join(lines, "\n"))
 	return entry, nil
+}
+
+// CanParse returns true if the line looks like a PrestaShop log.
+func (p *PrestaShopParser) CanParse(line string) bool {
+	return p.monologParser.CanParse(line) || prestashopFileRegex.MatchString(line)
+}
+
+// IsStartOfEntry returns true if the line is the start of a new log entry.
+func (p *PrestaShopParser) IsStartOfEntry(line string) bool {
+	return p.monologParser.IsStartOfEntry(line) || prestashopFileRegex.MatchString(line)
 }

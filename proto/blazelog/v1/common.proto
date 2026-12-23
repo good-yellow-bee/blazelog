@@ -22,6 +22,9 @@ enum LogType {
   LOG_TYPE_MAGENTO = 3;
   LOG_TYPE_PRESTASHOP = 4;
   LOG_TYPE_WORDPRESS = 5;
+  LOG_TYPE_SHOPWARE = 6;
+  LOG_TYPE_PHP = 7;
+  LOG_TYPE_WOOCOMMERCE = 8;
 }
 
 // Severity represents the severity level of an alert.

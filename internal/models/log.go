@@ -24,13 +24,16 @@ const (
 type LogType string
 
 const (
-	LogTypeNginx      LogType = "nginx"
-	LogTypeApache     LogType = "apache"
-	LogTypeMagento    LogType = "magento"
-	LogTypePrestaShop LogType = "prestashop"
-	LogTypeWordPress  LogType = "wordpress"
-	LogTypeCustom     LogType = "custom"
-	LogTypeUnknown    LogType = "unknown"
+	LogTypeNginx       LogType = "nginx"
+	LogTypeApache      LogType = "apache"
+	LogTypeMagento     LogType = "magento"
+	LogTypePrestaShop  LogType = "prestashop"
+	LogTypeWordPress   LogType = "wordpress"
+	LogTypeShopware    LogType = "shopware"
+	LogTypePHP         LogType = "php"
+	LogTypeWooCommerce LogType = "woocommerce"
+	LogTypeCustom      LogType = "custom"
+	LogTypeUnknown     LogType = "unknown"
 )
 
 // LogEntry represents a single parsed log entry.

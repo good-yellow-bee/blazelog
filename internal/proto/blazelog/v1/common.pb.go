@@ -90,6 +90,9 @@ const (
 	LogType_LOG_TYPE_MAGENTO     LogType = 3
 	LogType_LOG_TYPE_PRESTASHOP  LogType = 4
 	LogType_LOG_TYPE_WORDPRESS   LogType = 5
+	LogType_LOG_TYPE_SHOPWARE    LogType = 6
+	LogType_LOG_TYPE_PHP         LogType = 7
+	LogType_LOG_TYPE_WOOCOMMERCE LogType = 8
 )
 
 // Enum value maps for LogType.
@@ -101,6 +104,9 @@ var (
 		3: "LOG_TYPE_MAGENTO",
 		4: "LOG_TYPE_PRESTASHOP",
 		5: "LOG_TYPE_WORDPRESS",
+		6: "LOG_TYPE_SHOPWARE",
+		7: "LOG_TYPE_PHP",
+		8: "LOG_TYPE_WOOCOMMERCE",
 	}
 	LogType_value = map[string]int32{
 		"LOG_TYPE_UNSPECIFIED": 0,
@@ -109,6 +115,9 @@ var (
 		"LOG_TYPE_MAGENTO":     3,
 		"LOG_TYPE_PRESTASHOP":  4,
 		"LOG_TYPE_WORDPRESS":   5,
+		"LOG_TYPE_SHOPWARE":    6,
+		"LOG_TYPE_PHP":         7,
+		"LOG_TYPE_WOOCOMMERCE": 8,
 	}
 )
 
@@ -206,14 +215,17 @@ const file_blazelog_v1_common_proto_rawDesc = "" +
 	"\x0eLOG_LEVEL_INFO\x10\x02\x12\x15\n" +
 	"\x11LOG_LEVEL_WARNING\x10\x03\x12\x13\n" +
 	"\x0fLOG_LEVEL_ERROR\x10\x04\x12\x13\n" +
-	"\x0fLOG_LEVEL_FATAL\x10\x05*\x93\x01\n" +
+	"\x0fLOG_LEVEL_FATAL\x10\x05*\xd6\x01\n" +
 	"\aLogType\x12\x18\n" +
 	"\x14LOG_TYPE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eLOG_TYPE_NGINX\x10\x01\x12\x13\n" +
 	"\x0fLOG_TYPE_APACHE\x10\x02\x12\x14\n" +
 	"\x10LOG_TYPE_MAGENTO\x10\x03\x12\x17\n" +
 	"\x13LOG_TYPE_PRESTASHOP\x10\x04\x12\x16\n" +
-	"\x12LOG_TYPE_WORDPRESS\x10\x05*u\n" +
+	"\x12LOG_TYPE_WORDPRESS\x10\x05\x12\x15\n" +
+	"\x11LOG_TYPE_SHOPWARE\x10\x06\x12\x10\n" +
+	"\fLOG_TYPE_PHP\x10\a\x12\x18\n" +
+	"\x14LOG_TYPE_WOOCOMMERCE\x10\b*u\n" +
 	"\bSeverity\x12\x18\n" +
 	"\x14SEVERITY_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fSEVERITY_LOW\x10\x01\x12\x13\n" +

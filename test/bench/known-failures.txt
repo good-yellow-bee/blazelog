@@ -5,11 +5,3 @@
 
 # Stops of the agent
 agent-buffer-cut              lost # cuts bytes that were synced, which no crash does
-
-# Entries of one line
-one-line-prestashop-iso-time  damaged
-
-# Time zones
-time-prestashop-local         damaged
-time-wordpress-short-name     damaged
-time-wordpress-zone-name      damaged

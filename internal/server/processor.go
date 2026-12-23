@@ -170,6 +170,12 @@ func typeToString(logType blazelogv1.LogType) string {
 		return "prestashop"
 	case blazelogv1.LogType_LOG_TYPE_WORDPRESS:
 		return "wordpress"
+	case blazelogv1.LogType_LOG_TYPE_SHOPWARE:
+		return "shopware"
+	case blazelogv1.LogType_LOG_TYPE_PHP:
+		return "php"
+	case blazelogv1.LogType_LOG_TYPE_WOOCOMMERCE:
+		return "woocommerce"
 	default:
 		return "unknown"
 	}

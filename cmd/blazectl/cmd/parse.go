@@ -24,12 +24,15 @@ var parseCmd = &cobra.Command{
 	Long: `Parse log files of various formats.
 
 Supported types:
-  nginx      - Nginx access and error logs
-  apache     - Apache access and error logs
-  magento    - Magento system, exception, debug logs
-  prestashop - PrestaShop application logs
-  wordpress  - WordPress debug.log and PHP errors
-  auto       - Auto-detect log format
+  nginx       - Nginx access and error logs
+  apache      - Apache access and error logs
+  magento     - Magento system, exception, debug logs
+  prestashop  - PrestaShop application logs
+  shopware    - Shopware 6 logs
+  wordpress   - WordPress debug.log
+  woocommerce - WooCommerce logs
+  php         - PHP error log and PHP-FPM output
+  auto        - Auto-detect log format
 
 Examples:
   # Parse a nginx access log
