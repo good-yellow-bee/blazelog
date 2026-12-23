@@ -3,6 +3,7 @@ package projects
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -388,9 +389,16 @@ func (h *Handler) LogCount(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	count, err := h.logStorage.Logs().CountByProject(countCtx, id)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
 		log.Printf("project log count error: %v", err)
 		if !storage.Reachable(ctx, h.logStorage) {
 			jsonError(w, http.StatusServiceUnavailable, ErrCodeLogStorageUnavailable, "log storage cannot be reached, try again later")
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			jsonError(w, http.StatusGatewayTimeout, errCodeInternalError, "counting the log entries took too long, try again later")
 			return
 		}
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")

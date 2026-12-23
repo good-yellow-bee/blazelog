@@ -29,6 +29,8 @@ test('filters, export and the delete window agree on stored entries', async ({ p
   expect(stored.ok(), await stored.text()).toBeTruthy();
 
   try {
+    // Over plain http a browser has no navigator.clipboard; this one counts 127.0.0.1 as secure.
+    await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
     await loginAsAdmin();
     await page.goto('/logs');
     const rows = page.locator('#logs-tbody tr');
@@ -51,6 +53,12 @@ test('filters, export and the delete window agree on stored entries', async ({ p
 
     await rows.click();
     await expect(page.locator('#log-stack-trace')).toHaveText(trace, { useInnerText: true });
+    await page.evaluate(() => document.addEventListener('copy', () => {
+      (window as any).copied = (document.activeElement as HTMLTextAreaElement).value;
+    }));
+    await page.getByRole('button', { name: 'Copy JSON' }).click();
+    await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+    expect(JSON.parse(await page.evaluate(() => (window as any).copied)).id).toBe(entries[0].id);
 
     await page.goto('/settings/projects');
     const project = page.locator('#projects-tbody tr').filter({ has: page.getByText(name, { exact: true }) });
