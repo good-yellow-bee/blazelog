@@ -162,7 +162,7 @@ Personal data and secrets are masked in `blazelog-agent` before an entry is writ
 | `[address]` | Street addresses (Polish `ul.`/`al.`/`os.`/`pl.` and English `Number Street`), Polish postcodes with town, UK postcodes, and address-named fields |
 | `[query]` | URL query parameter values (parameter names stay) |
 
-`[token]` and `[secret]` are kept separate. A source can explicitly disable masking (`masking: false`), and owners can add custom regex patterns under `masking.patterns`.
+`[token]` and `[secret]` are kept separate. A source can explicitly disable masking (`masking: false`), and owners can add custom regex patterns under `masking.patterns`. Rules apply to every field, whatever its name; text over 64 KiB is cut so that no part of a masked value stays at the cut.
 
 **What is NOT masked:**
 - Leading `[request_id:<20 hex>]` tags
@@ -181,8 +181,9 @@ Personal data and secrets are masked in `blazelog-agent` before an entry is writ
 
 ### Admin Erasure
 
-- **Project deletion** (`DELETE /api/v1/projects/{id}` or `blazectl project delete --name <name> --clickhouse-addr <addr>`): removes the project's rows from `logs` and updates the summary tables. `blazectl` shows the log count and asks for confirmation before deleting.
-- **Per-person / text erasure** (`POST /api/v1/projects/{id}/logs/erase` or `blazectl logs erase --project <name> --text <query> --clickhouse-addr <addr>`): admin-only; previews the matching entry count within the project first, then deletes matching rows from `logs` and updates the summary tables on confirmation.
+- **Project deletion** (`DELETE /api/v1/projects/{id}` or `blazectl project delete --name <name> --server <url> --admin-user <admin>`): removes the project's rows from `logs` and updates the summary tables. `blazectl` shows the log count and asks for confirmation before deleting.
+- **Per-person / text erasure** (`POST /api/v1/projects/{id}/logs/erase` or `blazectl logs erase --project <name> --text <query> --server <url> --admin-user <admin>`): admin-only; previews the matching entry count within the project first, then deletes matching rows from `logs` and updates the summary tables on confirmation.
+- `blazectl` works through the API of the running server, which lets no entry in while it deletes. Entries that an agent or the server still holds and stores afterwards are not covered: repeat the erasure once they have arrived.
 
 ---
 

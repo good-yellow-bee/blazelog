@@ -269,69 +269,67 @@ Examples:
 var projectDeleteCmd = &cobra.Command{
 	Use:   "delete",
 	Short: "Delete a project and its logs",
-	Long: `Delete a project from the database along with its stored logs in ClickHouse.
+	Long: `Delete a project and its stored logs through the API of the running server.
 
-When --clickhouse-addr (or BLAZELOG_CLICKHOUSE_ADDR) is set, shows how many log
-entries will be deleted before asking for confirmation, then deletes them from
-ClickHouse and updates the summary tables.
+Shows how many log entries will be deleted and asks for confirmation. With --skip-logs
+only the project's record is deleted, directly in the database file, and its logs stay
+until their retention ends.
 
 Examples:
-  blazectl project delete --name my-project --clickhouse-addr 127.0.0.1:9000
-  blazectl project delete --name my-project --clickhouse-addr 127.0.0.1:9000 --force`,
+  blazectl project delete --name my-project --server https://logs.example.com --admin-user admin
+  blazectl project delete --name my-project --skip-logs`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		store, err := openProjectDB()
-		if err != nil {
-			return err
-		}
-		defer store.Close()
-
 		ctx := context.Background()
-		project, err := resolveProject(ctx, store.Projects(), projectName, projectID)
+		if projectSkipLogs {
+			return deleteProjectRecord(ctx)
+		}
+
+		client, err := loginFromFlags(ctx)
+		if err != nil {
+			return fmt.Errorf("%w (pass --skip-logs to delete only the project's record)", err)
+		}
+		defer client.logout(ctx)
+
+		project, err := client.project(ctx, projectName, projectID)
 		if err != nil {
 			return err
 		}
-
-		var logStore *storage.ClickHouseStorage
-		var logCount int64
-		if !projectSkipLogs {
-			logStore, err = openClickHouseFromFlags()
-			if err != nil {
-				return fmt.Errorf("%w (pass --skip-logs to delete only the project metadata without deleting its ClickHouse logs)", err)
-			}
-			defer logStore.Close()
-
-			logCount, err = logStore.Logs().CountByProject(ctx, project.ID)
-			if err != nil {
-				return fmt.Errorf("count project logs: %w", err)
-			}
+		count, err := client.countLogs(ctx, project.ID)
+		if err != nil {
+			return fmt.Errorf("count project logs: %w", err)
 		}
-
-		if !projectForce {
-			prompt := fmt.Sprintf("Delete project '%s'? [y/N]: ", project.Name)
-			if logStore != nil {
-				prompt = fmt.Sprintf("Delete project '%s' and its %d log entries? [y/N]: ", project.Name, logCount)
-			}
-			if !confirmPrompt(prompt) {
-				fmt.Println("Canceled.")
-				return nil
-			}
+		if !projectForce && !confirmPrompt(fmt.Sprintf("Delete project '%s' and its %d log entries? [y/N]: ", project.Name, count)) {
+			fmt.Println("Canceled.")
+			return nil
 		}
-
-		if logStore != nil {
-			deleted, err := logStore.Logs().DeleteByProject(ctx, project.ID)
-			if err != nil {
-				return fmt.Errorf("delete project logs: %w", err)
-			}
-			fmt.Printf("Deleted %d log entries for project '%s'.\n", deleted, project.Name)
-		}
-
-		if err := store.Projects().Delete(ctx, project.ID); err != nil {
+		if err := client.deleteProject(ctx, project.ID); err != nil {
 			return fmt.Errorf("delete project: %w", err)
 		}
-
-		fmt.Printf("Project deleted: %s\n", project.Name)
+		fmt.Printf("Project deleted: %s (%d log entries)\n", project.Name, count)
 		return nil
 	},
+}
+
+func deleteProjectRecord(ctx context.Context) error {
+	store, err := openProjectDB()
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	project, err := resolveProject(ctx, store.Projects(), projectName, projectID)
+	if err != nil {
+		return err
+	}
+	if !projectForce && !confirmPrompt(fmt.Sprintf("Delete project '%s' and keep its logs? [y/N]: ", project.Name)) {
+		fmt.Println("Canceled.")
+		return nil
+	}
+	if err := store.Projects().Delete(ctx, project.ID); err != nil {
+		return fmt.Errorf("delete project: %w", err)
+	}
+	fmt.Printf("Project deleted: %s\n", project.Name)
+	return nil
 }
 
 // projectMembersCmd lists project members
@@ -505,8 +503,8 @@ func init() {
 	projectDeleteCmd.Flags().StringVar(&projectName, "name", "", "project name")
 	projectDeleteCmd.Flags().StringVar(&projectID, "id", "", "project ID")
 	projectDeleteCmd.Flags().BoolVar(&projectForce, "force", false, "skip confirmation prompt")
-	projectDeleteCmd.Flags().BoolVar(&projectSkipLogs, "skip-logs", false, "delete only project metadata without deleting ClickHouse logs")
-	addClickHouseFlags(projectDeleteCmd)
+	projectDeleteCmd.Flags().BoolVar(&projectSkipLogs, "skip-logs", false, "delete only the project's record in the database file, not its logs")
+	addAPIFlags(projectDeleteCmd)
 
 	// Members flags
 	projectMembersCmd.Flags().StringVar(&projectName, "name", "", "project name")

@@ -108,8 +108,8 @@ blazectl project update --id <uuid> [--new-name <new>] [--description <desc>]
 ### Delete project
 
 ```bash
-blazectl project delete --name <name>
-blazectl project delete --id <uuid> --force
+blazectl project delete --name <name> --server https://logs.example.com --admin-user <admin>
+blazectl project delete --id <uuid> --skip-logs --force
 ```
 
 **Flags:**
@@ -227,28 +227,36 @@ blazectl ssh delete --id <uuid> --force
 
 ## Log Erasure (Admin)
 
-### Delete logs matching a searched text within a project
+The running server deletes the logs, so that nothing is stored in between: these commands
+use its API and an admin account.
+
+### Delete the entries of a project that contain a text
 
 ```bash
-blazectl logs erase --project <name> --text "<search>" --clickhouse-addr 127.0.0.1:9000
-blazectl logs erase --project-id <uuid> --text "<search>" --clickhouse-addr 127.0.0.1:9000 --force
+blazectl logs erase --project <name> --text "<search>" --server https://logs.example.com --admin-user <admin>
+blazectl logs erase --project-id <uuid> --text "<search>" --server https://logs.example.com --admin-user <admin> --force
 ```
 
-First prints how many entries in that project match the searched text (across `message`, `raw`, `uri`, `fields`, and `labels`), asks for confirmation, deletes matching rows from `logs`, and updates the summary materialized views (`logs_hourly_errors_mv`, `logs_daily_volume_mv`, `logs_http_stats_mv`).
+Shows how many entries contain the text (in `message`, `raw`, `uri`, `fields` or `labels`), asks
+for confirmation, deletes them and corrects the summary tables.
 
 ### Delete a project and its logs
 
 ```bash
-blazectl project delete --name <name> --clickhouse-addr 127.0.0.1:9000
+blazectl project delete --name <name> --server https://logs.example.com --admin-user <admin>
 ```
 
-When `--clickhouse-addr` (or `BLAZELOG_CLICKHOUSE_ADDR`) is set, displays how many log entries belong to the project before asking for confirmation, then deletes both the project's ClickHouse logs (and summary view counts) and the project record.
+Shows how many log entries belong to the project and asks for confirmation. `--skip-logs`
+needs no server: it deletes only the project's record in the database file.
 
-**ClickHouse flags / environment variables:**
-- `--clickhouse-addr` / `BLAZELOG_CLICKHOUSE_ADDR` — ClickHouse native address (`host:port`)
-- `--clickhouse-db` / `BLAZELOG_CLICKHOUSE_DB` — Database name (default: `blazelog`)
-- `--clickhouse-user` / `BLAZELOG_CLICKHOUSE_USER` — Username (default: `blazelog`)
-- `--clickhouse-password` / `CLICKHOUSE_PASSWORD` — Password
+**Flags / environment variables:**
+- `--server` / `BLAZELOG_SERVER` — URL of the server; `http://` is accepted for this machine only
+- `--admin-user` / `BLAZELOG_USERNAME` — Admin account
+- `BLAZELOG_PASSWORD` — Its password; asked for when not set
+- `--ca-file` — CA certificate, when the server's certificate is not from a public CA
+
+Entries that an agent or the server still holds and stores later are not covered: run the
+command again after a minute, or once an agent that was offline is connected again.
 
 ---
 

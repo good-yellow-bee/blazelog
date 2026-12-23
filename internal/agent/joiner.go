@@ -22,6 +22,9 @@ const (
 	entryQuiet = time.Second
 
 	cutMarkBytes = 64 // room for cutMark
+
+	// maxLineBytes is more than an entry keeps, so that a value at the cut is seen whole and masked.
+	maxLineBytes = MaxEntryBytes + 1024
 )
 
 // joiner turns the lines of one source into entries. Lines of different files never mix.
@@ -109,15 +112,22 @@ func (j *joiner) closeAll() []joined {
 }
 
 func (j *joiner) entry(open *openEntry) joined {
-	uncutRaw := strings.TrimRight(strings.Join(open.lines, "\n"), "\n")
-	lines := strings.Split(uncutRaw, "\n")
+	text := strings.TrimRight(strings.Join(open.lines, "\n"), "\n")
+	left := open.cut
+	if j.masker != nil && (left > 0 || len(text) > MaxEntryBytes) {
+		kept := j.masker.SafeCut(text, MaxEntryBytes-cutMarkBytes)
+		left += int64(len(text) - len(kept))
+		text = kept
+	}
+	raw, wasCut := limitText(text, left)
+	lines := strings.Split(raw, "\n")
 
 	var entry *models.LogEntry
 	var err error
 	if len(lines) > 1 && j.multi != nil {
 		entry, err = j.multi.ParseMultiLine(lines)
 	} else {
-		entry, err = j.parser.Parse(uncutRaw)
+		entry, err = j.parser.Parse(raw)
 	}
 	if err != nil {
 		entry = models.NewLogEntry()
@@ -129,56 +139,37 @@ func (j *joiner) entry(open *openEntry) joined {
 			entry.SetField("multiline", true)
 		}
 	}
-
-	raw := uncutRaw
-	if j.masker != nil {
-		origMsg := entry.Message
-		entry.Message = j.masker.MaskText(entry.Message)
-		if len(entry.Fields) > 0 {
-			entry.Fields = j.masker.MaskFields(entry.Fields)
-		}
-		if len(entry.Labels) > 0 {
-			entry.Labels = j.masker.MaskLabels(entry.Labels)
-		}
-		if raw == origMsg {
-			raw = entry.Message
-		} else {
-			raw = j.masker.MaskText(raw)
-		}
-	}
-
-	raw, wasCut := limitText(raw, open.cut)
-	if wasCut {
-		if trace, ok := entry.Fields["stack_trace"].(string); ok && trace != "" {
-			if len(entry.Message) > MaxEntryBytes {
-				entry.Message, _ = limitText(entry.Message, 0)
-			}
-			traceCut := open.cut
-			if traceCut == 0 && len(trace) <= MaxEntryBytes {
-				if diff := len(uncutRaw) - len(raw); diff > 0 {
-					traceCut = int64(diff)
-				} else {
-					traceCut = 1
-				}
-			}
-			entry.Fields["stack_trace"], _ = limitText(trace, traceCut)
-		} else {
-			msgCut := open.cut
-			if msgCut == 0 && len(entry.Message) <= MaxEntryBytes {
-				if diff := len(uncutRaw) - len(raw); diff > 0 {
-					msgCut = int64(diff)
-				} else {
-					msgCut = 1
-				}
-			}
-			entry.Message, _ = limitText(entry.Message, msgCut)
-		}
-	}
 	entry.Raw = raw
+	if j.masker != nil {
+		maskEntry(j.masker, entry, left)
+	}
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
 	entry.Position = &pos
 	return joined{entry: entry, unparsed: err != nil, cut: wasCut}
+}
+
+// maskEntry masks every text that came from the log. left is the number of bytes cut before.
+func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) {
+	mask := func(text string) string {
+		text = m.MaskText(text)
+		if len(text) > MaxEntryBytes { // a placeholder can be longer than what it replaces
+			text, _ = limitText(text, left)
+		}
+		return text
+	}
+	raw := entry.Raw
+	entry.Raw = mask(raw)
+	if entry.Message == raw {
+		entry.Message = entry.Raw
+	} else {
+		entry.Message = mask(entry.Message)
+	}
+	entry.Fields = m.MaskFields(entry.Fields)
+	if trace, ok := entry.Fields["stack_trace"].(string); ok && len(trace) > MaxEntryBytes {
+		entry.Fields["stack_trace"], _ = limitText(trace, left)
+	}
+	entry.Labels = m.MaskLabels(entry.Labels)
 }
 
 // validText replaces bytes that are not UTF-8, which cannot be sent.

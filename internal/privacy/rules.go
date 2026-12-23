@@ -436,7 +436,7 @@ func isQuoteStart(text string, i int) bool {
 		return true
 	}
 	prev := text[i-1]
-	if !((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9')) {
+	if prev == '_' || !isWordByte(prev) {
 		return true
 	}
 	// Python string prefixes: b'...', u'...', r'...', f'...', rb'...', etc.
@@ -690,7 +690,7 @@ func maskSecretFields(text string) string {
 		}
 
 		// Determine value extent
-		valEnd := -1
+		var valEnd int
 		isBlock := false
 		isLine := false
 
@@ -1465,7 +1465,7 @@ func maskURLQueries(text string) string {
 			return m
 		}
 		val := m[eq+1:]
-		if ploc := rePlaceholderExact.FindStringIndex(val); ploc != nil && ploc[1] == len(val) {
+		if rePlaceholderExact.FindString(val) == val {
 			return m
 		}
 		return m[:eq+1] + Query

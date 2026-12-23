@@ -69,7 +69,7 @@ func TestDeleteProjectDeletesLogs(t *testing.T) {
 	logRepo := &stubLogRepo{projectCounts: map[string]int64{"proj-1": 42}}
 	h := NewHandlerWithLogStorage(store, &stubLogStorage{repo: logRepo})
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/proj-1", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/projects/proj-1", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", "proj-1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -100,7 +100,7 @@ func TestProjectLogCountAndErase(t *testing.T) {
 	h := NewHandlerWithLogStorage(store, &stubLogStorage{repo: logRepo})
 
 	// 1. LogCount
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/proj-1/logs/count", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/projects/proj-1/logs/count", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", "proj-1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -121,7 +121,7 @@ func TestProjectLogCountAndErase(t *testing.T) {
 
 	// 2. EraseLogs preview (confirm: false)
 	body, _ := json.Marshal(EraseLogsRequest{Text: "test-person", Confirm: false})
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/logs/erase", bytes.NewReader(body))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/projects/proj-1/logs/erase", bytes.NewReader(body))
 	rctx = chi.NewRouteContext()
 	rctx.URLParams.Add("id", "proj-1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -145,7 +145,7 @@ func TestProjectLogCountAndErase(t *testing.T) {
 
 	// 3. EraseLogs confirm (confirm: true)
 	body, _ = json.Marshal(EraseLogsRequest{Text: "test-person", Confirm: true})
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/logs/erase", bytes.NewReader(body))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/projects/proj-1/logs/erase", bytes.NewReader(body))
 	rctx = chi.NewRouteContext()
 	rctx.URLParams.Add("id", "proj-1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -171,7 +171,7 @@ func TestEraseLogsErrorsAndDeletePreservesProjectOnLogFailure(t *testing.T) {
 	// Blank text -> 400
 	hNoLogs := NewHandlerWithLogStorage(store, nil)
 	body, _ := json.Marshal(EraseLogsRequest{Text: "   "})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/logs/erase", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/projects/proj-1/logs/erase", bytes.NewReader(body))
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", "proj-1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -183,7 +183,7 @@ func TestEraseLogsErrorsAndDeletePreservesProjectOnLogFailure(t *testing.T) {
 
 	// Nil logStorage -> 503
 	body, _ = json.Marshal(EraseLogsRequest{Text: "person"})
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/projects/proj-1/logs/erase", bytes.NewReader(body))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/projects/proj-1/logs/erase", bytes.NewReader(body))
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 	rr = httptest.NewRecorder()
 	hNoLogs.EraseLogs(rr, req)
@@ -194,7 +194,7 @@ func TestEraseLogsErrorsAndDeletePreservesProjectOnLogFailure(t *testing.T) {
 	// DeleteByProject failure preserves project in SQLite
 	failLogRepo := &stubLogRepo{deleteProjErr: errors.New("clickhouse down")}
 	hFail := NewHandlerWithLogStorage(store, &stubLogStorage{repo: failLogRepo})
-	req = httptest.NewRequest(http.MethodDelete, "/api/v1/projects/proj-1", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/projects/proj-1", nil)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 	rr = httptest.NewRecorder()
 	hFail.Delete(rr, req)

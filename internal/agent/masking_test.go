@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -184,5 +185,126 @@ func TestEntryIDDoesNotDependOnText(t *testing.T) {
 	idUnmasked := entryID("agent-1", unmasked.Position)
 	if idMasked != idUnmasked {
 		t.Errorf("entryID changed with masking: %s vs %s", idMasked, idUnmasked)
+	}
+}
+
+var boundaryCanaries = map[string]string{
+	"email":    "jan.kowalski@example.com",
+	"phone":    "+48 601 234 567",
+	"ip":       "203.0.113.77",
+	"order":    "order #000000123",
+	"token":    "Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD",
+	"password": "password=hunter2-canary-secret",
+	"card":     "4111 1111 1111 1111",
+	"long":     strings.Repeat("a.very.long.name.", 6) + "x@example.com",
+}
+
+// No part of a value longer than 4 bytes may stay where text is cut.
+func assertNoPart(t *testing.T, where, value, text string) {
+	t.Helper()
+	if _, after, ok := strings.Cut(value, "="); ok {
+		value = after // the name of a secret stays
+	}
+	value = strings.TrimPrefix(value, "order #")
+	if i := strings.Index(text, value[:5]); i >= 0 {
+		t.Errorf("%s: a part of %q stayed: %q", where, value, text[i:min(len(text), i+60)])
+	}
+}
+
+func TestMaskingAtTheCut(t *testing.T) {
+	t.Parallel()
+	const room = MaxEntryBytes - cutMarkBytes
+	starts := map[string]string{
+		"one line":     "[2026-12-22T10:00:00+00:00] main.ERROR: ",
+		"not parsed":   "no format at all: ",
+		"in the trace": "[2026-12-22T10:00:00+00:00] main.ERROR: boom\n#0 ",
+	}
+	for start, head := range starts {
+		for kind, value := range boundaryCanaries {
+			t.Run(start+" "+kind, func(t *testing.T) {
+				t.Parallel()
+				var content strings.Builder
+				// Values before, across and behind the place of the cut, and at the reader's own limit.
+				ends := []int{room - 1, room, room + 1, room + len(value)/2, room + len(value) - 1, MaxEntryBytes + 3, maxLineBytes + 5}
+				for _, end := range ends {
+					pad := end - len(head) - len(value)
+					content.WriteString(head + strings.Repeat("pad ", pad/4) + strings.Repeat(" ", pad%4) + value + strings.Repeat(" more", 500) + "\n")
+				}
+				entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento"}, content.String())
+				if len(entries) != len(ends) {
+					t.Fatalf("got %d entries, want %d", len(entries), len(ends))
+				}
+				for i, e := range entries {
+					if start == "not parsed" && e.Level != models.LevelUnknown {
+						t.Errorf("level %q, want unknown", e.Level)
+					}
+					if len(e.Raw) > MaxEntryBytes || len(e.Raw) < room-200 || !strings.HasSuffix(e.Raw, "bytes left out]") {
+						t.Errorf("raw has %d bytes and ends with %q", len(e.Raw), e.Raw[len(e.Raw)-40:])
+					}
+					text := e.Message
+					if start == "in the trace" {
+						text = e.GetFieldString("stack_trace")
+					}
+					if !strings.HasSuffix(text, "bytes left out]") {
+						t.Errorf("no mark on the cut text: %q", text[max(0, len(text)-40):])
+					}
+					where := kind + " ending at " + strconv.Itoa(ends[i])
+					assertNoPart(t, where+" in raw", value, e.Raw)
+					assertNoPart(t, where+" in text", value, text)
+				}
+			})
+		}
+	}
+}
+
+func TestEntryOfUnknownLevelIsMasked(t *testing.T) {
+	t.Parallel()
+	const canaries = "jan.kowalski@example.com +48 601 234 567 203.0.113.7 order #000000123 " +
+		"Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD password=hunter2 4111 1111 1111 1111"
+	for _, typ := range []string{"magento", "prestashop", "wordpress", "nginx", "apache"} {
+		entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: typ}, "?? "+canaries+"\n")
+		if len(entries) != 1 || entries[0].Level != models.LevelUnknown {
+			t.Fatalf("%s: got %+v, want one entry of unknown level", typ, entries)
+		}
+		data, err := marshalEntry(ToProtoLogEntry(entries[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, canary := range []string{
+			"jan.kowalski", "601 234", "203.0.113.7", "000000123", "Zq3xK9pL2mN8", "hunter2", "4111 1111",
+		} {
+			if strings.Contains(string(data), canary) {
+				t.Errorf("%s: %q reaches the disk: %q", typ, canary, entries[0].Raw)
+			}
+		}
+	}
+
+	// The first line looks like an entry, but is not understood: its trace is a field of its own.
+	entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento"},
+		"[2026-01-02T03:04:05+00:00] no level\n#0 /app/a.php(1): pay('"+canaries+"')\n")
+	if len(entries) != 1 || entries[0].Level != models.LevelUnknown {
+		t.Fatalf("got %+v, want one entry of unknown level", entries)
+	}
+	if trace := entries[0].GetFieldString("stack_trace"); !strings.Contains(trace, "/app/a.php(1)") || strings.Contains(trace, "jan.kowalski") {
+		t.Errorf("trace: %q", trace)
+	}
+}
+
+func TestMaskedTextStaysInItsLimit(t *testing.T) {
+	t.Parallel()
+	m, err := privacy.New([]privacy.CustomPattern{{Name: "x", Pattern: `\bx\b`, Replacement: "[much longer]"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "[2026-12-22T10:00:00+00:00] main.ERROR: " + strings.Repeat("x ", 20000)
+	entries := collectWithConfig(t, SourceConfig{Name: "shop", Type: "magento", Masker: m}, text+"\n#0 "+strings.Repeat("x ", 5000)+"\n")
+	if len(entries) != 1 {
+		t.Fatalf("got %d entries, want 1", len(entries))
+	}
+	e := entries[0]
+	for name, got := range map[string]string{"raw": e.Raw, "message": e.Message} {
+		if len(got) > MaxEntryBytes || !strings.HasSuffix(got, "bytes left out]") {
+			t.Errorf("%s has %d bytes", name, len(got))
+		}
 	}
 }

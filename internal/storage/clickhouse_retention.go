@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -112,7 +113,7 @@ func innerTableName(ctx context.Context, db *sql.DB, mvName string) (string, str
 		"SELECT engine, toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = ?",
 		mvName,
 	).Scan(&engine, &id)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil
 	}
 	if err != nil {
@@ -224,6 +225,7 @@ func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where
 	defer cancel()
 
 	// Synchronous mutation so rows are gone before the call returns.
+	//nolint:gosec // G202: where is one of two constant conditions, values are arguments
 	if _, err := r.db.ExecContext(mutCtx, "ALTER TABLE logs DELETE WHERE "+where+" SETTINGS mutations_sync = 1", args...); err != nil {
 		return 0, fmt.Errorf("delete logs: %w", err)
 	}
@@ -236,6 +238,7 @@ func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where
 }
 
 func (r *clickhouseLogRepo) affectedRanges(ctx context.Context, where string, args []any) ([]affectedAgentRange, error) {
+	//nolint:gosec // G202: where is one of two constant conditions, values are arguments
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT agent_id,
 		        min(toStartOfHour(timestamp)),

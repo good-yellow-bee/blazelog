@@ -66,7 +66,7 @@ func NewCollector(source SourceConfig, labels map[string]string, positions *posi
 	opts.Follow = source.Follow
 	opts.MustExist = false
 	opts.QuietAfter = entryQuiet
-	opts.MaxLineBytes = MaxEntryBytes
+	opts.MaxLineBytes = maxLineBytes
 	opts.Positions = positions
 	opts.Source = source.Name
 	t, err := tailer.NewMultiTailer([]string{source.Path}, opts)
