@@ -531,17 +531,7 @@ func init() {
 
 // openProjectDB opens the SQLite database with default path.
 func openProjectDB() (*storage.SQLiteStorage, error) {
-	dbKey := os.Getenv("BLAZELOG_DB_KEY")
-	if dbKey == "" {
-		return nil, fmt.Errorf("BLAZELOG_DB_KEY environment variable is required")
-	}
-	masterKey := []byte(os.Getenv("BLAZELOG_MASTER_KEY"))
-
-	store := storage.NewSQLiteStorage(projectDBPath, masterKey, []byte(dbKey))
-	if err := store.Open(); err != nil {
-		return nil, fmt.Errorf("open database at %s: %w", projectDBPath, err)
-	}
-	return store, nil
+	return openDatabase(projectDBPath)
 }
 
 // resolveProject finds a project by name or ID (ID takes precedence).

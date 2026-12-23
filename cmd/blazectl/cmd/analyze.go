@@ -57,6 +57,7 @@ Examples:
 
 func init() {
 	rootCmd.AddCommand(analyzeCmd)
+	addOutputFlag(analyzeCmd)
 
 	analyzeCmd.Flags().StringVar(&analyzeFrom, "from", "", "filter entries after date (YYYY-MM-DD or RFC3339)")
 	analyzeCmd.Flags().StringVar(&analyzeTo, "to", "", "filter entries before date (YYYY-MM-DD or RFC3339)")
