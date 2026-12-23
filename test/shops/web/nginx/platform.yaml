@@ -7,7 +7,8 @@ volumes: {logs: /logs}
 
 # nginx and PHP-FPM cut a long message, so "deep" and "big" are short entries here.
 # levels: what the source shows instead of the level of the kind.
-# wrapped: the form of each line of a message that PHP-FPM wraps; its group is the line of PHP.
+# wrapped: the form of each line of a message that PHP-FPM wraps; groups: time, who (pool and
+# child), line (of PHP).
 sources:
   error:
     type: nginx-error
