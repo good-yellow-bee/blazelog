@@ -22,17 +22,17 @@ make web-watch          # Watch mode for CSS
 make dev-web            # Run both watchers in parallel
 
 make proto              # Lint + generate gRPC code from proto/
-make docker-compose-dev # Start dev environment (server + SQLite)
+make docker-compose-up  # Start server + ClickHouse (after deployments/docker/setup.sh)
 ```
 
 ### Running Locally
 
 ```bash
-# Server (requires BLAZELOG_MASTER_KEY, BLAZELOG_JWT_SECRET, BLAZELOG_CSRF_SECRET)
-./build/blazelog-server -c configs/server.yaml
+# Secrets and ClickHouse for development: docs/DEPLOYMENT.md#development
+./build/blazelog-server -c configs/server-local.yaml
 
 # Agent
-./build/blazelog-agent -c configs/agent.yaml
+./build/blazelog-agent -c configs/agent-local.yaml
 ```
 
 ### Running Single Test

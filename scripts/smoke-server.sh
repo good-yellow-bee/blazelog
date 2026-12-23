@@ -12,8 +12,13 @@ BLAZELOG_JWT_SECRET=$(openssl rand -base64 32)
 BLAZELOG_CSRF_SECRET=$(openssl rand -base64 32)
 BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD="Aa1!$(openssl rand -hex 16)"
 
+# No encryption and no ClickHouse: this only checks that the binary runs
+work_dir=$(mktemp -d)
+printf 'server: {allow_insecure: true}\nmetrics: {enabled: false}\ndatabase: {path: data/blazelog.db}\n' >"$work_dir/server.yaml"
+chmod 755 "$work_dir"
+
 if [ "$1" = "--image" ]; then
-    container=$(docker run -d \
+    container=$(docker run -d -w /data -v "$work_dir/server.yaml:/etc/blazelog/server.yaml:ro" \
         -e BLAZELOG_MASTER_KEY -e BLAZELOG_DB_KEY -e BLAZELOG_JWT_SECRET \
         -e BLAZELOG_CSRF_SECRET -e BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD "$2")
     trap 'docker logs "$container"; docker rm -f -v "$container" >/dev/null' EXIT
@@ -25,8 +30,8 @@ else
         echo "another server already answers on port 8080" >&2
         exit 1
     fi
-    cd "$(mktemp -d)"
-    "$binary" -c "$OLDPWD/configs/server.yaml" >server.log 2>&1 &
+    cd "$work_dir"
+    "$binary" -c server.yaml >server.log 2>&1 &
     pid=$!
     trap 'cat server.log; kill "$pid" 2>/dev/null || true' EXIT
     check() { "$binary" health; }

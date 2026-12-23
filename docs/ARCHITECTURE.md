@@ -377,19 +377,7 @@ blazelog-agent (single binary)
 docker-compose.yml
 ├── blazelog-server
 ├── blazelog-agent (optional, for local files)
-├── clickhouse
-└── (nginx reverse proxy)
-```
-
-### Kubernetes Mode
-
-```
-Namespace: blazelog
-├── Deployment: blazelog-server
-├── DaemonSet: blazelog-agent
-├── StatefulSet: clickhouse
-├── Services, ConfigMaps, Secrets
-└── Ingress
+└── clickhouse
 ```
 
 ---

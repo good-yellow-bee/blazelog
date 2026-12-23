@@ -1,375 +1,96 @@
-# BlazeLog First Run - Multi-Server Setup (Agent Per Container)
+# First Run
 
-This guide shows how to simulate multiple servers locally using separate containers, each with its
-own BlazeLog agent.
+From an empty folder to a log line in BlazeLog, encrypted all the way. About ten minutes, most of it the first build.
 
-## Example Setup
+You need Linux or macOS with Docker (Compose 2.20 or newer), `git`, `curl` and `openssl`, about 4 GB of free memory, and the free ports 8080 (API and web UI) and 9443 (agents).
 
-Each container simulates a separate server with its own agent:
+CI runs the commands of steps 1 to 4 exactly as written here.
 
-| App | Container | Agent Inside |
-|-----|-----------|--------------|
-| App 1 | app1 | yes |
-| App 2 | app2 | yes |
-| App 3 | app3 | yes |
-| App 4 | app4 | yes |
-
-```
-+------------------+     +------------------+
-|  App 1           |     |  App 2           |
-|  +-----------+   |     |  +-----------+   |
-|  | Agent     |---+-----+--| Agent     |   |
-|  +-----------+   |     |  +-----------+   |
-+------------------+     +------------------+
-         |                        |
-         +---------+--------------+
-                   v
-         +------------------+
-         |  BlazeLog Server |
-         |  localhost:9443  |
-         +------------------+
-                   ^
-         +---------+--------------+
-         |                        |
-+------------------+     +------------------+
-|  App 3           |     |  App 4           |
-|  +-----------+   |     |  +-----------+   |
-|  | Agent     |---+-----+--| Agent     |   |
-|  +-----------+   |     |  +-----------+   |
-+------------------+     +------------------+
-```
-
----
-
-## Step 1: Start BlazeLog Server
+## 1. Get the code
 
 ```bash
-cd /path/to/blazelog
-docker compose --profile dev up -d
-# Server at localhost:8080 (UI) and localhost:9443 (gRPC)
+git clone https://github.com/good-yellow-bee/blazelog.git
+cd blazelog/deployments/docker
 ```
 
----
-
-## Step 2: Build Agent Binary
+## 2. Make secrets and certificates
 
 ```bash
-cd /path/to/blazelog
-make build-agent
-# Creates: ./build/blazelog-agent
+./setup.sh
 ```
 
----
+To open BlazeLog from other machines, add the names or addresses they will use: `./setup.sh logs.example.com 203.0.113.5`.
 
-## Step 3: Setup Each Container
+The script builds the server image and writes:
 
-### App 1
+| Path | Content |
+|------|---------|
+| `.env` | Random secrets, among them the first password of the user `admin` |
+| `certs/ca/` | Your own certificate authority (CA). Keep `ca.key` private |
+| `certs/server/` | Certificates of the server |
+| `certs/agent/` | Certificate of the agent on this machine |
+| `logs/` | The folder the agent on this machine reads |
 
-**Directory structure:**
-```
-app1/
-├── docker-compose.yml
-├── blazelog/
-│   ├── blazelog-agent      # Copy from blazelog/build/
-│   └── agent.yaml
-```
+Keep a safe copy of `.env` and `certs/`. Without `BLAZELOG_MASTER_KEY` stored SSH credentials can't be read.
 
-**Copy agent binary:**
-```bash
-cp /path/to/blazelog/build/blazelog-agent ./app1/blazelog/
-```
-
-**Create `app1/blazelog/agent.yaml`:**
-```yaml
-server:
-  address: "host.docker.internal:9443"  # Mac/Windows
-  # address: "172.17.0.1:9443"          # Linux (docker0 bridge IP)
-  tls:
-    enabled: false
-
-agent:
-  name: "app1-server"
-  batch_size: 100
-  flush_interval: 1s
-
-sources:
-  - name: "app-logs"
-    type: "auto"
-    path: "/var/log/app/*.log"
-    follow: true
-
-  - name: "nginx-access"
-    type: "nginx"
-    path: "/var/log/nginx/access.log"
-    follow: true
-
-labels:
-  project: "app1"
-  environment: "development"
-```
-
-**Update `app1/docker-compose.yml`:**
-```yaml
-services:
-  app1:
-    # ... existing config ...
-    volumes:
-      - ./blazelog:/opt/blazelog:ro
-    # Option A: Run agent in background (add to entrypoint)
-    command: >
-      bash -c "
-        /opt/blazelog/blazelog-agent -c /opt/blazelog/agent.yaml &
-        exec your-main-command
-      "
-    # Option B: Or add to existing entrypoint script
-```
-
----
-
-### App 2
-
-**Create `app2/blazelog/agent.yaml`:**
-```yaml
-server:
-  address: "host.docker.internal:9443"
-  tls:
-    enabled: false
-
-agent:
-  name: "app2-server"
-  batch_size: 100
-  flush_interval: 1s
-
-sources:
-  - name: "apache-access"
-    type: "apache"
-    path: "/var/log/apache2/access.log"
-    follow: true
-
-labels:
-  project: "app2"
-  environment: "development"
-```
-
----
-
-### App 3
-
-**Create `app3/blazelog/agent.yaml`:**
-```yaml
-server:
-  address: "host.docker.internal:9443"
-  tls:
-    enabled: false
-
-agent:
-  name: "app3-server"
-  batch_size: 100
-  flush_interval: 1s
-
-sources:
-  - name: "nginx-access"
-    type: "nginx"
-    path: "/var/log/nginx/access.log"
-    follow: true
-
-  - name: "app-logs"
-    type: "auto"
-    path: "/var/log/app/*.log"
-    follow: true
-
-labels:
-  project: "app3"
-  environment: "development"
-```
-
----
-
-### App 4
-
-**Create `app4/blazelog/agent.yaml`:**
-```yaml
-server:
-  address: "host.docker.internal:9443"
-  tls:
-    enabled: false
-
-agent:
-  name: "app4-server"
-  batch_size: 100
-  flush_interval: 1s
-
-sources:
-  - name: "app-logs"
-    type: "auto"
-    path: "/app/logs/*.log"
-    follow: true
-
-labels:
-  project: "app4"
-  environment: "development"
-```
-
----
-
-## Step 4: Docker Compose Integration Options
-
-### Option A: Background Process (Simple)
-
-```yaml
-services:
-  app:
-    volumes:
-      - ./blazelog:/opt/blazelog:ro
-    command: >
-      bash -c "
-        chmod +x /opt/blazelog/blazelog-agent &&
-        /opt/blazelog/blazelog-agent -c /opt/blazelog/agent.yaml &
-        exec your-main-command
-      "
-```
-
-### Option B: Supervisor (Robust)
-
-Add supervisord to manage both app and agent:
-
-```dockerfile
-# In your Dockerfile
-RUN apt-get update && apt-get install -y supervisor
-COPY supervisord.conf /etc/supervisor/conf.d/
-```
-
-```ini
-# supervisord.conf
-[program:app]
-command=/usr/sbin/apache2ctl -D FOREGROUND
-autostart=true
-autorestart=true
-
-[program:blazelog-agent]
-command=/opt/blazelog/blazelog-agent -c /opt/blazelog/agent.yaml
-autostart=true
-autorestart=true
-stdout_logfile=/dev/stdout
-stdout_logfile_maxbytes=0
-```
-
-### Option C: Sidecar Container (Cleanest)
-
-```yaml
-services:
-  app1:
-    volumes:
-      - logs:/var/www/html/var/logs
-
-  blazelog-agent:
-    image: alpine:latest
-    volumes:
-      - ./blazelog:/opt/blazelog:ro
-      - logs:/var/log/app:ro
-    command: /opt/blazelog/blazelog-agent -c /opt/blazelog/agent.yaml
-    depends_on:
-      - prestashop
-
-volumes:
-  logs:
-```
-
----
-
-## Step 5: Network Configuration
-
-### Mac/Windows (Docker Desktop)
-
-Use `host.docker.internal:9443` - works out of the box.
-
-### Linux
-
-Option 1 - Use docker0 bridge IP:
-```yaml
-server:
-  address: "172.17.0.1:9443"
-```
-
-Option 2 - Add host network alias:
-```yaml
-# docker-compose.yml
-services:
-  app:
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-```
-
-Option 3 - Shared network with BlazeLog:
-```yaml
-# In your app's docker-compose.yml
-networks:
-  default:
-    name: blazelog_blazelog
-    external: true
-
-# Then use:
-server:
-  address: "blazelog-server:9443"
-```
-
----
-
-## Step 6: View Logs
-
-Open http://localhost:8080
-
-Filter by project:
-- `project:app1`
-- `project:app2`
-- `project:app3`
-- `project:app4`
-
----
-
-## Quick Copy Script
-
-Run this to set up all containers:
+## 3. Start
 
 ```bash
-#!/bin/bash
-BLAZELOG_PATH="/path/to/blazelog"
-PROJECTS=("app1" "app2" "app3" "app4")
-
-for proj in "${PROJECTS[@]}"; do
-  mkdir -p "$proj/blazelog"
-  cp "$BLAZELOG_PATH/build/blazelog-agent" "$proj/blazelog/"
-  echo "Created $proj/blazelog/ - add agent.yaml"
-done
+docker compose --profile agent up -d --build --wait
 ```
 
----
+This starts the server, its ClickHouse database and an agent. The database can't be reached from outside. Without `--profile agent` only the server and the database start.
 
-## Available Parsers
-
-| Parser | Log Types |
-|--------|-----------|
-| `prestashop` | PrestaShop application logs |
-| `magento` | Magento system/exception/debug logs |
-| `nginx` | Nginx access/error logs |
-| `apache` | Apache access/error logs |
-| `raw` | Any plain text logs (no parsing) |
-
----
-
-## Troubleshooting
+## 4. See the first log line
 
 ```bash
-# Test connectivity from inside container
-docker exec -it app1 bash
-curl -v telnet://host.docker.internal:9443
-
-# Check agent logs inside container
-docker exec -it app1 cat /var/log/blazelog-agent.log
-
-# Verify agent is running
-docker exec -it app1 ps aux | grep blazelog
-
-# Check BlazeLog server logs
-docker compose -f /path/to/blazelog/deployments/docker/docker-compose.yml logs
+./check-install.sh
 ```
+
+The script adds a line to `logs/access.log`, signs in to the API over HTTPS and waits until the line comes back:
+
+```text
+OK: the log line "GET /install-check-3f1c9a7be204" came back from https://localhost:8080
+```
+
+## 5. Open the web UI
+
+Open <https://localhost:8080>. The browser warns about the certificate, because it does not know your CA. Import `certs/ca/ca.crt` into the browser or the system to stop the warning, or [use a certificate of a public CA](../DEPLOYMENT.md#certificates).
+
+Sign in as `admin` with the password that this prints:
+
+```sh
+grep BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD .env
+```
+
+The line is on the **Logs** page. Change the password now:
+
+```sh
+docker compose exec server /blazelog user passwd --username admin
+```
+
+`check-install.sh` signs in with the password from `.env`, so it stops working after that. Remove the `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` line from `.env`, it is no longer needed.
+
+## 6. Collect real logs
+
+- Logs on this machine: set `BLAZELOG_LOG_DIR=/var/log/nginx` in `.env`, list the files in `config/agent.yaml` and run the command of step 3 again.
+- Logs on other machines: [add an agent](../DEPLOYMENT.md#agents-on-other-machines).
+
+An agent reads what is written after it starts, not the older lines. Each file must be readable by the agent, which runs as user 1000 in Docker; a missing file is waited for.
+
+## If something goes wrong
+
+```sh
+docker compose --profile agent ps
+docker compose --profile agent logs server agent
+```
+
+| Message | What to do |
+|---------|------------|
+| `run ./setup.sh first` | `.env` is missing a secret: run step 2 |
+| `check secrets: BLAZELOG_... is too short` or `is a sample value` | Replace the value in `.env`, see [Secrets](../DEPLOYMENT.md#secrets) |
+| `port is already allocated` | Set `BLAZELOG_HTTP_PORT` or `BLAZELOG_GRPC_PORT` in `.env` |
+| `file does not exist` from the agent | Create the log file or fix its path in `config/agent.yaml` |
+| `x509: certificate is valid for ..., not ...` | Delete `server.*` and `web.*` in `certs/server/`, then run `./setup.sh` with the right name and start again |
+
+To start over and delete all data: `docker compose --profile agent down -v`, then delete `.env` and `certs/`.

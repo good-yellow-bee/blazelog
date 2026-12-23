@@ -16,22 +16,18 @@ missing_vars=""
 [ -z "$BLAZELOG_DB_KEY" ] && missing_vars="$missing_vars BLAZELOG_DB_KEY"
 [ -z "$BLAZELOG_JWT_SECRET" ] && missing_vars="$missing_vars BLAZELOG_JWT_SECRET"
 [ -z "$BLAZELOG_CSRF_SECRET" ] && missing_vars="$missing_vars BLAZELOG_CSRF_SECRET"
+[ -z "$CLICKHOUSE_PASSWORD" ] && missing_vars="$missing_vars CLICKHOUSE_PASSWORD"
 [ -z "$BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD" ] && missing_vars="$missing_vars BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD"
 
 if [ -n "$missing_vars" ]; then
     echo "ERROR: Required environment variables not set:$missing_vars"
     echo ""
-    echo "Generate secrets with:"
-    echo "  export BLAZELOG_MASTER_KEY=\$(openssl rand -base64 32)"
-    echo "  export BLAZELOG_DB_KEY=\$(openssl rand -base64 32)"
-    echo "  export BLAZELOG_JWT_SECRET=\$(openssl rand -base64 32)"
-    echo "  export BLAZELOG_CSRF_SECRET=\$(openssl rand -base64 32)"
-    echo "  export BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD='<strong-password>'"
+    echo "See docs/DEPLOYMENT.md, section Development."
     exit 1
 fi
 
-SERVER_CONFIG="${BLAZELOG_SERVER_CONFIG:-configs/server.yaml}"
-AGENT_CONFIG="${BLAZELOG_AGENT_CONFIG:-configs/agent.yaml}"
+SERVER_CONFIG="${BLAZELOG_SERVER_CONFIG:-configs/server-local.yaml}"
+AGENT_CONFIG="${BLAZELOG_AGENT_CONFIG:-configs/agent-local.yaml}"
 START_AGENT="${BLAZELOG_START_AGENT:-true}"
 
 if [ ! -f "$SERVER_CONFIG" ]; then
@@ -45,6 +41,7 @@ if [ "$START_AGENT" = "true" ] && [ ! -f "$AGENT_CONFIG" ]; then
 fi
 
 mkdir -p logs data
+touch logs/dev-access.log
 
 # Create nginx log files if they don't exist (mounted from Docker)
 if [ -n "$BLAZELOG_NGINX_LOGS_DIR" ]; then

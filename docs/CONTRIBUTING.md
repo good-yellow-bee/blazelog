@@ -75,7 +75,7 @@ blazelog/
 │   └── static/             # CSS, JS
 ├── configs/                # Example configs
 ├── docs/                   # Documentation
-├── deployments/            # Docker, K8s
+├── deployments/            # Docker Compose, systemd
 └── scripts/                # Helper scripts
 ```
 
@@ -120,21 +120,7 @@ make tidy               # Tidy go.mod
 
 ### Running Locally
 
-```bash
-# Terminal 1: Start ClickHouse
-docker run -d --name clickhouse \
-  -p 9000:9000 -p 8123:8123 \
-  clickhouse/clickhouse-server:latest
-
-# Terminal 2: Start server
-export BLAZELOG_JWT_SECRET=$(openssl rand -base64 32)
-export BLAZELOG_CSRF_SECRET=$(openssl rand -base64 32)
-export BLAZELOG_MASTER_KEY=$(openssl rand -base64 32)
-./build/blazelog-server --config configs/server.yaml
-
-# Terminal 3: Start agent (optional)
-./build/blazelog-agent --config configs/agent.yaml
-```
+See [Development](DEPLOYMENT.md#development) in the deployment guide: secrets, a local ClickHouse and one start script.
 
 ### Web Development
 
@@ -148,7 +134,7 @@ make templ-watch
 make web-watch
 
 # Terminal 3: Run server
-go run ./cmd/server --config configs/server.yaml
+go run ./cmd/server --config configs/server-local.yaml
 ```
 
 ---
@@ -387,13 +373,13 @@ go test -bench=. ./internal/parser/...
 
 ```bash
 # Verbose logging
-./build/blazelog-server --config configs/server.yaml --log-level debug
+./build/blazelog-server --config configs/server-local.yaml --verbose
 ```
 
 ### Agent Logs
 
 ```bash
-./build/blazelog-agent --config configs/agent.yaml --log-level debug
+./build/blazelog-agent --config configs/agent-local.yaml --verbose
 ```
 
 ### gRPC Debugging
