@@ -272,3 +272,16 @@ func TestTokenService_Lifecycle(t *testing.T) {
 		t.Errorf("deleted = %d, want >= 1", deleted)
 	}
 }
+
+func TestLoginCountsAccountsApartFromUnknownNames(t *testing.T) {
+	env := newAuthTestEnv(t, 5)
+	env.seedUser(t, "alice", "Correct-Password-1", models.RoleViewer)
+	for _, name := range []string{"alice", "nobody"} {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/login",
+			bytes.NewBufferString(`{"username":"`+name+`","password":"wrong"}`))
+		env.handler.Login(httptest.NewRecorder(), req)
+	}
+	if env.lockout.entries["alice"] == nil || env.lockout.unknown["alice"] != nil || env.lockout.unknown["nobody"] == nil {
+		t.Errorf("accounts: %v, unknown: %v", env.lockout.entries, env.lockout.unknown)
+	}
+}

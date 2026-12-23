@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,10 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/good-yellow-bee/blazelog/internal/api/auth"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 )
 
-// webLoginForm starts a server with the web UI and returns a function that posts its login form.
+// webLoginForm builds a server with the web UI and returns a function that posts its login form.
 func webLoginForm(t *testing.T, lockoutThreshold int) (srv *Server, login func(username, extra string) int) {
 	t.Helper()
 	store := storage.NewSQLiteStorage(filepath.Join(t.TempDir(), "api.db"), nil, []byte("database-key-32-bytes-long-test!"))
@@ -75,5 +77,38 @@ func TestLoginBodyIsLimited(t *testing.T) {
 	srv.server.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("API login with a 1 MB body: status %d, want 400", rec.Code)
+	}
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/refresh",
+		strings.NewReader(`{"refresh_token":"`+huge+`"}`))
+	rec = httptest.NewRecorder()
+	srv.server.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("API refresh with a 1 MB body: status %d, want 400", rec.Code)
+	}
+}
+
+type countingReader struct{ read int }
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	if c.read >= 1<<20 {
+		return 0, io.EOF
+	}
+	for i := range p {
+		p[i] = 'a'
+	}
+	c.read += len(p)
+	return len(p), nil
+}
+
+func TestWebFormsAreLimitedBeforeTheyAreRead(t *testing.T) {
+	srv, _ := webLoginForm(t, 5)
+	for _, path := range []string{"/logout", "/nothing"} {
+		body := &countingReader{}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, body)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		srv.server.Handler.ServeHTTP(httptest.NewRecorder(), req)
+		if body.read > 2*auth.MaxLoginBody {
+			t.Errorf("POST %s: %d bytes of the body were read", path, body.read)
+		}
 	}
 }

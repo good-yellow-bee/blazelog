@@ -43,9 +43,7 @@ func (s *Server) Routes() chi.Router {
 	// Before the CSRF check, which reads the whole form.
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/login" {
-				r.Body = http.MaxBytesReader(w, r.Body, auth.MaxLoginBody)
-			}
+			r.Body = http.MaxBytesReader(w, r.Body, auth.MaxLoginBody)
 			next.ServeHTTP(w, r)
 		})
 	})

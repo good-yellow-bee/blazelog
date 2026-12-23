@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// MaxLoginBody bounds the body of a login or token refresh request.
+// MaxLoginBody bounds the body of a token refresh request and of the web forms, login included.
 const MaxLoginBody = 64 << 10
 
 const (
@@ -72,7 +72,7 @@ func (t *LockoutTracker) RecordFailure(key string) bool {
 }
 
 // RecordUnknownFailure records a failed login with a name that has no account.
-// Only maxUnknownNames of them are kept, so they cannot push out an account.
+// They are kept apart from accounts; at maxUnknownNames any one of them is dropped.
 func (t *LockoutTracker) RecordUnknownFailure(key string) bool {
 	return t.record(key, true)
 }

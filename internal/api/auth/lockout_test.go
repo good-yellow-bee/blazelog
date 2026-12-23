@@ -135,6 +135,11 @@ func TestLockoutBoundsWhatItKeeps(t *testing.T) {
 			t.Errorf("a name of %d bytes is kept", len(key))
 		}
 	}
+	tracker.RecordUnknownFailure(long)
+	tracker.RecordUnknownFailure(long)
+	if !tracker.IsLocked(long) || tracker.RemainingLockoutTime(long) == 0 {
+		t.Error("a long name is not locked after 3 failures")
+	}
 
 	// A flood of names must not undo the count of a real account.
 	tracker.RecordFailure("alice")

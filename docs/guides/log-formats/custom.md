@@ -41,7 +41,7 @@ stored with `type` `unknown`; find them by their `source`.
 | `timestamp_field` | `timestamp` | Group or key with the time |
 | `timestamp_format` | RFC 3339 | [Go layout](https://pkg.go.dev/time#pkg-constants): the date `2006-01-02 15:04:05` written your way. In JSON, a number is read as Unix seconds |
 | `level_field` | none | Group or key with the level; without it every entry has `default_level` |
-| `level_mapping` | none | Your level names, in any letter case, to BlazeLog's, such as `SEVERE: "error"`. An unknown target level stops the agent at start |
+| `level_mapping` | none | Your level names, in any letter case, to BlazeLog's, such as `SEVERE: "error"`. Targets are `debug`, `info`, `warning`, `error`, `fatal`, `unknown` or an alias such as `warn`; another one stops the agent at start |
 | `default_level` | `info` | For levels that are not known |
 | `message_field` | none | Group or key with the message; without it `message` stays empty |
 | `labels` | none | Labels for every entry of this format |
