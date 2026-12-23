@@ -37,6 +37,8 @@ func (d *driver) audit() (err error) {
 		windows = append(windows, c.windows...)
 	}
 	rows := must(d.blazelog.rows(merge(windows)))
+	// Before the results change, so that an audit that fails here can be repeated.
+	written := must(d.countEntries("audit"))
 	for _, c := range d.runs {
 		for _, late := range c.judge(rows) {
 			for i, first := range d.results {
@@ -51,7 +53,6 @@ func (d *driver) audit() (err error) {
 		}
 	}
 
-	written := must(d.countEntries("audit"))
 	stored := map[string]int{}
 	for i := range rows {
 		stored[rows[i].Source]++
