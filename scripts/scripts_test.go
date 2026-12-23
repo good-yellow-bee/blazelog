@@ -143,7 +143,7 @@ echo key > "$out/$name.key"
 func TestSmokeServerRemovesItsFolder(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "server"), `#!/bin/sh
-if [ "$1" = health ]; then [ -f "$STATE/folder" ]; else pwd > "$STATE/folder"; exec sleep 30 >/dev/null 2>&1; fi
+if [ "$1" = health ]; then [ -s "$STATE/folder" ]; else pwd > "$STATE/folder"; exec sleep 30 >/dev/null 2>&1; fi
 `)
 	if out, err := run(".", []string{"STATE=" + dir}, "./smoke-server.sh", filepath.Join(dir, "server")); err != nil {
 		t.Fatalf("%v: %s", err, out)

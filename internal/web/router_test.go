@@ -17,6 +17,7 @@ func TestTrailingSlashRedirectStaysLocal(t *testing.T) {
 		`/\other.example/`:   "/%5Cother.example",
 		"///":                "/",
 		"/a%3Fb/":            "/a%3Fb",
+		"/logs%2F":           "", // no redirect to itself
 	} {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://blazelog.test/", nil)
 		parsed, err := request.URL.Parse("http://blazelog.test" + target)

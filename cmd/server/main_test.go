@@ -162,10 +162,10 @@ func TestHealthCheckAsksOwnServer(t *testing.T) {
 
 	dir := t.TempDir()
 	config := "server: {allow_insecure: true, http_address: '" + listener.Addr().String() + "', http_tls: {enabled: true, cert_file: c, key_file: k}}\n"
+	if err := os.MkdirAll(filepath.Join(dir, "configs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"server.yaml", "server-own.yaml"} {
-		if err := os.MkdirAll(filepath.Join(dir, "configs"), 0o700); err != nil {
-			t.Fatal(err)
-		}
 		if err := os.WriteFile(filepath.Join(dir, "configs", name), []byte(config), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -190,6 +190,6 @@ func TestHealthCheckAsksOwnServer(t *testing.T) {
 	}
 	defer healthCmd.Flags().Set("url", "")
 	if err := runHealthCheck(healthCmd, nil); err == nil {
-		t.Error("--url: a certificate that does not name the address was accepted")
+		t.Error("--url: an untrusted certificate was accepted")
 	}
 }
