@@ -240,10 +240,17 @@ func (l *lane) sort(laneOf func(entry []byte) (*lane, error)) error {
 	l.buffer.Rewind()
 	// Ends at the entries added here: Next returns them only after Release.
 	return read(func(batch buffer.Batch, parts map[*lane][][]byte) error {
+		var undos []func() error
 		for target, part := range parts {
-			if err := target.buffer.Take(part); err != nil {
+			undo, err := target.buffer.Take(part)
+			if err != nil {
+				// The entries stay here: every later start would add the other parts again.
+				for _, undo := range undos {
+					err = errors.Join(err, undo())
+				}
 				return err
 			}
+			undos = append(undos, undo)
 		}
 		return l.buffer.Ack(batch)
 	})
