@@ -133,6 +133,19 @@ func TestFailedErasureCanBeRepeated_Integration(t *testing.T) {
 	}
 	mustExec(t, s, "ALTER TABLE "+quoted+" DROP CONSTRAINT refuse")
 
+	// Nothing is deleted while an earlier change of the table is still running.
+	mustExec(t, s, "SYSTEM STOP MERGES logs")
+	mustExec(t, s, "ALTER TABLE logs DELETE WHERE 0 SETTINGS mutations_sync = 0")
+	if _, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one"); err == nil {
+		t.Fatal("erasure ran beside another change")
+	}
+	mustExec(t, s, "SYSTEM START MERGES logs")
+	mustExec(t, s, "ALTER TABLE logs DELETE WHERE 0 SETTINGS mutations_sync = 1")
+
+	if n, err := s.Logs().CountByProjectText(ctx, "p", "person-one"); err != nil || n != 1 {
+		t.Fatalf("preview = %d, %v; want 1", n, err)
+	}
+
 	if n, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one"); err != nil || n != 1 {
 		t.Fatalf("repeated erasure = %d, %v; want 1", n, err)
 	}
@@ -143,13 +156,36 @@ func TestFailedErasureCanBeRepeated_Integration(t *testing.T) {
 		}
 	}
 
+	// Ids collected for one text are not deleted with the next.
+	mustExec(t, s, "ALTER TABLE "+quoted+" ADD CONSTRAINT refuse CHECK 0")
+	if err := s.Logs().InsertBatch(ctx, []*LogRecord{entry("for person-three")}); err == nil {
+		t.Fatal("insert passed the constraint")
+	}
+	if _, err := s.Logs().DeleteByProjectText(ctx, "p", "person-two"); err == nil {
+		t.Fatal("erasure succeeded although a summary cannot be written")
+	}
+	mustExec(t, s, "ALTER TABLE "+quoted+" DROP CONSTRAINT refuse")
+	if n, err := s.Logs().DeleteByProjectText(ctx, "p", "person-three"); err != nil || n != 1 {
+		t.Fatalf("erasure of another text = %d, %v; want 1", n, err)
+	}
+	if n, err := s.Logs().CountByProjectText(ctx, "p", "person-two"); err != nil || n != 1 {
+		t.Fatalf("after it: person-two = %d, %v; want 1", n, err)
+	}
+
 	// The searched text is in no query or mutation that ClickHouse keeps.
 	mustExec(t, s, "SYSTEM FLUSH LOGS")
-	for table, column := range map[string]string{"system.query_log": "query", "system.mutations": "command"} {
+	var logged uint64
+	if err := s.db.QueryRowContext(ctx, "SELECT count() FROM system.query_log WHERE current_database = currentDatabase() AND position(query, 'needle') > 0").Scan(&logged); err != nil || logged == 0 {
+		t.Fatalf("search queries in the log: %d, %v", logged, err)
+	}
+	for _, where := range []string{
+		"system.query_log WHERE current_database = currentDatabase() AND position(query, concat('person', '-one')) > 0",
+		"system.mutations WHERE database = currentDatabase() AND position(command, concat('person', '-one')) > 0",
+	} {
 		var kept uint64
-		query := "SELECT count() FROM " + table + " WHERE position(" + column + ", concat('person', '-one')) > 0"
+		query := "SELECT count() FROM " + where
 		if err := s.db.QueryRowContext(ctx, query).Scan(&kept); err != nil || kept != 0 {
-			t.Errorf("%s holds the searched text %d times, %v", table, kept, err)
+			t.Errorf("searched text kept %d times in %s, %v", kept, where, err)
 		}
 	}
 }

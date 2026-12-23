@@ -214,6 +214,10 @@ func (r *clickhouseLogRepo) DeleteByProjectText(ctx context.Context, projectID, 
 }
 
 func (r *clickhouseLogRepo) collectErasureIDs(ctx context.Context, projectID, text string) error {
+	// An insert left behind by a client that went away could add its ids to the next erasure.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mutationTimeout)
+	defer cancel()
+
 	for _, query := range []string{
 		"CREATE TABLE IF NOT EXISTS erasure_ids (id UUID) ENGINE = MergeTree ORDER BY id",
 		"TRUNCATE TABLE erasure_ids",
@@ -243,6 +247,17 @@ func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where
 		}
 	}
 
+	// A deletion that outlived its request still selects from erasure_ids and changes the logs.
+	var running int64
+	if err := r.db.QueryRowContext(ctx,
+		"SELECT toInt64(count()) FROM system.mutations WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done",
+	).Scan(&running); err != nil {
+		return 0, fmt.Errorf("look for running mutations: %w", err)
+	}
+	if running > 0 {
+		return 0, fmt.Errorf("an earlier change of the logs table is still running, see system.mutations")
+	}
+
 	if prepare != nil {
 		if err := prepare(ctx); err != nil {
 			return 0, fmt.Errorf("find logs to delete: %w", err)
@@ -264,9 +279,9 @@ func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where
 	}
 
 	// Once the summaries are changed, detach from caller cancellation so a client disconnect
-	// cannot leave summary tables out of sync with logs.
-	mutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-	defer cancel()
+	// cannot leave summary tables out of sync with logs. Each statement has its own time limit:
+	// with one for all of them, a large deletion would stop at the same place every time.
+	mutCtx := context.WithoutCancel(ctx)
 
 	if err := r.rebuildSummaryViews(mutCtx, ranges, where, args); err != nil {
 		return 0, fmt.Errorf("rebuild summary tables: %w", err)
@@ -274,11 +289,20 @@ func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where
 
 	// Synchronous mutation so rows are gone before the call returns.
 	//nolint:gosec // G202: where is one of two constant conditions, values are arguments
-	if _, err := r.db.ExecContext(mutCtx, "ALTER TABLE logs DELETE WHERE "+where+" SETTINGS mutations_sync = 1", args...); err != nil {
+	if err := r.mutate(mutCtx, "ALTER TABLE logs DELETE WHERE "+where+" SETTINGS mutations_sync = 1", args...); err != nil {
 		return 0, fmt.Errorf("delete logs: %w", err)
 	}
 
 	return count, nil
+}
+
+const mutationTimeout = 5 * time.Minute
+
+func (r *clickhouseLogRepo) mutate(ctx context.Context, query string, args ...any) error {
+	ctx, cancel := context.WithTimeout(ctx, mutationTimeout)
+	defer cancel()
+	_, err := r.db.ExecContext(ctx, query, args...)
+	return err
 }
 
 func (r *clickhouseLogRepo) affectedRanges(ctx context.Context, where string, args []any) ([]affectedAgentRange, error) {
@@ -319,13 +343,13 @@ func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, ranges []af
 		return err
 	} else if quoted != "" {
 		for _, ar := range ranges {
-			if _, err := r.db.ExecContext(ctx,
+			if err := r.mutate(ctx,
 				fmt.Sprintf("ALTER TABLE %s DELETE WHERE agent_id = ? AND hour >= ? AND hour <= ? SETTINGS mutations_sync = 1", quoted),
 				ar.agentID, ar.minHour, ar.maxHour,
 			); err != nil {
 				return fmt.Errorf("delete logs_hourly_errors_mv: %w", err)
 			}
-			if _, err := r.db.ExecContext(ctx,
+			if err := r.mutate(ctx,
 				fmt.Sprintf(`INSERT INTO %s
 					SELECT agent_id, type, level, toStartOfHour(timestamp) AS hour, count() AS count
 					FROM logs
@@ -343,13 +367,13 @@ func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, ranges []af
 		return err
 	} else if quoted != "" {
 		for _, ar := range ranges {
-			if _, err := r.db.ExecContext(ctx,
+			if err := r.mutate(ctx,
 				fmt.Sprintf("ALTER TABLE %s DELETE WHERE agent_id = ? AND day >= ? AND day <= ? SETTINGS mutations_sync = 1", quoted),
 				ar.agentID, ar.minDay, ar.maxDay,
 			); err != nil {
 				return fmt.Errorf("delete logs_daily_volume_mv: %w", err)
 			}
-			if _, err := r.db.ExecContext(ctx,
+			if err := r.mutate(ctx,
 				fmt.Sprintf(`INSERT INTO %s
 					SELECT agent_id, type, toDate(timestamp) AS day,
 					       count() AS total_count,
@@ -370,13 +394,13 @@ func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, ranges []af
 		return err
 	} else if quoted != "" {
 		for _, ar := range ranges {
-			if _, err := r.db.ExecContext(ctx,
+			if err := r.mutate(ctx,
 				fmt.Sprintf("ALTER TABLE %s DELETE WHERE agent_id = ? AND hour >= ? AND hour <= ? SETTINGS mutations_sync = 1", quoted),
 				ar.agentID, ar.minHour, ar.maxHour,
 			); err != nil {
 				return fmt.Errorf("delete logs_http_stats_mv: %w", err)
 			}
-			if _, err := r.db.ExecContext(ctx,
+			if err := r.mutate(ctx,
 				fmt.Sprintf(`INSERT INTO %s
 					SELECT agent_id, toStartOfHour(timestamp) AS hour, http_status, count() AS count
 					FROM logs

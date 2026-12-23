@@ -645,9 +645,9 @@ func TestLongKeysStayMasked(t *testing.T) {
 	// A rule for secrets wins over the exception for names.
 	const name = "catalog_category_product_index_store1"
 	for text, want := range map[string]string{
-		"api_key=" + name:                "api_key=[secret]",
-		"Authorization: Bearer " + name:  "Authorization: [secret] [token]",
-		"got sk_live_catalog_category_1": "got [token]",
+		"api_key=" + name:                      "api_key=[secret]",
+		"Authorization: Bearer " + name:        "Authorization: [secret] [token]",
+		"got sk_live_catalog_category_store12": "got [token]",
 	} {
 		if got := Default().MaskText(text); got != want {
 			t.Errorf("%q: got %q, want %q", text, got, want)

@@ -313,7 +313,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	if h.logStorage != nil {
 		deleted, err := h.logStorage.Logs().DeleteByProject(ctx, id)
 		if err != nil {
-			log.Printf("delete project logs error: %v", err)
+			log.Printf("delete logs of project %s error: %v", id, err)
 			jsonError(w, http.StatusInternalServerError, errCodeInternalError, deleteLogsFailure)
 			return
 		}
@@ -330,7 +330,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	jsonNoContent(w)
 }
 
-const deleteLogsFailure = "failed to delete project logs, some may be deleted already; repeat the request to finish; see the server log"
+const deleteLogsFailure = "failed to delete project logs, some may be deleted already and summary counts may be too low; repeat the request to finish; see the server log"
 
 // LogCountResponse reports how many logs belong to a project.
 type LogCountResponse struct {
@@ -455,7 +455,7 @@ func (h *Handler) EraseLogs(w http.ResponseWriter, r *http.Request) {
 
 	deleted, err := h.logStorage.Logs().DeleteByProjectText(ctx, id, req.Text)
 	if err != nil {
-		log.Printf("erase project logs delete error: %v", err)
+		log.Printf("erase logs of project %s error: %v", id, err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, deleteLogsFailure)
 		return
 	}

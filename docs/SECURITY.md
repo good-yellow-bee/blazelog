@@ -23,10 +23,10 @@ Masking is on by default and covers the message, the raw text, the URI, all fiel
 | `[phone]` | International, Polish, UK and US phone numbers, numbers after a word like `tel.`, and phone fields |
 | `[order]` | Order numbers in fields like `order_id` or `increment_id`, after a word like `order`, or in order URLs |
 | `[ip]` | IPv4 and IPv6 addresses |
-| `[token]` | JWTs, values after `Bearer`, `Basic` or `Token`, API keys with a known prefix (`sk-`, `ghp_`, `xoxb-`, `AKIA`), and long random strings of letters and digits. Table and index names stay: at least three words of small letters joined by `_`, such as `catalog_category_product_index_store1` |
+| `[token]` | JWTs, values after `Bearer`, `Basic` or `Token`, API keys with a known prefix (`sk-`, `ghp_`, `xoxb-`, `AKIA`), and long random strings of letters and digits. Table and index names stay: at least three words joined by `_`, each two or more small letters with at most four digits at the end, such as `catalog_category_product_index_store1` |
 | `[secret]` | Values of fields like `password`, `secret`, `token`, `api_key`, `session`, `form_key`; `Cookie` and `Set-Cookie` headers; `user:pass@` in URLs |
 | `[card]` | Card numbers |
-| `[name]` | The sign-in name (`remote_user`) in nginx, Apache and PHP-FPM access logs; names in fields like `firstname` or `nazwisko`, before `<email>`, after `Mr`, `Pan` or a word like `customer`, and common Polish and English first names followed by a surname |
+| `[name]` | The sign-in name (`remote_user`) in nginx, Apache and PHP-FPM access logs (a format of your own masks only the `remote_user` field, not the raw text); names in fields like `firstname` or `nazwisko`, before `<email>`, after `Mr`, `Pan` or a word like `customer`, and common Polish and English first names followed by a surname |
 | `[address]` | Polish and English street addresses, Polish and UK postcodes, and address fields |
 | `[query]` | Values in the query part of a URL; the parameter names stay |
 

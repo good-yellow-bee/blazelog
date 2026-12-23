@@ -335,7 +335,7 @@ func deleteProjectRecord(ctx context.Context) error {
 	if err := store.Projects().Delete(ctx, project.ID); err != nil {
 		return fmt.Errorf("delete project: %w", err)
 	}
-	fmt.Printf("Project deleted: %s\n", project.Name)
+	fmt.Printf("Project deleted: %s (ID %s)\n", project.Name, project.ID)
 	return nil
 }
 

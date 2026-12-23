@@ -222,3 +222,27 @@ func TestAccessLogSignInNameIsMasked(t *testing.T) {
 		}
 	}
 }
+
+func TestSignInNameIsMaskedInAccessLinesTheParserRejects(t *testing.T) {
+	const when = "23/Dec/2026:10:00:00 +0100"
+	for typ, line := range map[string]string{
+		"nginx":  "203.0.113.7 - jsmith [" + when + `] shop.example.com "GET / HTTP/1.1" 200 5`,
+		"apache": "shop.example.com 203.0.113.7 - jsmith [" + when + `] "GET / HTTP/1.1" 200 5 1234`,
+		"php":    "203.0.113.7 - jan jsmith " + when + ` "GET /index.php" 200`,
+		"auto":   "203.0.113.7 - jsmith [" + when + `] "GET / HTTP/1.1`,
+	} {
+		entries := collectWithConfig(t, SourceConfig{Name: "web", Type: typ}, line+"\n")
+		if len(entries) != 1 || strings.Contains(entries[0].Raw+entries[0].Message, "jsmith") {
+			t.Errorf("%s: %+v", typ, entries)
+		}
+	}
+	for typ, line := range map[string]string{
+		"nginx": "203.0.113.7 - jsmith [" + when + `] "GET / HTTP/1.1" 200 5 "-" "curl"`,
+		"php":   "203.0.113.7 - jsmith " + when + ` "GET /index.php" 200`,
+	} {
+		entries := collectWithConfig(t, SourceConfig{Name: "web", Type: typ}, line+"\n")
+		if len(entries) != 1 || entries[0].Fields["remote_user"] != privacy.Name || strings.Contains(entries[0].Raw+entries[0].Message, "jsmith") {
+			t.Errorf("%s: %+v", typ, entries)
+		}
+	}
+}
