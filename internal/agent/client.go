@@ -11,6 +11,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/security"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // TLSConfig holds TLS configuration for the agent client.
@@ -28,6 +29,7 @@ type Client struct {
 	stream    blazelogv1.LogService_StreamLogsClient
 	agentID   string
 	projectID string
+	maxBatch  int
 	sequence  uint64
 
 	mu     sync.Mutex
@@ -86,6 +88,7 @@ func (c *Client) Register(ctx context.Context, info *blazelogv1.AgentInfo) (*bla
 
 	c.agentID = resp.AgentId
 	c.projectID = info.ProjectId
+	c.maxBatch = int(resp.GetConfig().GetMaxBatchSize())
 	return resp, nil
 }
 
@@ -103,29 +106,52 @@ func (c *Client) StartStream(ctx context.Context) error {
 	return nil
 }
 
-// SendBatch sends a batch of log entries to the server.
-func (c *Client) SendBatch(ctx context.Context, entries []*blazelogv1.LogEntry) error {
+// MaxBatchSize returns the most entries the server takes in one batch, or 0 if it did not say.
+func (c *Client) MaxBatchSize() int {
+	return c.maxBatch
+}
+
+// SendBatch sends a batch of marshaled log entries to the server and returns its
+// sequence number. The server's response with this number says whether they are stored.
+func (c *Client) SendBatch(entries [][]byte) (uint64, error) {
 	c.mu.Lock()
 	stream := c.stream
 	c.mu.Unlock()
 
 	if stream == nil {
-		return fmt.Errorf("stream not started")
+		return 0, fmt.Errorf("stream not started")
 	}
 
 	seq := atomic.AddUint64(&c.sequence, 1)
 	batch := &blazelogv1.LogBatch{
-		Entries:   entries,
 		AgentId:   c.agentID,
 		ProjectId: c.projectID,
 		Sequence:  seq,
 	}
+	// Marshaling copies unknown fields as they are, so the entries need not be decoded for it.
+	batch.ProtoReflect().SetUnknown(entriesField(entries))
 
 	if err := stream.Send(batch); err != nil {
-		return fmt.Errorf("send batch: %w", err)
+		return 0, fmt.Errorf("send batch: %w", err)
 	}
 
-	return nil
+	return seq, nil
+}
+
+// entriesNumber is the field number of LogBatch.entries.
+var entriesNumber = (&blazelogv1.LogBatch{}).ProtoReflect().Descriptor().Fields().ByName("entries").Number()
+
+func entriesField(entries [][]byte) []byte {
+	size := 0
+	for _, data := range entries {
+		size += protowire.SizeTag(entriesNumber) + protowire.SizeBytes(len(data))
+	}
+	field := make([]byte, 0, size)
+	for _, data := range entries {
+		field = protowire.AppendTag(field, entriesNumber, protowire.BytesType)
+		field = protowire.AppendBytes(field, data)
+	}
+	return field
 }
 
 // ReceiveResponses starts receiving responses from the server.
@@ -189,7 +215,7 @@ func (c *Client) AgentID() string {
 	return c.agentID
 }
 
-// Close closes the client connection.
+// Close closes the client connection, which ends the stream too.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -198,10 +224,6 @@ func (c *Client) Close() error {
 		return nil
 	}
 	c.closed = true
-
-	if c.stream != nil {
-		_ = c.stream.CloseSend() // Log but don't fail
-	}
 
 	return c.conn.Close()
 }

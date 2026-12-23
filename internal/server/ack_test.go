@@ -1,0 +1,134 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// fakeBuffer hands every added batch to the test, which decides its result.
+type fakeBuffer struct {
+	added chan addedBatch
+}
+
+type addedBatch struct {
+	records []*LogRecord
+	result  chan error
+}
+
+func (b *fakeBuffer) AddBatch(entries []*LogRecord) <-chan error {
+	result := make(chan error, 1)
+	b.added <- addedBatch{entries, result}
+	return result
+}
+
+func (b *fakeBuffer) Close() error { return nil }
+
+func openStream(t *testing.T, buf LogBuffer) blazelogv1.LogService_StreamLogsClient {
+	t.Helper()
+	client, _, _ := startServer(t, buf)
+	stream, err := client.StreamLogs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stream
+}
+
+func sendEntries(t *testing.T, stream blazelogv1.LogService_StreamLogsClient, seq uint64, n int) {
+	t.Helper()
+	entries := make([]*blazelogv1.LogEntry, n)
+	for i := range entries {
+		entries[i] = &blazelogv1.LogEntry{Id: "3d5c1e53-6c1f-4f6e-9d59-3a1c8f2f7e10", Timestamp: timestamppb.Now()}
+	}
+	if err := stream.Send(&blazelogv1.LogBatch{Sequence: seq, Entries: entries}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStreamLogs_AcknowledgesAfterStoring(t *testing.T) {
+	buf := &fakeBuffer{added: make(chan addedBatch, 10)}
+	stream := openStream(t, buf)
+
+	responses := make(chan *blazelogv1.StreamResponse, 10)
+	go func() {
+		for {
+			resp, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			responses <- resp
+		}
+	}()
+	next := func() *blazelogv1.StreamResponse {
+		select {
+		case resp := <-responses:
+			return resp
+		case <-time.After(5 * time.Second):
+			t.Fatal("no response")
+			return nil
+		}
+	}
+
+	sendEntries(t, stream, 1, 2)
+	sendEntries(t, stream, 2, 1)
+	first, second := <-buf.added, <-buf.added // the second is taken before the first is stored
+	second.result <- errors.New("database is away")
+	select {
+	case resp := <-responses:
+		t.Fatalf("response %v before the first batch was stored", resp)
+	case <-time.After(50 * time.Millisecond):
+	}
+	first.result <- nil
+
+	if resp := next(); resp.AckedSequence != 1 || resp.Error != "" {
+		t.Errorf("first response %v", resp)
+	}
+	if resp := next(); resp.AckedSequence != 2 || resp.Error == "" || !resp.Retry {
+		t.Errorf("second response %v, want an error with retry", resp)
+	}
+
+	sendEntries(t, stream, 3, maxBatchSize+1)
+	if resp := next(); resp.AckedSequence != 3 || resp.Error == "" || resp.Retry {
+		t.Errorf("response to a batch over the limit %v, want a final error", resp)
+	}
+	sendEntries(t, stream, 4, maxBatchSize) // the stream goes on
+	(<-buf.added).result <- nil
+	if resp := next(); resp.AckedSequence != 4 || resp.Error != "" {
+		t.Errorf("fourth response %v", resp)
+	}
+}
+
+func TestConvertToRecords(t *testing.T) {
+	const id = "3d5c1e53-6c1f-4f6e-9d59-3a1c8f2f7e10"
+	at := func(year int) *timestamppb.Timestamp {
+		return timestamppb.New(time.Date(year, 1, 2, 3, 4, 5, 0, time.UTC))
+	}
+	batch := &blazelogv1.LogBatch{Entries: []*blazelogv1.LogEntry{
+		{Id: id, Timestamp: at(2026), Message: strings.Repeat("a", maxMessageLen-1) + "żółw"},
+		{Id: "not a UUID", Timestamp: at(1)},
+		{Timestamp: at(9999)},
+	}}
+	p := NewProcessor(false, nil)
+	got, again := p.convertToRecords(batch), p.convertToRecords(batch)
+
+	if got[0].ID != id || got[2].ID != "" {
+		t.Errorf("IDs %q and %q, want the agent's and none", got[0].ID, got[2].ID)
+	}
+	if len(got[1].ID) != 36 || got[1].ID != again[1].ID {
+		t.Errorf("ID %q for an invalid one, then %q", got[1].ID, again[1].ID)
+	}
+	if m := got[0].Message; !utf8.ValidString(m) || len(m) != maxMessageLen-1 {
+		t.Errorf("message cut to %d bytes, valid UTF-8: %v", len(m), utf8.ValidString(m))
+	}
+	for i, year := range []int{2026, 1970, 1970} {
+		if got[i].Timestamp.Year() != year {
+			t.Errorf("entry %d stored at %v, want year %d", i, got[i].Timestamp, year)
+		}
+	}
+}

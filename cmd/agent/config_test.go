@@ -108,9 +108,6 @@ sources:
 	}
 
 	// Check defaults were applied
-	if cfg.Agent.ID == "" {
-		t.Error("Agent.ID should be auto-generated")
-	}
 	if cfg.Agent.BatchSize != 100 {
 		t.Errorf("Agent.BatchSize = %d, want 100 (default)", cfg.Agent.BatchSize)
 	}

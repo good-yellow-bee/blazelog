@@ -39,6 +39,10 @@ message LogEntry {
 
   // Path to the source file.
   string file_path = 10;
+
+  // Identifies the entry (a UUID). It is the same each time the entry is sent,
+  // and the server stores an ID once. Agents that never resend leave it empty.
+  string id = 11;
 }
 
 // LogBatch contains multiple log entries for efficient streaming.

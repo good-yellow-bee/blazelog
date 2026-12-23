@@ -237,9 +237,8 @@ type source struct{ typ, path string }
 type agent struct {
 	dir, server string
 	sources     []source
-	batch       int    // 0: the product default
-	flush       string // empty: the product default
-	reconnect   bool   // reconnect fast, so a short outage does not need a long wait
+	batch       int  // 0: the product default
+	reconnect   bool // reconnect fast, so a short outage does not need a long wait
 	parsers     string
 	startAt     string // empty: the product default
 	proc        *process
@@ -252,9 +251,6 @@ func (a *agent) start() error {
 	cfg := fmt.Sprintf("server: {address: %q, tls: {enabled: false}}\nagent:\n  id: bench\n  name: bench\n", a.server)
 	if a.batch > 0 {
 		cfg += fmt.Sprintf("  batch_size: %d\n", a.batch)
-	}
-	if a.flush != "" {
-		cfg += "  flush_interval: " + a.flush + "\n"
 	}
 	cfg += fmt.Sprintf("reliability:\n  buffer_dir: %q\n", filepath.Join(a.dir, "buffer"))
 	if a.reconnect {
