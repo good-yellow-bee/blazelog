@@ -28,38 +28,58 @@ var cases = []testCase{
 				c.omit[name] = true
 			}
 		}
-		for to := range c.platform.Outputs {
+		for _, to := range c.platform.outputKeys() {
 			c.cause("exception", to)
 		}
 	}, false},
 	{"T1", "errors of all kinds with traces", func(c *run) {
 		c.many(200, 2, "exception", "")
-		c.many(20, 2, "exception", "php")
-		c.many(20, 2, "exception", "apache")
-		for _, kind := range []string{"warning", "deprecated", "database", "payment", "plain"} {
+		for _, to := range c.platform.otherOutputs() {
+			c.many(20, 2, "exception", to)
+		}
+		for _, kind := range c.platform.Cases.T1 {
 			c.many(20, 2, kind, "")
 		}
-		c.many(5, 1, "cli", "")
-		c.cause("cron", "")
+		if c.platform.hasKind("cli") {
+			c.many(5, 1, "cli", "")
+		}
+		if c.platform.hasKind("cron") {
+			c.cause("cron", "")
+		}
 	}, false},
 	{"T2", "one error, then a minute of silence", func(c *run) {
-		for to := range c.platform.Outputs {
+		for _, to := range c.platform.outputKeys() {
 			c.cause("exception", to)
 		}
 	}, false},
 	{"T3", "20 errors at the same time", func(c *run) {
 		c.many(200, 20, "exception", "")
-		c.many(100, 20, "exception", "apache")
+		if to := c.platform.Cases.OtherOutput; to != "" {
+			c.many(100, 20, "exception", to)
+		}
 	}, false},
 	{"T4", "an entry written in two parts", func(c *run) { c.halves("\n#1 /srv/", "blz.php(2): b()") }, false},
 	{"T4-line", "the same, with the pause at a line end", func(c *run) { c.halves("\n", "#1 /srv/blz.php(2): b()") }, true},
 	{"T12", "Polish letters and one line in ISO 8859-2", func(c *run) {
-		for to := range c.platform.Outputs {
-			c.many(5, 1, "polish", to)
-			c.cause("latin2", to)
-			c.many(5, 1, "database", to)
+		hasPolish, hasLatin2 := c.platform.hasKind("polish"), c.platform.hasKind("latin2")
+		if !hasPolish && !hasLatin2 && len(c.platform.Cases.T12PerOutput) == 0 && len(c.platform.Cases.T12Extra) == 0 {
+			c.na("no non-ASCII kinds configured")
+			return
 		}
-		c.many(5, 1, "payment", "")
+		for _, to := range c.platform.outputKeys() {
+			if hasPolish {
+				c.many(5, 1, "polish", to)
+			}
+			if hasLatin2 {
+				c.cause("latin2", to)
+			}
+			for _, kind := range c.platform.Cases.T12PerOutput {
+				c.many(5, 1, kind, to)
+			}
+		}
+		for _, kind := range c.platform.Cases.T12Extra {
+			c.many(5, 1, kind, "")
+		}
 	}, false},
 	{"T14-spring", "time zone, the hour that is left out", func(c *run) {
 		c.clockChange(time.Date(2027, 3, 28, 0, 58, 30, 0, time.UTC))
@@ -68,36 +88,57 @@ var cases = []testCase{
 		c.clockChange(time.Date(2027, 10, 31, 0, 58, 30, 0, time.UTC))
 	}, false},
 	{"T15", "errors between other lines", func(c *run) {
+		if len(c.platform.Cases.T15) == 0 {
+			c.na("no noise kinds configured")
+			return
+		}
 		for range 10 {
-			for _, kind := range []string{"debug", "info", "text", "exception", "raw", "payment"} {
+			for _, kind := range c.platform.Cases.T15 {
 				c.cause(kind, "")
 			}
-			for range 5 {
-				must(c.shop.get("/license.txt"))
+			if c.platform.Trigger.Static != "" {
+				for range 5 {
+					must(c.shop.get(c.platform.Trigger.Static))
+				}
 			}
 		}
 		time.Sleep(time.Minute) // the agent logs its counts once a minute
 		out := must(c.blazelog.compose("logs", "--no-log-prefix", "agent"))
 		for line := range strings.Lines(out) {
-			if strings.Contains(line, "source woocommerce: ") {
+			if c.matchesT15Source(line) {
 				c.note("agent: %s", strings.TrimSpace(line))
 			}
 		}
 	}, false},
 	{"T5", "rotation by rename", func(c *run) {
-		for _, to := range []string{"", "apache"} {
+		outputs := c.platform.rotateOutputs()
+		if len(outputs) == 0 {
+			c.na("no fixed-path log file to rotate")
+			return
+		}
+		for _, to := range outputs {
 			wait := c.meanwhile(200, 4, 80*time.Second, "exception", to)
-			deep := c.meanwhile(20, 2, 80*time.Second, "deep", to) // long entries, so that some are cut by the rotation
+			var deep func()
+			if c.platform.hasKind("deep") {
+				deep = c.meanwhile(20, 2, 80*time.Second, "deep", to) // long entries, so that some are cut by the rotation
+			}
 			for range 4 {
 				time.Sleep(15 * time.Second)
 				c.rotate(renameScript, to)
 			}
 			wait()
-			deep()
+			if deep != nil {
+				deep()
+			}
 		}
 	}, false},
 	{"T6", "rotation by copy and truncate", func(c *run) {
-		for _, to := range []string{"", "apache"} {
+		outputs := c.platform.rotateOutputs()
+		if len(outputs) == 0 {
+			c.na("no fixed-path log file to rotate")
+			return
+		}
+		for _, to := range outputs {
 			wait := c.meanwhile(200, 4, 80*time.Second, "exception", to)
 			for range 4 {
 				time.Sleep(15 * time.Second)
@@ -107,13 +148,26 @@ var cases = []testCase{
 		}
 	}, false},
 	{"T6-grow", "a truncated file that outgrows its old size at once", func(c *run) {
-		c.many(10, 2, "warning", "")
+		path := c.platform.Sources[c.platform.Outputs[""]].Path
+		if strings.Contains(path, "*") {
+			c.na("default log uses a file pattern, not a fixed path")
+			return
+		}
+		smallKind := "exception"
+		if c.platform.hasKind("warning") {
+			smallKind = "warning"
+		}
+		growKind := "exception"
+		if c.platform.hasKind("deep") {
+			growKind = "deep"
+		}
+		c.many(10, 2, smallKind, "")
 		time.Sleep(15 * time.Second)
 		c.rotate(copyScript, "")
-		c.many(3, 1, "warning", "")
+		c.many(3, 1, smallKind, "")
 		time.Sleep(5 * time.Second)
 		size := func() (n int) {
-			_, err := fmt.Sscan(must(c.shop.sh("shop", `stat -c %s "$1"`, c.platform.Sources[c.platform.Outputs[""]].Path)), &n)
+			_, err := fmt.Sscan(must(c.shop.sh("shop", `stat -c %s "$1"`, path)), &n)
 			check(err)
 			return n
 		}
@@ -124,22 +178,46 @@ var cases = []testCase{
 			}
 		}()
 		c.rotate(copyScript, "")
-		c.many(20, 1, "deep", "") // one by one: WooCommerce overwrites its own files when two requests rotate them
+		c.many(20, 1, growKind, "") // one by one: some shops overwrite files when parallel requests rotate them
 	}, false},
-	{"T7", "a new file at midnight and at 5 MB", func(c *run) {
+	{"T7", "a new daily file, and a size limit where the platform has one", func(c *run) {
+		daily := c.platform.Cases.Daily
+		if daily.Source == "" {
+			reason := daily.Reason
+			if reason == "" {
+				reason = "no daily log file in this platform"
+			}
+			c.na("%s", reason)
+			return
+		}
+		src := c.platform.Sources[daily.Source]
 		defer func() { check(c.shop.setClock(time.Time{})) }()
-		midnight := time.Now().UTC().Truncate(24 * time.Hour)
+		now := time.Now().In(src.zone)
+		midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, src.zone)
 		c.at(midnight.Add(-40*time.Second), 15*time.Minute)
-		first := must(c.shop.files(c.platform.Sources["woocommerce"]))
+		c.cause("exception", "") // ensure the pre-midnight day's file exists before counting
+		first := must(c.shop.files(src))
 		wait := c.meanwhile(80, 4, 80*time.Second, "exception", "")
-		c.steady(80, 4, 80*time.Second, "payment", "")
+		if daily.ExtraKind != "" {
+			c.steady(80, 4, 80*time.Second, daily.ExtraKind, "")
+		}
 		wait()
-		before := must(c.shop.files(c.platform.Sources["woocommerce"]))
-		c.many(100, 4, "chunk", "")
-		c.many(20, 4, "payment", "")
-		after := must(c.shop.files(c.platform.Sources["woocommerce"]))
-		if len(before) <= len(first) || len(after) <= len(before) {
-			c.fail("no new file: %d at first, %d after midnight, %d after more than 5 MB", len(first), len(before), len(after))
+		before := must(c.shop.files(src))
+		if daily.ChunkKind != "" {
+			c.many(100, 4, daily.ChunkKind, "")
+			if daily.AfterKind != "" {
+				c.many(20, 4, daily.AfterKind, "")
+			}
+			after := must(c.shop.files(src))
+			if len(before) <= len(first) || len(after) <= len(before) {
+				label := daily.SizeLimit
+				if label == "" {
+					label = "the size limit"
+				}
+				c.fail("no new file: %d at first, %d after midnight, %d after more than %s", len(first), len(before), len(after), label)
+			}
+		} else if len(before) <= len(first) {
+			c.fail("no new file after midnight: %d at first, %d after", len(first), len(before))
 		}
 	}, false},
 	{"T8-stop", "agent stopped, 50 errors, started", func(c *run) {
@@ -147,7 +225,7 @@ var cases = []testCase{
 		time.Sleep(10 * time.Second)
 		c.agent("stop")
 		wait()
-		c.many(50, 4, "exception", "apache")
+		c.many(50, 4, "exception", c.platform.Cases.OtherOutput)
 		c.agent("start")
 		c.many(10, 2, "exception", "")
 	}, false},
@@ -158,7 +236,7 @@ var cases = []testCase{
 			c.agent("kill")
 			wait()
 			c.agent("start")
-			c.many(10, 2, "exception", "apache")
+			c.many(10, 2, "exception", c.platform.Cases.OtherOutput)
 		}
 	}, false},
 	{"T9", "5 minutes without network, 500 errors", func(c *run) { c.cut(func() {}) }, false},
@@ -171,6 +249,10 @@ var cases = []testCase{
 	{"T11", "a log of 2 GB before the first start of the agent, then new errors", func(c *run) {
 		source := c.platform.Outputs[""]
 		path := c.platform.Sources[source].Path
+		if strings.Contains(path, "*") {
+			c.na("default log uses a file pattern, not a fixed path")
+			return
+		}
 		c.agent("rm", "-f", "-s")
 		must(command("", nil, "docker", "volume", "rm", c.blazelog.name+"-agent-data"))
 		// Real entries of the cases before, over and over.
@@ -187,8 +269,12 @@ var cases = []testCase{
 		check(c.blazelog.startAgent())
 		time.Sleep(10 * time.Second)
 		c.many(200, 4, "exception", "")
-		c.cause("big", "")
-		c.cause("deep", "")
+		if c.platform.hasKind("big") {
+			c.cause("big", "")
+		}
+		if c.platform.hasKind("deep") {
+			c.cause("deep", "")
+		}
 		c.many(5, 1, "exception", "")
 		memory := c.memory()
 		c.note("%d bytes before the start; memory %s", bytes, memory)
@@ -227,8 +313,25 @@ func (c *run) rotate(script, to string) {
 	}
 }
 
+func (c *run) matchesT15Source(line string) bool {
+	if c.platform.Cases.T15Source != "" {
+		return strings.Contains(line, "source "+c.platform.Cases.T15Source+": ")
+	}
+	for name := range c.platform.Sources {
+		if strings.Contains(line, "source "+name+": ") {
+			return true
+		}
+	}
+	return false
+}
+
 // halves writes entries in two parts, the only ones that no shop wrote.
 func (c *run) halves(first, second string) {
+	src := c.platform.halfSource()
+	if !c.platform.hasKind("half") || src == nil {
+		c.na("no half-entry source configured")
+		return
+	}
 	for range 5 {
 		id, req := c.add("half", "")
 		now := time.Now()
@@ -236,7 +339,7 @@ func (c *run) halves(first, second string) {
 		head := "[" + now.UTC().Format("02-Jan-2006 15:04:05") + " UTC] PHP Fatal error:  Uncaught RuntimeException: " + id +
 			" half in /srv/blz.php:3\nStack trace:\n#0 /srv/blz.php(1): a()"
 		must(c.shop.sh("shop", `[ -f "$1" ] || install -m 666 /dev/null "$1"; printf %s "$2" >> "$1"; sleep 2; printf '%s\n' "$3" >> "$1"`,
-			c.platform.Sources["debug"].Path, head+first, second+"\n#2 {main}\n  thrown in /srv/blz.php on line 3"))
+			src.Path, head+first, second+"\n#2 {main}\n  thrown in /srv/blz.php on line 3"))
 		time.Sleep(3 * time.Second)
 	}
 }
@@ -245,13 +348,16 @@ func (c *run) halves(first, second string) {
 func (c *run) clockChange(from time.Time) {
 	defer func() { check(c.shop.setClock(time.Time{})) }()
 	c.at(from, 30*time.Minute)
-	c.cause("exception", "")                                                  // alone: of two at once in a new day WooCommerce once wrote only one
+	c.cause("exception", "")                                                  // alone: of two at once in a new day some shops write only one
 	c.windows = []window{{from.Add(-2 * time.Hour), from.Add(2 * time.Hour)}} // finds a time that is an hour off too
-	waits := make([]func(), 0, 3)
-	for _, to := range []string{"", "php", "apache"} {
+	outputs := c.platform.outputKeys()
+	waits := make([]func(), 0, len(outputs))
+	for _, to := range outputs {
 		waits = append(waits, c.meanwhile(20, 2, 3*time.Minute, "exception", to))
 	}
-	c.steady(20, 2, 3*time.Minute, "plain", "")
+	if c.platform.hasKind("plain") {
+		c.steady(20, 2, 3*time.Minute, "plain", "")
+	}
 	for _, wait := range waits {
 		wait()
 	}

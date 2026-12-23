@@ -4,6 +4,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,5 +96,184 @@ func TestProblem(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestPlatformHelpers(t *testing.T) {
+	p := testPlatform(t)
+	if got, want := p.outputKeys(), []string{"", "apache", "php"}; !slices.Equal(got, want) {
+		t.Errorf("outputKeys: got %v, want %v", got, want)
+	}
+	if got, want := p.otherOutputs(), []string{"apache", "php"}; !slices.Equal(got, want) {
+		t.Errorf("otherOutputs: got %v, want %v", got, want)
+	}
+	if got, want := p.rotateOutputs(), []string{"", "apache"}; !slices.Equal(got, want) {
+		t.Errorf("rotateOutputs: got %v, want %v", got, want)
+	}
+	if src := p.halfSource(); src == nil || src.Path != p.Sources["debug"].Path {
+		t.Errorf("halfSource: got %v, want debug", src)
+	}
+	if got, want := expandTemplate("/x/{id}?k={kind}&to={to}", "ID1", "exception", "apache"), "/x/ID1?k=exception&to=apache"; got != want {
+		t.Errorf("expandTemplate: got %q, want %q", got, want)
+	}
+}
+
+func TestValidateCasesErrors(t *testing.T) {
+	base := `
+sources:
+  app:
+    type: php
+    path: /logs/app.log
+    files: /logs/app.log*
+    head: '^(?P<time>\S+) '
+    layout: "2006-01-02T15:04:05Z07:00"
+  glob:
+    type: php
+    path: /logs/*.log
+    files: /logs/*.log*
+    head: '^(?P<time>\S+) '
+    layout: "2006-01-02T15:04:05Z07:00"
+outputs: {"": app}
+kinds:
+  exception: {output: fatal}
+`
+	for _, tt := range []struct {
+		name, doc, wantErr string
+	}{
+		{"missing default output", "sources:\n  app:\n    type: php\n    path: /a.log\n    head: '^(?P<time>\\S+) '\n    layout: '2006-01-02'\noutputs: {x: app}\nkinds:\n  exception: {output: fatal}\n", "default output"},
+		{"unknown output source", "sources:\n  app:\n    type: php\n    path: /a.log\n    head: '^(?P<time>\\S+) '\n    layout: '2006-01-02'\noutputs: {\"\": missing}\nkinds:\n  exception: {output: fatal}\n", "unknown source"},
+		{"missing exception kind", "sources:\n  app:\n    type: php\n    path: /a.log\n    head: '^(?P<time>\\S+) '\n    layout: '2006-01-02'\noutputs: {\"\": app}\nkinds:\n  warning: {output: warning}\n", "exception"},
+		{"unknown t1 kind", base + "cases:\n  t1: [missing]\n", "unknown kind"},
+		{"unknown t12_per_output kind", base + "cases:\n  t12_per_output: [missing]\n", "unknown kind"},
+		{"unknown t12_extra kind", base + "cases:\n  t12_extra: [missing]\n", "unknown kind"},
+		{"unknown t15 kind", base + "cases:\n  t15: [missing]\n", "unknown kind"},
+		{"unknown t15 source", base + "cases:\n  t15_source: missing\n", "unknown source"},
+		{"unknown daily source", base + "cases:\n  daily:\n    source: missing\n", "unknown source"},
+		{"unknown daily extra_kind", base + "cases:\n  daily:\n    source: glob\n    extra_kind: missing\n", "unknown kind"},
+		{"daily kinds without source", base + "cases:\n  daily:\n    extra_kind: exception\n", "daily.source"},
+		{"daily after without chunk", base + "cases:\n  daily:\n    source: glob\n    after_kind: exception\n", "chunk_kind"},
+		{"unknown other output", base + "cases:\n  other_output: apache\n", "unknown output"},
+		{"half with multiple sources", base + "  half: {app: fatal, glob: fatal}\n", "exactly one source"},
+		{"half with glob path", base + "  half: {glob: fatal}\n", "fixed file path"},
+		{"cli without trigger", base + "  cli: {output: fatal}\n", "trigger.cli"},
+		{"cron without trigger", base + "  cron: {output: fatal}\n", "trigger.cron"},
+		{"plain without trigger", base + "  plain: {output: fatal}\n", "trigger.plain"},
+		{"unknown skip case", base + "skip:\n  T99: reason\n", "unknown case"},
+		{"empty skip reason", base + "skip:\n  T7: \"  \"\n", "non-empty reason"},
+		{"unknown yaml key", base + "cases:\n  t_15: [exception]\n", "not found"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "platform.yaml"), []byte(tt.doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := loadPlatform(dir)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("got err %v, want substring %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestPlatformDefaultsAndEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+	doc := `
+sources:
+  glob:
+    type: php
+    path: /logs/*.log
+    files: /logs/*.log*
+    head: '^(?P<time>\S+) '
+    layout: "2006-01-02T15:04:05Z07:00"
+  fixed:
+    type: php
+    path: /logs/fixed.log
+    files: /logs/fixed.log*
+    head: '^(?P<time>\S+) '
+    layout: "2006-01-02T15:04:05Z07:00"
+outputs: {"": glob, other: fixed}
+kinds:
+  exception: {output: fatal}
+  half: {fixed: fatal}
+cases:
+  other_output: other
+skip:
+  T7: "no daily log"
+`
+	if err := os.WriteFile(filepath.Join(dir, "platform.yaml"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadPlatform(dir)
+	if err != nil {
+		t.Fatalf("loadPlatform: %v", err)
+	}
+	if p.Trigger.Request != "/index.php/{id}?blz={kind}&to={to}" {
+		t.Errorf("default Trigger.Request = %q", p.Trigger.Request)
+	}
+	if got, want := p.rotateOutputs(), []string{"other"}; !slices.Equal(got, want) {
+		t.Errorf("rotateOutputs: got %v, want %v", got, want)
+	}
+	if src := p.halfSource(); src != p.Sources["fixed"] {
+		t.Errorf("halfSource: got %v, want fixed", src)
+	}
+	c := &run{driver: &driver{platform: p}}
+	if !c.matchesT15Source("stats for source fixed: ok") {
+		t.Error("matchesT15Source should match any source when t15_source is empty")
+	}
+	p.Cases.T15Source = "glob"
+	if c.matchesT15Source("stats for source fixed: ok") || !c.matchesT15Source("stats for source glob: ok") {
+		t.Error("matchesT15Source should match only t15_source when set")
+	}
+}
+
+func TestRunCaseSkipAndNA(t *testing.T) {
+	p := testPlatform(t)
+	p.Skip = map[string]string{"T7": "no daily log"}
+	d := &driver{platform: p}
+	called := false
+	d.runCase(testCase{name: "T7", what: "daily", run: func(*run) { called = true }})
+	if called {
+		t.Fatal("skipped case should not execute")
+	}
+	if len(d.results) != 1 || !d.results[0].NA || !d.results[0].ok() {
+		t.Fatalf("unexpected skip result: %+v", d.results)
+	}
+
+	d.runCase(testCase{name: "T15", what: "noise", run: func(c *run) { c.na("no noise kinds") }})
+	if len(d.results) != 2 || !d.results[1].NA || d.results[1].Notes[0] != "no noise kinds" {
+		t.Fatalf("unexpected na result: %+v", d.results)
+	}
+
+	if (&result{Case: "T1", NA: true, Failed: true}).ok() {
+		t.Error("result with NA and Failed must not be ok")
+	}
+}
+
+func TestReportNA(t *testing.T) {
+	dir := t.TempDir()
+	d := &driver{
+		work: dir,
+		results: []*result{
+			{Case: "T1", Source: "app", Result: ledger.Result{Caused: 10, Written: 10, Read: 10}},
+			{Case: "T7", NA: true, Notes: []string{"no daily log file"}},
+		},
+	}
+	ok, err := d.report("demo 1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Error("report should pass when a case is n/a")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "report.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if !strings.Contains(text, "| T7 | | | | | | | | n/a: no daily log file |") {
+		t.Errorf("report missing n/a line:\n%s", text)
+	}
+	if strings.Contains(text, "- T7: no daily log file") {
+		t.Errorf("report should not duplicate n/a reason in notes:\n%s", text)
 	}
 }
