@@ -11,8 +11,8 @@ import (
 
 	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
 	"github.com/good-yellow-bee/blazelog/internal/models"
-	"github.com/good-yellow-bee/blazelog/internal/privacy"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 )
 
 const testTrace = "Stack trace:\n#0 /app/a.php(12): foo()\n\n#1 {main}"

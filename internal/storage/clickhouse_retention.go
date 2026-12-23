@@ -310,10 +310,10 @@ func (r *clickhouseLogRepo) affectedRanges(ctx context.Context, where string, ar
 
 // rebuildSummaryViews recounts the summaries of ranges, leaving out the entries matching where.
 func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, ranges []affectedAgentRange, where string, args []any) error {
-	without := " AND NOT (" + where + ")"
 	if len(ranges) == 0 {
 		return nil
 	}
+	without := " AND NOT (" + where + ")"
 
 	if _, quoted, err := innerTableName(ctx, r.db, "logs_hourly_errors_mv"); err != nil {
 		return err
