@@ -1,0 +1,8 @@
+{
+  "name": "blazelog/blztrigger",
+  "autoload": {
+    "psr-4": {
+      "BlzTrigger\\": "src/"
+    }
+  }
+}

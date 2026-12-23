@@ -70,10 +70,11 @@ type source struct {
 	Path     string // for the agent
 	Files    string // shell pattern of all files its entries may be in after a rotation
 	Timezone string
-	Start    string // begin of an entry; empty: every line is one
-	Head     string // all that stands before the message
-	Layout   string // of the group "time" in Head
-	Place    bool   // the entries have php_file and php_line
+	Start    string   // begin of an entry; empty: every line is one
+	Head     string   // all that stands before the message
+	Layout   string   // of the group "time" in Head
+	Layouts  []string // alternative layouts for platforms whose format changed across versions
+	Place    bool     // the entries have php_file and php_line
 
 	start, head *regexp.Regexp
 	zone        *time.Location
@@ -101,6 +102,17 @@ func loadPlatform(dir string) (*platform, error) {
 		}
 		if s.head.SubexpIndex("time") < 0 {
 			return nil, fmt.Errorf("head of %s has no group time", name)
+		}
+		if s.Layout != "" && len(s.Layouts) > 0 {
+			return nil, fmt.Errorf("source %s sets both layout and layouts", name)
+		}
+		if s.Layout == "" && len(s.Layouts) == 0 {
+			return nil, fmt.Errorf("source %s has no layout", name)
+		}
+		for _, layout := range s.Layouts {
+			if layout == "" {
+				return nil, fmt.Errorf("source %s has an empty entry in layouts", name)
+			}
 		}
 		if s.zone, err = time.LoadLocation(s.Timezone); err != nil {
 			return nil, fmt.Errorf("source %s: %w", name, err)
@@ -293,5 +305,18 @@ func (s *source) writtenTime(text string) (time.Time, error) {
 			return time.Time{}, err
 		}
 	}
-	return time.ParseInLocation(s.Layout, m[s.head.SubexpIndex("time")], zone)
+	value := m[s.head.SubexpIndex("time")]
+	layouts := s.Layouts
+	if len(layouts) == 0 {
+		layouts = []string{s.Layout}
+	}
+	var lastErr error
+	for _, layout := range layouts {
+		t, err := time.ParseInLocation(layout, value, zone)
+		if err == nil {
+			return t, nil
+		}
+		lastErr = err
+	}
+	return time.Time{}, lastErr
 }

@@ -161,6 +161,8 @@ kinds:
 		{"unknown skip case", base + "skip:\n  T99: reason\n", "unknown case"},
 		{"empty skip reason", base + "skip:\n  T7: \"  \"\n", "non-empty reason"},
 		{"unknown yaml key", base + "cases:\n  t_15: [exception]\n", "not found"},
+		{"both layout and layouts", "sources:\n  app:\n    type: php\n    path: /a.log\n    head: '^(?P<time>\\S+) '\n    layout: '2006-01-02'\n    layouts: ['2006-01-02']\noutputs: {\"\": app}\nkinds:\n  exception: {output: fatal}\n", "both layout and layouts"},
+		{"missing layout", "sources:\n  app:\n    type: php\n    path: /a.log\n    head: '^(?P<time>\\S+) '\noutputs: {\"\": app}\nkinds:\n  exception: {output: fatal}\n", "has no layout"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -246,6 +248,32 @@ func TestRunCaseSkipAndNA(t *testing.T) {
 
 	if (&result{Case: "T1", NA: true, Failed: true}).ok() {
 		t.Error("result with NA and Failed must not be ok")
+	}
+}
+
+func TestWrittenTimeMultipleLayouts(t *testing.T) {
+	p, err := loadPlatform("prestashop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prod := p.Sources["prod"]
+	for _, tt := range []struct {
+		name string
+		line string
+		want time.Time
+	}{
+		{"monolog3", "[2026-12-23T11:16:49.568461+01:00] console.CRITICAL: fail", time.Date(2026, 12, 23, 10, 16, 49, 568461000, time.UTC)},
+		{"monolog1", "[2026-12-23 11:16:49] console.CRITICAL: fail", time.Date(2026, 12, 23, 10, 16, 49, 0, time.UTC)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := prod.writtenTime(tt.line)
+			if err != nil {
+				t.Fatalf("writtenTime: %v", err)
+			}
+			if !got.Equal(tt.want) {
+				t.Errorf("got %s, want %s", got.UTC(), tt.want)
+			}
+		})
 	}
 }
 

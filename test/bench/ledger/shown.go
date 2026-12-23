@@ -2,7 +2,10 @@ package ledger
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
+	"io"
 	"net"
 	"regexp"
 	"slices"
@@ -62,6 +65,9 @@ func SameShown(written string, head *regexp.Regexp, row *Row, personal func(Mask
 	if row.Type == "apache" {
 		text = unescapeApache(text)
 	}
+	if row.Type == "prestashop" && strings.HasPrefix(text, "*") {
+		text = html.UnescapeString(text)
+	}
 	text = strings.ToValidUTF8(text, "\uFFFD")
 	at := head.FindStringIndex(text)
 	if len(at) == 0 || at[0] != 0 {
@@ -93,12 +99,16 @@ func SameShown(written string, head *regexp.Regexp, row *Row, personal func(Mask
 	return problem
 }
 
-// sameRest checks what follows the message: the trace, then the context of WooCommerce.
+// sameRest checks what follows the message: the trace, then the context of WooCommerce or Monolog.
 func sameRest(text string, from, size int, row *Row, personal func(Masked) bool) string {
 	trace, cut := cutMark(row.Trace)
 	context, _ := row.Fields["context"].(map[string]any)
 	frames, _ := context["backtrace"].([]any)
-	if trace == joinFrames(frames) {
+	wantTrace := joinFrames(frames)
+	if wantTrace == "" {
+		wantTrace = monologExceptionTrace(context)
+	}
+	if trace == wantTrace {
 		return sameContext(text[from:], size, row, personal)
 	}
 	if trace == "" {
@@ -125,13 +135,18 @@ func sameRest(text string, from, size int, row *Row, personal func(Masked) bool)
 func sameContext(rest string, size int, row *Row, personal func(Masked) bool) string {
 	rest = strings.TrimRight(rest, " \t\r\n")
 	if rest == "" {
-		if row.Fields["context"] != nil || row.Fields["context_text"] != nil {
+		if row.Fields["context"] != nil || row.Fields["context_text"] != nil || row.Fields["extra"] != nil {
 			return "a context that is not in the log"
 		}
 		return ""
 	}
 	written, ok := strings.CutPrefix(rest, " CONTEXT: ")
 	if !ok {
+		if monologRest, ok := strings.CutPrefix(rest, " "); ok && (row.Type == "prestashop" || row.Type == "magento" || row.Type == "shopware") && !strings.HasPrefix(row.Message, "*") {
+			if problem, handled := sameMonologContext(monologRest, row, personal); handled {
+				return problem
+			}
+		}
 		return fmt.Sprintf("left out: %.120q", rest)
 	}
 	if stored, ok := row.Fields["context_text"].(string); ok {
@@ -210,6 +225,79 @@ func joinFrames(frames []any) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// monologExceptionTrace derives the exact trace Monolog's parser extracts from context.exception.
+func monologExceptionTrace(context map[string]any) string {
+	exc, ok := context["exception"].(string)
+	if !ok || exc == "" {
+		return ""
+	}
+	exc = strings.TrimRight(exc, "\n")
+	outer := exc
+	for _, next := range []string{"\n[previous exception]", "\n[stacktrace]"} {
+		outer, _, _ = strings.Cut(outer, next)
+	}
+	lines := strings.Split(exc, "\n")
+	start := strings.Count(outer, "\n") + 1
+	if start >= len(lines) {
+		return ""
+	}
+	return strings.Join(lines[start:], "\n")
+}
+
+func sameMonologContext(written string, row *Row, personal func(Masked) bool) (string, bool) {
+	escaped := strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(written)
+	dec := json.NewDecoder(strings.NewReader(escaped))
+	var values []any
+	for {
+		var v any
+		err := dec.Decode(&v)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || len(values) == 2 {
+			return "", false
+		}
+		switch v.(type) {
+		case map[string]any, []any:
+			values = append(values, v)
+		default:
+			return "", false
+		}
+	}
+	if len(values) == 0 {
+		return "", false
+	}
+	if len(values) == 1 {
+		if _, isObj := values[0].(map[string]any); !isObj {
+			return "", false
+		}
+	}
+	nonEmpty := func(v any) bool {
+		switch m := v.(type) {
+		case map[string]any:
+			return len(m) > 0
+		case []any:
+			return len(m) > 0
+		}
+		return false
+	}
+	if nonEmpty(values[0]) {
+		if problem := sameValue("context", values[0], row.Fields["context"], personal); problem != "" {
+			return problem, true
+		}
+	} else if row.Fields["context"] != nil {
+		return "a context that is not in the log", true
+	}
+	if len(values) == 2 && nonEmpty(values[1]) {
+		if problem := sameValue("extra", values[1], row.Fields["extra"], personal); problem != "" {
+			return problem, true
+		}
+	} else if row.Fields["extra"] != nil {
+		return "extra fields that are not in the log", true
+	}
+	return "", true
 }
 
 // checkCut judges a text with the agent's mark: only a long entry may be cut, and the mark names

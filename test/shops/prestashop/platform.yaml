@@ -1,0 +1,77 @@
+# PrestaShop trial configuration. See ../README.md.
+versions:
+  "9.2.2":    {SHOP_IMAGE: "prestashop/prestashop:9.2.2-7.0-classic-8.4-apache"}
+  "8.2.9":    {SHOP_IMAGE: "prestashop/prestashop:8.2.9-8.1-apache"}
+  "8.0.5":    {SHOP_IMAGE: "prestashop/prestashop:8.0.5-8.1-apache"}
+  "1.7.8.11": {SHOP_IMAGE: "prestashop/prestashop:1.7.8.11-7.4-apache"}
+
+volumes: {html: /var/www/html, logs: /logs}
+
+sources:
+  prod:
+    type: prestashop
+    path: "/var/www/html/var/logs/prod*.log"
+    files: "/var/www/html/var/logs/prod*.log*"
+    timezone: Europe/Warsaw
+    start: '^\[\d{4}-\d{2}-\d{2}[T ][\d:]{8}'
+    head: '^\[(?P<time>\d{4}-\d{2}-\d{2}[T ][\d:]{8}(?:\.\d+)?(?:[+-]\d{2}:\d{2})?)\] [\w.-]+\.[A-Z]+: '
+    layouts:
+      - "2006-01-02T15:04:05.999999Z07:00"
+      - "2006-01-02 15:04:05"
+  exception:
+    type: prestashop
+    path: "/var/www/html/var/logs/*_exception.log"
+    files: "/var/www/html/var/logs/*_exception.log*"
+    timezone: Europe/Warsaw
+    start: '^\*[A-Z]+\* '
+    head: '^\*[A-Z]+\* \s*(?:v\S+\s+)?(?P<time>\d{4}/\d{2}/\d{2} - \d{2}:\d{2}:\d{2}): '
+    layout: "2006/01/02 - 15:04:05"
+  apache-error:
+    type: apache-error
+    path: /logs/apache/error.log
+    files: "/logs/apache/error.log*"
+    timezone: Europe/Warsaw
+    start: '^\[[A-Z][a-z]{2} [A-Z][a-z]{2} '
+    head: '^\[[A-Z][a-z]{2} (?P<time>[^\]]+)\] \[[^\]]+\] \[pid [^\]]+\] (?:\[client [^\]]+\] )?'
+    layout: "Jan _2 15:04:05.000000 2006"
+  apache-access:
+    type: apache-access
+    path: /logs/apache/access.log
+    files: "/logs/apache/access.log*"
+    head: '^\S+ \S+ \S+ \[(?P<time>[^\]]+)\] '
+    layout: "02/Jan/2006:15:04:05 -0700"
+
+outputs: {"": apache-error, ps: exception}
+
+kinds:
+  exception:    {output: error}
+  ps_exception: {exception: error}
+  database:     {exception: error}
+  deep:         {output: fatal}
+  polish:       {output: error}
+  latin2:       {apache-error: error}
+  warning:      {output: warning}
+  big:          {output: unknown}
+  debug:        {prod: debug}
+  info:         {prod: info}
+  text:         {output: unknown}
+  raw:          {exception: unknown}
+  cli:          {prod: fatal}
+
+apache_error_levels: {fatal: error, warning: warning, error: error, unknown: info}
+
+personal: ["600 100 200", "jan.kowalski@example.com", "anna.nowak@example.com"]
+
+trigger:
+  request: "/index.php/{id}?fc=module&module=blztrigger&controller=fail&blz={kind}&to={to}"
+  cli: ["sh", "-c", "BLZ_ID=\"$1\" php /var/www/html/bin/console blz:fail --env=prod --no-debug", "sh", "{id}"]
+  static: "/robots.txt"
+
+cases:
+  t1: [ps_exception, warning, database]
+  t12_extra: [database]
+  t15: [debug, info, text, exception, ps_exception, raw]
+  t15_source: exception
+  daily:
+    source: exception
+    extra_kind: ps_exception

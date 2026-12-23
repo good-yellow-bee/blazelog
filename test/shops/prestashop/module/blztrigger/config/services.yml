@@ -1,0 +1,5 @@
+services:
+  blztrigger.command.fail:
+    class: BlzTrigger\Command\FailCommand
+    tags:
+      - { name: console.command }
