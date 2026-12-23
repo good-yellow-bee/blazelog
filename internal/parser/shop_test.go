@@ -276,6 +276,7 @@ func TestOriginOfException(t *testing.T) {
 	tests := []struct{ name, text, class, file string }{
 		{"monolog 1 with previous", "[object] (A\\B(code: 0): x at /a.php:17, C(code: 0): y at /b.php:9)", "A\\B", "/a.php"},
 		{"message with code text", "[object] (A(code: 0): failed, B(code: 5) at /a.php:17)", "A", "/a.php"},
+		{"message with digits and code text", "[object] (A(code: 0): row:12, B(code: 5) at /a.php:17)", "A", "/a.php"},
 		{"message with a place", "[object] (A(code: 0): failed at 12 at /a.php:17)", "A", "/a.php"},
 		{"message with brackets", "[object] (A(code: 0): f() at /x.php:1) at /a.php:17)", "A", "/a.php"},
 		{"with a trace", "[object] (A(code: 0): x at /a.php:17)\n[stacktrace]\n#0 /c.php(3): f()", "A", "/a.php"},

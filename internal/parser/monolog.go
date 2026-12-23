@@ -385,11 +385,14 @@ func setOrigin(entry *models.LogEntry, exception interface{}) {
 		for _, next := range []string{"\n[previous exception]", "\n[stacktrace]"} {
 			outer, _, _ = strings.Cut(outer, next)
 		}
-		first := outer
-		if m := monolog1Prev.FindStringSubmatchIndex(first); m != nil {
-			first = first[:m[2]] + ")"
+		var m []string
+		if cut := monolog1Prev.FindStringSubmatchIndex(outer); cut != nil {
+			m = monologException.FindStringSubmatch(outer[:cut[2]] + ")")
 		}
-		if m := monologException.FindStringSubmatch(first); m != nil {
+		if m == nil {
+			m = monologException.FindStringSubmatch(outer)
+		}
+		if m != nil {
 			class, file, line = m[1], m[2], m[3]
 		}
 		if _, exists := entry.GetField("stack_trace"); !exists {
