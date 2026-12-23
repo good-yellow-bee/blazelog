@@ -1136,6 +1136,29 @@ func TestQueryTooLarge_AnswersBadRequest(t *testing.T) {
 	}
 }
 
+func TestSearchErrors_AnswerBadRequest(t *testing.T) {
+	for _, err := range []error{storage.ErrSearchText, storage.ErrFilter, storage.ErrLogID} {
+		rec := httptest.NewRecorder()
+		handleStorageError(rec, fmt.Errorf("query: %w", err), "log query error")
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), err.Error()) {
+			t.Errorf("%v: status = %d, body = %s", err, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestStream_RefusesUnsearchableText(t *testing.T) {
+	mockStorage, _ := newMockLogStorage()
+	handler := NewHandler(mockStorage)
+	start := url.QueryEscape(time.Now().Add(-time.Hour).Format(time.RFC3339))
+	req := httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/logs/stream?start="+start+"&q="+strings.Repeat("a", 10001), nil)
+	rec := httptest.NewRecorder()
+
+	handler.Stream(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+}
+
 func TestStream_SendsEachEntryOnce(t *testing.T) {
 	mockStorage, mockRepo := newMockLogStorage()
 	ts := time.Now().Add(-time.Minute)

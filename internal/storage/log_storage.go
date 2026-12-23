@@ -146,6 +146,12 @@ type LogRecord struct {
 // ErrQueryTooLarge means a query hit its memory cap; a narrower time range or filter can help.
 var ErrQueryTooLarge = errors.New("query needs too much memory")
 
+// ErrFilter means the database cannot evaluate the filter expression.
+var ErrFilter = errors.New("the filter is no condition, compares values that cannot be compared, or has an invalid pattern")
+
+// ErrLogID means the ID asked for is no log ID.
+var ErrLogID = errors.New("log id must be a UUID")
+
 // LogPosition is a place in the (timestamp, id) order of entries.
 // An empty ID stands before all entries of that timestamp.
 type LogPosition struct {

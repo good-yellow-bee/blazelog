@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +103,31 @@ func TestStreamLogs_AcknowledgesAfterStoring(t *testing.T) {
 	(<-buf.added).result <- nil
 	if resp := next(); resp.AckedSequence != 4 || resp.Error != "" {
 		t.Errorf("fourth response %v", resp)
+	}
+}
+
+func TestStreamLogs_ConfirmsNothingWithoutLogStorage(t *testing.T) {
+	var logged bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(original)
+
+	stream := openStream(t, nil)
+	for seq := uint64(1); seq <= 3; seq++ {
+		sendEntries(t, stream, seq, 1)
+		resp, err := stream.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.AckedSequence != seq || !resp.Retry || !strings.Contains(resp.Error, "log storage is off") {
+			t.Errorf("response %v, want: keep the entries, log storage is off", resp)
+		}
+	}
+	log.SetOutput(original)
+
+	// Once at start and once for the batches.
+	if n := strings.Count(logged.String(), "no entries are stored"); n != 2 {
+		t.Errorf("logged %d times, want 2:\n%s", n, logged.String())
 	}
 }
 

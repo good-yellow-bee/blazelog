@@ -75,7 +75,7 @@ The server sends one response per batch, in the order the batches came:
 | Field | Type | Description |
 |-------|------|-------------|
 | acked_sequence | uint64 | The batch this is about |
-| error | string | Empty: the entries are stored. Else why they are not. Without ClickHouse (`clickhouse.enabled: false`) the server stores nothing and acknowledges every batch at once |
+| error | string | Empty: the entries are stored. Else why they are not |
 | retry | bool | With an error: true if the agent should send the batch again later, false if it was refused for good |
 | command | ServerCommand | Not used, see [Server Commands](#server-commands) |
 
@@ -173,6 +173,8 @@ An agent whose batches get no response for 2 minutes reconnects too.
 
 The server answers with `retry`, and the agent keeps the entries on its disk. It tries again
 with one batch after 1 to 10 seconds until the server stores entries again.
+
+A server without log storage (`clickhouse.enabled: false`) answers every batch this way.
 
 ## Enums
 

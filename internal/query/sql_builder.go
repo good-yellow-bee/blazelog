@@ -2,7 +2,10 @@ package query
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,19 +94,8 @@ func (v *sqlVisitor) visitBinary(n *ast.BinaryNode) (string, error) {
 		return v.handleStringMethod(n)
 	}
 
-	left, err := v.visit(&n.Left)
-	if err != nil {
-		return "", err
-	}
-
-	right, err := v.visit(&n.Right)
-	if err != nil {
-		return "", err
-	}
-
-	// Handle 'in' operator specially
 	if n.Operator == "in" {
-		return fmt.Sprintf("%s IN %s", left, right), nil
+		return v.visitIn(n)
 	}
 
 	op, err := v.mapOperator(n.Operator)
@@ -111,13 +103,204 @@ func (v *sqlVisitor) visitBinary(n *ast.BinaryNode) (string, error) {
 		return "", err
 	}
 
-	// Handle case-insensitive string comparison
-	if v.isStringField(n.Left) && (n.Operator == "==" || n.Operator == "!=") {
-		left = fmt.Sprintf("lower(%s)", left)
-		// The right side value will be lowercased when added as arg
+	// A JSON value is compared as a number or as a text, after the other side.
+	asNumber := v.isNumber(n.Left) || v.isNumber(n.Right) || isArithmetic(n.Operator)
+	left, err := v.visitOperand(n.Left, n.Right, asNumber)
+	if err != nil {
+		return "", err
+	}
+	right, err := v.visitOperand(n.Right, n.Left, asNumber)
+	if err != nil {
+		return "", err
+	}
+
+	// A missing or other value is no number: the answer must not be NULL, or
+	// "not" would leave the entry out.
+	if asNumber && !isArithmetic(n.Operator) && (hasMember(n.Left) || hasMember(n.Right)) {
+		otherwise := 0
+		if n.Operator == "!=" {
+			otherwise = 1
+		}
+		return fmt.Sprintf("ifNull(%s %s %s, %d)", left, op, right, otherwise), nil
 	}
 
 	return fmt.Sprintf("(%s %s %s)", left, op, right), nil
+}
+
+func (v *sqlVisitor) visitOperand(node, other ast.Node, asNumber bool) (string, error) {
+	if b, ok := node.(*ast.BoolNode); ok && isMember(other) {
+		v.args = append(v.args, strconv.FormatBool(b.Value))
+		return "?", nil
+	}
+
+	sql, err := v.visit(&node)
+	if err != nil {
+		return "", err
+	}
+
+	switch {
+	case isMember(node) && asNumber:
+		return fmt.Sprintf("toFloat64OrNull(%s)", sql), nil
+	case isMember(node) || v.isStringField(node):
+		// Texts are compared without regard to case; literals are lowered already.
+		return fmt.Sprintf("lowerUTF8(%s)", sql), nil
+	}
+	return sql, nil
+}
+
+// visitIn handles "x in [...]".
+func (v *sqlVisitor) visitIn(n *ast.BinaryNode) (string, error) {
+	items, ok := listItems(n.Right)
+	if !ok {
+		return "", fmt.Errorf("\"in\" needs a list of values, such as [1, 2]")
+	}
+	// A JSON value is looked up among the numbers as a number and among the
+	// texts as a text.
+	var numbers, texts []any
+	for _, item := range items {
+		switch item := item.(type) {
+		case nil: // equals nothing
+		case string:
+			texts = append(texts, strings.ToLower(item))
+		case bool:
+			texts = append(texts, strconv.FormatBool(item))
+		default:
+			numbers = append(numbers, item)
+		}
+	}
+	if !isMember(n.Left) {
+		if v.isStringField(n.Left) {
+			numbers, texts = nil, append(texts, numbers...)
+		} else {
+			numbers, texts = append(numbers, texts...), nil
+		}
+	}
+
+	var parts []string
+	for _, group := range []struct {
+		values   []any
+		asNumber bool
+	}{{numbers, isMember(n.Left)}, {texts, false}} {
+		if len(group.values) == 0 {
+			continue
+		}
+		left, err := v.visit(&n.Left)
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case group.asNumber:
+			left = fmt.Sprintf("toFloat64OrNull(%s)", left)
+		case isMember(n.Left) || v.hasCapitals(n.Left):
+			left = fmt.Sprintf("lowerUTF8(%s)", left)
+		}
+		v.args = append(v.args, group.values...)
+		marks := strings.TrimSuffix(strings.Repeat("?, ", len(group.values)), ", ")
+		part := fmt.Sprintf("%s IN (%s)", left, marks)
+		if group.asNumber {
+			part = fmt.Sprintf("ifNull(%s, 0)", part)
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return "0", nil
+	}
+	if len(parts) == 1 {
+		return parts[0], nil
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", nil
+}
+
+// hasCapitals tells whether a column may hold capital letters. The others stay
+// bare, so that the sorting key and indexes serve them.
+func (v *sqlVisitor) hasCapitals(node ast.Node) bool {
+	ident, ok := node.(*ast.IdentifierNode)
+	return ok && (ident.Value == "source" || ident.Value == "http_method" || ident.Value == "agent_id")
+}
+
+// listItems returns the values of a list of literals, also when expr has
+// optimized it into a constant.
+func listItems(node ast.Node) ([]any, bool) {
+	switch n := node.(type) {
+	case *ast.ArrayNode:
+		items := make([]any, 0, len(n.Nodes))
+		for _, element := range n.Nodes {
+			switch e := element.(type) {
+			case *ast.NilNode:
+				items = append(items, nil)
+			case *ast.StringNode:
+				items = append(items, e.Value)
+			case *ast.IntegerNode:
+				items = append(items, e.Value)
+			case *ast.FloatNode:
+				items = append(items, e.Value)
+			case *ast.BoolNode:
+				items = append(items, e.Value)
+			default:
+				return nil, false
+			}
+		}
+		return items, true
+	case *ast.ConstantNode:
+		switch list := n.Value.(type) {
+		case []any:
+			return list, true
+		case []int:
+			return anySlice(list), true
+		case map[int]struct{}:
+			return anySlice(slices.Sorted(maps.Keys(list))), true
+		case map[string]struct{}:
+			return anySlice(slices.Sorted(maps.Keys(list))), true
+		}
+	}
+	return nil, false
+}
+
+func anySlice[T any](values []T) []any {
+	items := make([]any, len(values))
+	for i, value := range values {
+		items[i] = value
+	}
+	return items
+}
+
+func isMember(node ast.Node) bool {
+	_, ok := node.(*ast.MemberNode)
+	return ok
+}
+
+// hasMember tells whether a JSON value takes part in an operand.
+func hasMember(node ast.Node) bool {
+	switch n := node.(type) {
+	case *ast.BinaryNode:
+		return hasMember(n.Left) || hasMember(n.Right)
+	case *ast.UnaryNode:
+		return hasMember(n.Node)
+	}
+	return isMember(node)
+}
+
+func isArithmetic(operator string) bool {
+	switch operator {
+	case "-", "+", "*", "/", "%":
+		return true
+	}
+	return false
+}
+
+func (v *sqlVisitor) isNumber(node ast.Node) bool {
+	switch n := node.(type) {
+	case *ast.IntegerNode, *ast.FloatNode:
+		return true
+	case *ast.UnaryNode:
+		return n.Operator == "-"
+	case *ast.BinaryNode:
+		return isArithmetic(n.Operator)
+	case *ast.IdentifierNode:
+		field, ok := v.fields[n.Value]
+		return ok && (field.Type == FieldTypeInt || field.Type == FieldTypeFloat)
+	}
+	return false
 }
 
 func (v *sqlVisitor) visitUnary(n *ast.UnaryNode) (string, error) {
@@ -130,6 +313,9 @@ func (v *sqlVisitor) visitUnary(n *ast.UnaryNode) (string, error) {
 	case "not", "!":
 		return fmt.Sprintf("NOT (%s)", operand), nil
 	case "-":
+		if isMember(n.Node) {
+			operand = fmt.Sprintf("toFloat64OrNull(%s)", operand)
+		}
 		return fmt.Sprintf("-%s", operand), nil
 	default:
 		return "", fmt.Errorf("unsupported unary operator: %s", n.Operator)
@@ -190,14 +376,6 @@ func (v *sqlVisitor) visitConstant(n *ast.ConstantNode) (string, error) {
 				v.args = append(v.args, item)
 			}
 			parts[i] = "?"
-		}
-		return fmt.Sprintf("(%s)", strings.Join(parts, ", ")), nil
-	case map[string]struct{}:
-		// expr optimizes "in" arrays to maps for fast lookup
-		parts := make([]string, 0, len(val))
-		for key := range val {
-			v.args = append(v.args, strings.ToLower(key))
-			parts = append(parts, "?")
 		}
 		return fmt.Sprintf("(%s)", strings.Join(parts, ", ")), nil
 	case string:
@@ -335,11 +513,11 @@ func (v *sqlVisitor) handleStringMethod(n *ast.BinaryNode) (string, error) {
 
 	switch n.Operator {
 	case "contains":
-		return fmt.Sprintf("position(lower(%s), %s) > 0", left, right), nil
+		return fmt.Sprintf("position(lowerUTF8(%s), %s) > 0", left, right), nil
 	case "startsWith":
-		return fmt.Sprintf("startsWith(lower(%s), %s)", left, right), nil
+		return fmt.Sprintf("startsWith(lowerUTF8(%s), %s)", left, right), nil
 	case "endsWith":
-		return fmt.Sprintf("endsWith(lower(%s), %s)", left, right), nil
+		return fmt.Sprintf("endsWith(lowerUTF8(%s), %s)", left, right), nil
 	case "matches":
 		// Validate regex for ReDoS before using
 		if strNode, ok := n.Right.(*ast.StringNode); ok {
@@ -347,7 +525,7 @@ func (v *sqlVisitor) handleStringMethod(n *ast.BinaryNode) (string, error) {
 				return "", fmt.Errorf("potentially dangerous regex pattern: nested quantifiers detected")
 			}
 		}
-		return fmt.Sprintf("match(lower(%s), %s)", left, right), nil
+		return fmt.Sprintf("match(lowerUTF8(%s), %s)", left, right), nil
 	default:
 		return "", fmt.Errorf("unknown string method: %s", n.Operator)
 	}
@@ -387,19 +565,15 @@ func (v *sqlVisitor) mapOperator(op string) (string, error) {
 
 // durationToInterval converts Go duration to ClickHouse interval.
 func (v *sqlVisitor) durationToInterval(d time.Duration) string {
-	hours := d.Hours()
-	if hours >= 24 {
-		days := int(hours / 24)
-		return fmt.Sprintf("INTERVAL %d DAY", days)
+	for _, unit := range []struct {
+		size time.Duration
+		name string
+	}{{24 * time.Hour, "DAY"}, {time.Hour, "HOUR"}, {time.Minute, "MINUTE"}, {time.Second, "SECOND"}} {
+		if d%unit.size == 0 {
+			return fmt.Sprintf("INTERVAL %d %s", d/unit.size, unit.name)
+		}
 	}
-	if hours >= 1 {
-		return fmt.Sprintf("INTERVAL %d HOUR", int(hours))
-	}
-	minutes := d.Minutes()
-	if minutes >= 1 {
-		return fmt.Sprintf("INTERVAL %d MINUTE", int(minutes))
-	}
-	return fmt.Sprintf("INTERVAL %d SECOND", int(d.Seconds()))
+	return fmt.Sprintf("INTERVAL %d MILLISECOND", d.Milliseconds())
 }
 
 // isValidJSONPropertyName checks if a property name is safe for use in SQL.

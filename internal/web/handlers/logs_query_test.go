@@ -43,6 +43,9 @@ func TestLogs_QueryErrorIsReported(t *testing.T) {
 		want int
 	}{
 		{storage.ErrQueryTooLarge, http.StatusBadRequest},
+		{storage.ErrSearchText, http.StatusBadRequest},
+		{storage.ErrFilter, http.StatusBadRequest},
+		{storage.ErrLogID, http.StatusBadRequest},
 		{context.DeadlineExceeded, http.StatusGatewayTimeout},
 		{errors.New("connection refused"), http.StatusInternalServerError},
 	} {
@@ -81,6 +84,18 @@ func TestStreamLogs_SendsEachEntryOnce(t *testing.T) {
 		if got := strings.Count(rec.Body.String(), id); got != 1 {
 			t.Errorf("entry %s was sent %d times, want 1", id, got)
 		}
+	}
+}
+
+func TestStreamLogs_RefusesUnsearchableText(t *testing.T) {
+	h := NewHandler(nil, &queryLogStorage{}, nil, "csrf")
+	req := logsRequest(context.Background(), "/logs/stream")
+	req.URL.RawQuery += "&q=" + strings.Repeat("a", 10001)
+	rec := httptest.NewRecorder()
+
+	h.StreamLogs(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusBadRequest)
 	}
 }
 
