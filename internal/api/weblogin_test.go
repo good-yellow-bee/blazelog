@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +34,7 @@ func TestLockoutConfigReachesWebLogin(t *testing.T) {
 
 	// A form needs the token and cookie of the login page.
 	page := httptest.NewRecorder()
-	srv.server.Handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/login", nil))
+	srv.server.Handler.ServeHTTP(page, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/login", nil))
 	_, rest, found := strings.Cut(page.Body.String(), `name="csrf_token" value="`)
 	if !found {
 		t.Fatalf("no token on the login page: %d", page.Code)
@@ -42,7 +43,7 @@ func TestLockoutConfigReachesWebLogin(t *testing.T) {
 
 	login := func() int {
 		form := url.Values{"username": {"alice"}, "password": {"wrong"}, "csrf_token": {html.UnescapeString(token)}}
-		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/login", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		for _, c := range page.Result().Cookies() {
 			req.AddCookie(c)

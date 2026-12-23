@@ -630,7 +630,7 @@ func TestUpdate_Description(t *testing.T) {
 		mockStore, mockRepo, _ := newMockStorage()
 		mockRepo.projects = []*models.Project{{ID: "proj-1", Name: "Original", Description: "Old"}}
 
-		req := httptest.NewRequest("PUT", "/api/v1/projects/proj-1", strings.NewReader(body))
+		req := httptest.NewRequestWithContext(context.Background(), "PUT", "/api/v1/projects/proj-1", strings.NewReader(body))
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("id", "proj-1")
 		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))

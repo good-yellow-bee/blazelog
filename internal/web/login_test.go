@@ -58,7 +58,7 @@ func newLoginServer(t *testing.T, secure bool, threshold int, duration time.Dura
 // login calls the handler directly, past the CSRF check.
 func (s loginServer) login(username, password string) *httptest.ResponseRecorder {
 	form := url.Values{"username": {username}, "password": {password}}
-	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/login", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	s.server.Handler().HandleLogin(rec, req)
@@ -143,7 +143,7 @@ func TestPasswordChangeEndsWebSession(t *testing.T) {
 	s := newLoginServer(t, false, 0, 0)
 	cookie := s.login("alice", loginPassword).Result().Cookies()[0]
 	get := func() string {
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 		req.AddCookie(cookie)
 		rec := httptest.NewRecorder()
 		s.server.Routes().ServeHTTP(rec, req)
