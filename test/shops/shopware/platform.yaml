@@ -41,6 +41,7 @@ sources:
     start: '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[\w+\] \d+#\d+: '
     head: '^(?P<time>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[\w+\] \d+#\d+: (?:\*\d+ )?'
     layout: "2006/01/02 15:04:05"
+    levels: {fatal: error, warning: error, error: error, unknown: error}
   nginx-access:
     type: nginx-access
     path: /logs/nginx/access.log
@@ -71,7 +72,6 @@ kinds:
   plain:      {php: fatal}
   half:       {php: fatal}
   raw:        {shopware: unknown}
-nginx_error_levels: {fatal: error, warning: error, error: error, unknown: error}
 
 # Texts the trigger uses as personal data; masking them is right.
 personal: ["600 100 200", "jan.kowalski@example.com", "anna.nowak@example.com"]
