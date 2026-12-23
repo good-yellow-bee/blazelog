@@ -842,7 +842,14 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 			result, err := h.logStorage.Logs().Query(queryCtx, &filter)
 			cancel()
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Printf("stream query error: %v", err)
+				if !errors.Is(err, storage.ErrQueryTooLarge) && !storage.Reachable(ctx, h.logStorage) {
+					sse.SendEvent("close", `{"reason":"storage_unreachable"}`)
+					return
+				}
 				if isTimeoutError(err) {
 					sse.SendEvent("error", `{"code":"TIMEOUT","message":"stream query timed out"}`)
 				} else if errors.Is(err, storage.ErrQueryTooLarge) {

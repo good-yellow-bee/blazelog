@@ -207,7 +207,7 @@ Server-sent events. It begins 5 minutes back, or at `start`, and takes the param
 | `log` | An entry as in the search |
 | `heartbeat` | The time, every 15 seconds |
 | `error` | `code` and `message` |
-| `close` | The stream ended after `api.stream_max_duration` (30 minutes): connect again |
+| `close` | The stream ended: connect again. `reason` says why, for example `timeout` after `api.stream_max_duration` (30 minutes) or `storage_unreachable` |
 
 ## Projects
 

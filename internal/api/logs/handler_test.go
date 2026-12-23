@@ -1207,3 +1207,24 @@ func TestStream_StopsOnQueryTooLarge(t *testing.T) {
 		t.Errorf("body = %q, want error event for ErrQueryTooLarge", rec.Body.String())
 	}
 }
+
+type unreachableLogStorage struct{ *mockLogStorage }
+
+func (unreachableLogStorage) Ping(context.Context) error { return errors.New("connection refused") }
+
+func TestStream_SaysStorageIsDown(t *testing.T) {
+	mockStorage, mockRepo := newMockLogStorage()
+	mockRepo.queryError = errors.New("connection refused")
+	handler := NewHandlerWithStorageAndConfig(unreachableLogStorage{mockStorage}, nil, HandlerConfig{
+		StreamPollInterval: 10 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	rec := httptest.NewRecorder()
+	handler.Stream(rec, httptest.NewRequest("GET", "/api/v1/logs/stream", nil).WithContext(ctx))
+
+	if want := "event: close\ndata: {\"reason\":\"storage_unreachable\"}\n\n"; rec.Body.String() != want {
+		t.Errorf("body = %q, want %q", rec.Body, want)
+	}
+}
