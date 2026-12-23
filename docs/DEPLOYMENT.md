@@ -164,7 +164,10 @@ able to see them. The ClickHouse user of the Docker install is. If the server's 
 
 ```sql
 GRANT SELECT ON system.processes TO blazelog;
+GRANT SELECT ON system.mutations TO blazelog;
 ```
+
+The second lets the server refuse a deletion while it builds a search index.
 
 ---
 

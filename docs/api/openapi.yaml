@@ -939,6 +939,7 @@ paths:
       description: |
         Admin only. Looks for the text in the message, raw line, URI, fields and labels, in any case.
         Without `confirm` it only counts. Deleted entries can't be brought back.
+        While the server still builds its search index, deleting answers 503: try again later.
       parameters:
         - $ref: '#/components/parameters/ProjectID'
       requestBody:

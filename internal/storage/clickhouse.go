@@ -264,15 +264,16 @@ func (s *ClickHouseStorage) Migrate() error {
 // indexLowerMessage gives a table of an earlier release the index of the search
 // that ignores capitals, and builds it in the background for the stored rows.
 func (s *ClickHouseStorage) indexLowerMessage(ctx context.Context) error {
-	var indexes uint64
-	if err := s.db.QueryRowContext(ctx, `SELECT count() FROM system.data_skipping_indices
-		WHERE database = currentDatabase() AND table = 'logs' AND name = 'idx_message_lower'`).Scan(&indexes); err != nil {
-		return fmt.Errorf("read indexes: %w", err)
+	// Read from system.tables, which needs no grant of its own.
+	var create string
+	if err := s.db.QueryRowContext(ctx, `SELECT create_table_query FROM system.tables
+		WHERE database = currentDatabase() AND name = 'logs'`).Scan(&create); err != nil {
+		return fmt.Errorf("read table: %w", err)
 	}
-	if indexes > 0 {
+	if strings.Contains(create, "INDEX idx_message_lower ") {
 		return nil
 	}
-	// One statement, so that the index is never added without being built.
+	// Both in one statement, to leave next to no time between them.
 	if _, err := s.db.ExecContext(ctx, `ALTER TABLE logs
 		ADD INDEX idx_message_lower lowerUTF8(message) TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4,
 		MATERIALIZE INDEX idx_message_lower`); err != nil {

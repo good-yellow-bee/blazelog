@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/google/uuid"
 )
 
@@ -202,9 +203,14 @@ var ErrIndexBuilding = errors.New("the search index is still being built, try ag
 
 func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where string, args []any) (int64, error) {
 	var building uint64
-	if err := r.db.QueryRowContext(ctx, `SELECT count() FROM system.mutations
+	err := r.db.QueryRowContext(ctx, `SELECT count() FROM system.mutations
 		WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done
-		AND command LIKE '%MATERIALIZE INDEX idx_message_lower%'`).Scan(&building); err != nil {
+		AND command LIKE '%MATERIALIZE INDEX idx_message_lower%'`).Scan(&building)
+	var exception *clickhouse.Exception
+	if errors.As(err, &exception) && exception.Code == codeAccessDenied {
+		log.Printf("warning: cannot see whether the search index is being built; "+
+			"grant SELECT ON system.mutations to the ClickHouse user: %v", err)
+	} else if err != nil {
 		return 0, fmt.Errorf("read mutations: %w", err)
 	}
 	if building > 0 {
