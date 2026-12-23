@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"log"
 	"net/http"
 	"time"
 
@@ -40,6 +41,7 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Check if account is locked out
 	if h.lockoutTracker != nil && h.lockoutTracker.IsLocked(username) {
+		log.Printf("web login blocked: account %.64q is locked", username)
 		w.WriteHeader(http.StatusTooManyRequests)
 		renderLoginError(w, r, "Account temporarily locked due to too many failed attempts")
 		return
@@ -48,7 +50,15 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// Get user from storage
 	ctx := r.Context()
 	user, err := h.storage.Users().GetByUsername(ctx, username)
-	if err != nil || user == nil {
+	if err != nil {
+		// Not a wrong password: it must not count towards the lockout.
+		log.Printf("web login error: get user: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		renderLoginError(w, r, "Login is not available right now, try again later")
+		return
+	}
+	if user == nil {
+		log.Printf("web login failed: user %.64q not found", username)
 		// Record failed attempt
 		if h.lockoutTracker != nil {
 			h.lockoutTracker.RecordFailure(username)
@@ -60,6 +70,7 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Verify password
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
+		log.Printf("web login failed: invalid password for user %.64q", username)
 		// Record failed attempt
 		if h.lockoutTracker != nil {
 			h.lockoutTracker.RecordFailure(username)
@@ -91,6 +102,7 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// Create session with appropriate TTL and account token version
 	sess, err := h.sessions.CreateWithVersion(user.ID, user.Username, string(user.Role), user.TokenVersion, sessionTTL)
 	if err != nil {
+		log.Printf("web login error: create session: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		renderLoginError(w, r, "Failed to create session")
 		return
@@ -101,11 +113,12 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    sess.ID,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   middleware.IsRequestSecure(r),
+		Secure:   h.secureCookies || middleware.IsRequestSecure(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   maxAge,
 	})
 
+	log.Printf("web login success: user %.64q", username)
 	http.Redirect(w, r, "/dashboard", http.StatusFound)
 }
 

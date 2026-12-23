@@ -183,7 +183,7 @@ The text does not fit the `type` of the source. Nothing is lost: message and raw
 | What you see | What to do |
 |--------------|------------|
 | `Invalid credentials` | Set a new password: `docker compose exec server /blazelog user passwd --username admin` |
-| `Account temporarily locked` | Wait 15 minutes or restart the server, see [Accounts](SECURITY.md#accounts) |
+| `Account temporarily locked` | Wait for `auth.lockout_duration` (30 minutes by default, 15 in the shipped configs) or restart the server, see [Accounts](SECURITY.md#accounts) |
 | `The form has expired` | Reload the page. If it stays, open the page over `https://` and allow cookies |
 | 404 on every page | The web UI is off: `BLAZELOG_WEB_UI_ENABLED=false` |
 

@@ -249,7 +249,7 @@ func newWebAccessFixture(t *testing.T) *webAccessFixture {
 		sessions[key] = s.ID
 	}
 
-	webSrv := NewServerWithSessions(store, logStore, "test-csrf-secret-32-bytes-long!!", nil, sessStore, false)
+	webSrv := NewServerWithSessions(store, logStore, "test-csrf-secret-32-bytes-long!!", nil, sessStore, false, 0, 0)
 
 	return &webAccessFixture{
 		server:   webSrv,
