@@ -815,6 +815,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          description: The server still builds its search index (`LOG_STORAGE_UNAVAILABLE`), nothing is deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/projects/{id}/users:
     get:
@@ -927,6 +933,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           description: Log storage is switched off (`LOG_STORAGE_NOT_CONFIGURED`) or cannot be reached (`LOG_STORAGE_UNAVAILABLE`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: Counting took longer than 30 s (`TIMEOUT`)
           content:
             application/json:
               schema:

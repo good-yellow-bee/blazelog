@@ -67,7 +67,7 @@ Results are in `data`, errors in `error`:
 | 500 | `INTERNAL_ERROR` | See the server log |
 | 501 | `NOT_AVAILABLE` | [Switched off](../future-features.md#switched-off) in this version |
 | 503 | `INTERNAL_ERROR`, `LOG_STORAGE_NOT_CONFIGURED`, `LOG_STORAGE_UNAVAILABLE` | The log database is not set up or cannot be reached, or still builds its search index |
-| 504 | `TIMEOUT` | The query took longer than `api.query_timeout`: narrow the time range or filter |
+| 504 | `TIMEOUT` | The query took longer than `api.query_timeout`: narrow the time range or filter. Or counting a project's entries took longer than 30 s |
 
 The limits behind 429 are settings, see [Login and Request Limits](../CONFIGURATION.md#login-and-request-limits). There are no headers with the remaining number of requests: after a 429 wait before the next call.
 
