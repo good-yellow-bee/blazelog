@@ -794,7 +794,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 						sse.SendEvent("close", `{"reason":"access_error"}`)
 						return
 					}
-					if user == nil {
+					claims := middleware.GetClaims(ctx)
+					if user == nil || (claims != nil && user.TokenVersion > 0 && claims.TokenVersion != user.TokenVersion) {
 						sse.SendEvent("close", `{"reason":"unauthorized"}`)
 						return
 					}

@@ -88,8 +88,8 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		maxAge = 2592000                 // 30 days
 	}
 
-	// Create session with appropriate TTL
-	sess, err := h.sessions.CreateWithTTL(user.ID, user.Username, string(user.Role), sessionTTL)
+	// Create session with appropriate TTL and account token version
+	sess, err := h.sessions.CreateWithVersion(user.ID, user.Username, string(user.Role), user.TokenVersion, sessionTTL)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		renderLoginError(w, r, "Failed to create session")

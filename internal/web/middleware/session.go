@@ -40,7 +40,7 @@ func RequireSession(store *session.Store, db storage.Storage) func(http.Handler)
 					http.Error(w, "internal server error", http.StatusInternalServerError)
 					return
 				}
-				if user == nil || user.Role != models.Role(sess.Role) {
+				if user == nil || user.Role != models.Role(sess.Role) || (user.TokenVersion > 0 && sess.TokenVersion != user.TokenVersion) {
 					store.Delete(cookie.Value)
 					http.SetCookie(w, &http.Cookie{
 						Name:     "session_id",

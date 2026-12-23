@@ -1512,6 +1512,7 @@ components:
                 - VALIDATION_FAILED
                 - UNAUTHORIZED
                 - FORBIDDEN
+                - no_project_access
                 - NOT_FOUND
                 - CONFLICT
                 - ACCOUNT_LOCKED
@@ -1581,15 +1582,24 @@ components:
               message: resource already exists
 
     NoProjectAccess:
-      description: The account has no access to this project
+      description: The account has no access to this project, or has no assigned projects
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
-          example:
-            error:
-              code: FORBIDDEN
-              message: no access to project
+          examples:
+            project_forbidden:
+              summary: Requested project is not assigned to the account
+              value:
+                error:
+                  code: FORBIDDEN
+                  message: no access to project
+            no_project_access:
+              summary: Non-admin account has no assigned projects (GET /api/v1/logs)
+              value:
+                error:
+                  code: no_project_access
+                  message: account has no project access
 
     NoLogStorage:
       description: The server runs without log storage

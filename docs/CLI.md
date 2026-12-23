@@ -35,7 +35,7 @@ blazelog user passwd --username alice
 
 Both commands ask for the password twice. It needs at least 12 characters, with an uppercase letter, a lowercase letter, a digit and a special character.
 
-After `user passwd`, restart the server to end web sessions that are still open.
+Changing a password ends existing web sessions, API access tokens and refresh tokens on the next request; no server restart is needed.
 
 ## Projects
 

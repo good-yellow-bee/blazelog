@@ -164,6 +164,13 @@ var migrations = []Migration{
 			CREATE INDEX IF NOT EXISTS idx_agent_projects_project ON agent_projects(project_id);
 		`,
 	},
+	{
+		Version: 5,
+		Name:    "add_user_token_version",
+		Up: `
+			ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;
+		`,
+	},
 }
 
 // runMigrations applies all pending migrations.

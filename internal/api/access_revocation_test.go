@@ -430,3 +430,76 @@ func TestOpenLogStream_ClosesOnProjectRemoval(t *testing.T) {
 		t.Errorf("expected stream to close with forbidden reason after project removal, got body: %s", rec.Body.String())
 	}
 }
+
+func TestPasswordChange_EndsSessionsAccessAndRefreshTokens(t *testing.T) {
+	f := newRevocationFixture(t)
+	start := url.QueryEscape(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339))
+
+	t.Run("self password change ends session, JWT and refresh token", func(t *testing.T) {
+		target := createTestUser(t, f.store, "pw-self", "ValidPassword123!", models.RoleOperator)
+		if err := f.store.Projects().AddUser(context.Background(), "proj-a", target.ID, models.RoleOperator); err != nil {
+			t.Fatalf("add user to proj-a: %v", err)
+		}
+		accessTok, refreshTok := f.loginAPI(t, "pw-self", "ValidPassword123!")
+		sess, err := f.srv.Sessions().CreateWithVersion(target.ID, target.Username, string(target.Role), target.TokenVersion, time.Hour)
+		if err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+
+		body := `{"current_password":"ValidPassword123!","new_password":"NewValidPassword456!"}`
+		if rec := f.doBearer(http.MethodPut, "/api/v1/users/me/password", accessTok, body); rec.Code != http.StatusNoContent {
+			t.Fatalf("change password status = %d, want 204; body=%s", rec.Code, rec.Body.String())
+		}
+
+		if rec := f.doBearer(http.MethodGet, "/api/v1/logs?start="+start, accessTok, ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("post-passwd JWT /api/v1/logs status = %d, want 401", rec.Code)
+		}
+		if rec := f.doSession(http.MethodGet, "/dashboard", sess.ID, ""); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
+			t.Errorf("post-passwd web /dashboard status=%d location=%q, want 302 /login", rec.Code, rec.Header().Get("Location"))
+		}
+		if rec := f.refreshAPI(refreshTok); rec.Code != http.StatusUnauthorized {
+			t.Errorf("post-passwd refresh status = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("out-of-process CLI password update ends in-memory session, JWT and refresh token without server restart", func(t *testing.T) {
+		target := createTestUser(t, f.store, "pw-cli", "ValidPassword123!", models.RoleOperator)
+		if err := f.store.Projects().AddUser(context.Background(), "proj-a", target.ID, models.RoleOperator); err != nil {
+			t.Fatalf("add user to proj-a: %v", err)
+		}
+		accessTok, refreshTok := f.loginAPI(t, "pw-cli", "ValidPassword123!")
+		sess, err := f.srv.Sessions().CreateWithVersion(target.ID, target.Username, string(target.Role), target.TokenVersion, time.Hour)
+		if err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+
+		// Simulate blazelog user passwd running in a separate process (writes SQLite only, no access to server's in-memory session store).
+		ctx := context.Background()
+		u, err := f.store.Users().GetByID(ctx, target.ID)
+		if err != nil || u == nil {
+			t.Fatalf("load user: %v", err)
+		}
+		u.TokenVersion++
+		u.UpdatedAt = time.Now()
+		if err := f.store.Users().Update(ctx, u); err != nil {
+			t.Fatalf("update user token_version: %v", err)
+		}
+		if err := f.store.Tokens().RevokeAllForUser(ctx, u.ID); err != nil {
+			t.Fatalf("revoke tokens: %v", err)
+		}
+
+		// Existing JWT, in-memory web session, and refresh token all fail on the very next request.
+		if rec := f.doBearer(http.MethodGet, "/api/v1/logs?start="+start, accessTok, ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("post-cli-passwd JWT /api/v1/logs status = %d, want 401", rec.Code)
+		}
+		if rec := f.doSession(http.MethodGet, "/dashboard", sess.ID, ""); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
+			t.Errorf("post-cli-passwd web /dashboard status=%d location=%q, want 302 /login", rec.Code, rec.Header().Get("Location"))
+		}
+		if rec := f.doSession(http.MethodGet, "/api/v1/logs?start="+start, sess.ID, ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("post-cli-passwd API session /api/v1/logs status = %d, want 401", rec.Code)
+		}
+		if rec := f.refreshAPI(refreshTok); rec.Code != http.StatusUnauthorized {
+			t.Errorf("post-cli-passwd refresh status = %d, want 401", rec.Code)
+		}
+	})
+}

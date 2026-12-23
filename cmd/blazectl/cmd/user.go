@@ -287,8 +287,12 @@ Example:
 			return fmt.Errorf("hash password: %w", err)
 		}
 
-		// Update user
+		// Update user and bump token version so existing sessions and tokens end on next request
 		user.PasswordHash = string(hash)
+		if user.TokenVersion <= 0 {
+			user.TokenVersion = 1
+		}
+		user.TokenVersion++
 		user.UpdatedAt = time.Now()
 
 		if err := store.Users().Update(ctx, user); err != nil {

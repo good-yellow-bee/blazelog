@@ -20,6 +20,7 @@ type User struct {
 	Email        string    `json:"email"`
 	PasswordHash string    `json:"-"` // Never expose in JSON
 	Role         Role      `json:"role"`
+	TokenVersion int       `json:"-"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -28,11 +29,12 @@ type User struct {
 func NewUser(username, email string, role Role) *User {
 	now := time.Now()
 	return &User{
-		Username:  username,
-		Email:     email,
-		Role:      role,
-		CreatedAt: now,
-		UpdatedAt: now,
+		Username:     username,
+		Email:        email,
+		Role:         role,
+		TokenVersion: 1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 }
 

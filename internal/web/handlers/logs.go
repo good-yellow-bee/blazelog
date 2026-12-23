@@ -665,7 +665,7 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 						flusher.Flush()
 						return
 					}
-					if user == nil || user.Role != role {
+					if user == nil || user.Role != role || (user.TokenVersion > 0 && sess.TokenVersion != user.TokenVersion) {
 						fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"unauthorized\"}\n\n")
 						flusher.Flush()
 						return

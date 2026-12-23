@@ -58,7 +58,7 @@ func (m *mockAccessStorage) Alerts() storage.AlertRepository              { retu
 func (m *mockAccessStorage) Connections() storage.ConnectionRepository    { return nil }
 func (m *mockAccessStorage) Tokens() storage.TokenRepository              { return nil }
 func (m *mockAccessStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
-func (m *mockAccessStorage) Agents() storage.AgentRepository { return nil }
+func (m *mockAccessStorage) Agents() storage.AgentRepository              { return nil }
 
 func TestGetProjectAccess(t *testing.T) {
 	projA := &models.Project{ID: "proj-a", Name: "Project A"}

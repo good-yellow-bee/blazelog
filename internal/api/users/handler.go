@@ -460,6 +460,10 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user.PasswordHash = string(hash)
+	if user.TokenVersion <= 0 {
+		user.TokenVersion = 1
+	}
+	user.TokenVersion++
 	user.UpdatedAt = time.Now()
 
 	if err := h.storage.Users().Update(ctx, user); err != nil {
@@ -546,6 +550,10 @@ func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 
 	// Update password
 	user.PasswordHash = string(hash)
+	if user.TokenVersion <= 0 {
+		user.TokenVersion = 1
+	}
+	user.TokenVersion++
 	user.UpdatedAt = time.Now()
 
 	if err := h.storage.Users().Update(ctx, user); err != nil {

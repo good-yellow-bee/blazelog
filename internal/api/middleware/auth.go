@@ -79,7 +79,7 @@ func resolveJWTContext(w http.ResponseWriter, r *http.Request, claims *auth.Clai
 			jsonInternalError(w)
 			return nil, false
 		}
-		if user == nil {
+		if user == nil || (user.TokenVersion > 0 && claims.TokenVersion != user.TokenVersion) {
 			jsonUnauthorized(w)
 			return nil, false
 		}
@@ -165,7 +165,7 @@ func JWTOrSessionAuth(jwtService *auth.JWTService, sessions *session.Store, stor
 								jsonInternalError(w)
 								return
 							}
-							if user == nil || user.Role != role {
+							if user == nil || user.Role != role || (user.TokenVersion > 0 && sess.TokenVersion != user.TokenVersion) {
 								sessions.Delete(cookie.Value)
 								jsonUnauthorized(w)
 								return
