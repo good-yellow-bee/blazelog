@@ -331,7 +331,7 @@ Its log: `sudo journalctl -u blazelog-agent`. The user `blazelog` must be able t
 
 Needs your own ClickHouse 24.3 with a database and user `blazelog`, reachable from this machine only and with a password.
 
-1. `make build`, then `make install-systemd`: copies the programs, the units, `configs/server.yaml` and `configs/agent.yaml`. It overwrites both configs in `/etc/blazelog/`, so run it once and later replace only the programs in `/usr/local/bin/`.
+1. `make build`, then `make install-systemd`: copies the programs, the units, `configs/server.yaml` and `configs/agent.yaml`. Configs that are already in `/etc/blazelog/` are kept.
 2. Secrets: copy `deployments/docker/config/server.env.example` to `/etc/blazelog/server.env`, mode 600. Fill in results, not commands: systemd does not run them.
 3. Certificates: make `ca.crt`, `server.*` and `web.*` as in the [mTLS guide](guides/mtls.md) and put them in `/etc/blazelog/certs/`, the keys readable for the user `blazelog` only.
 4. Start:

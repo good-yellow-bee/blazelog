@@ -136,3 +136,60 @@ func TestHealthCheckOverHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The certificate need not name the address the server of the config file listens on.
+func TestHealthCheckAsksOwnServer(t *testing.T) {
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listener net.Listener
+	for _, address := range addresses {
+		if ip, ok := address.(*net.IPNet); ok && !ip.IP.IsLoopback() && ip.IP.To4() != nil {
+			if listener, err = new(net.ListenConfig).Listen(t.Context(), "tcp", net.JoinHostPort(ip.IP.String(), "0")); err == nil {
+				break
+			}
+		}
+	}
+	if listener == nil {
+		t.Skip("this machine has no address besides loopback")
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Listener.Close()
+	server.Listener = listener
+	server.StartTLS()
+	defer server.Close()
+
+	dir := t.TempDir()
+	config := "server: {allow_insecure: true, http_address: '" + listener.Addr().String() + "', http_tls: {enabled: true, cert_file: c, key_file: k}}\n"
+	for _, name := range []string{"server.yaml", "server-own.yaml"} {
+		if err := os.MkdirAll(filepath.Join(dir, "configs"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "configs", name), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+
+	defer func() { configFile, profile = "", "" }()
+	for name, flags := range map[string][2]string{
+		"--config":  {filepath.Join("configs", "server.yaml"), ""},
+		"--profile": {"", "own"},
+	} {
+		configFile, profile = flags[0], flags[1]
+		if err := runHealthCheck(healthCmd, nil); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// An address given by hand is checked against the certificate.
+	configFile, profile = "", ""
+	if err := healthCmd.Flags().Set("url", "https://"+listener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	defer healthCmd.Flags().Set("url", "")
+	if err := runHealthCheck(healthCmd, nil); err == nil {
+		t.Error("--url: a certificate that does not name the address was accepted")
+	}
+}
