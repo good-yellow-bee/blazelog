@@ -64,8 +64,7 @@ BlazeLog is a distributed log analysis platform with agent-server architecture.
 
 ### Web Stack (internal/web/)
 - **Templ** (.templ files) → Go template generation
-- **HTMX** → Server-driven interactivity
-- **Alpine.js** → Client-side reactivity
+- **Alpine.js** (CSP build) → Client-side reactivity, `x-model` only on top-level names
 - **Tailwind CSS** → Styling (input.css → output.css)
 - **ECharts** → Dashboard charts
 

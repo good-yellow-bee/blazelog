@@ -1,5 +1,7 @@
 # Alert Rules Reference
 
+> The server does not evaluate alert rules in this version, and the web interface and the API do not offer them. The rules work with `blazectl tail --alert-rules`.
+
 This guide covers how to configure alert rules in BlazeLog. Alert rules evaluate log entries and trigger notifications when conditions are met.
 
 ---

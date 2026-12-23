@@ -1,4 +1,19 @@
-import { test, expect } from '../fixtures/auth';
+import { readFile } from 'fs/promises';
+import type { Page } from '@playwright/test';
+import { test, expect, api, mockLogs } from '../fixtures/auth';
+
+// Lets the page's clock run and the requests it caused arrive.
+async function pass(page: Page, ms: number) {
+  await page.clock.runFor(ms);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
+// Holds the answers of a route until release() is called.
+function gate() {
+  let release = () => {};
+  const opened = new Promise<void>((resolve) => (release = resolve));
+  return { opened, release };
+}
 
 test.describe('Log Viewer', () => {
   test.beforeEach(async ({ loginAs }) => {
@@ -18,7 +33,6 @@ test.describe('Log Viewer', () => {
     await page.goto('/logs');
     await expect(page.locator('#logs-search-query')).toBeVisible();
 
-    test.fail(true, 'Log search filter does not bind under Alpine CSP build');
     const reqPromise = page.waitForRequest(
       (req) => req.url().includes('/logs/data') && new URL(req.url()).searchParams.get('q') === 'timeout',
       { timeout: 3000 }
@@ -31,7 +45,6 @@ test.describe('Log Viewer', () => {
     await page.goto('/logs');
     await expect(page.locator('#logs-level-filter')).toBeVisible();
 
-    test.fail(true, 'Log level filter does not bind under Alpine CSP build');
     const reqPromise = page.waitForRequest(
       (req) => req.url().includes('/logs/data') && new URL(req.url()).searchParams.get('level') === 'error',
       { timeout: 3000 }
@@ -44,7 +57,6 @@ test.describe('Log Viewer', () => {
     await page.goto('/logs');
     await expect(page.locator('#logs-time-range')).toBeVisible();
 
-    test.fail(true, 'Log time range filter does not bind under Alpine CSP build');
     const reqPromise = page.waitForRequest(
       (req) => {
         if (!req.url().includes('/logs/data')) return false;
@@ -76,7 +88,6 @@ test.describe('Log Viewer', () => {
       await page.goto('/logs');
       await expect(page.locator(`#logs-project-filter option[value="${projectId}"]`)).toBeAttached();
 
-      test.fail(true, 'Log project filter does not bind under Alpine CSP build');
       const reqPromise = page.waitForRequest(
         (req) => req.url().includes('/logs/data') && new URL(req.url()).searchParams.get('project_id') === projectId,
         { timeout: 3000 }
@@ -89,4 +100,338 @@ test.describe('Log Viewer', () => {
       });
     }
   });
+
+  test('shop filter lists only entries of the shop and the export uses the same filters', async ({ page, request }) => {
+    const project = await api(request, 'POST', '/projects', { name: `E2E Shop ${Date.now()}` });
+    try {
+      const queries = await mockLogs(page, []);
+      let exported = new URLSearchParams();
+      await page.route('**/logs/export?*', (route) => {
+        exported = new URL(route.request().url()).searchParams;
+        return route.fulfill({ body: 'timestamp\n', contentType: 'text/csv' });
+      });
+
+      await page.goto('/logs');
+      await page.selectOption('#logs-project-filter', project.id);
+      await page.selectOption('#logs-level-filter', 'unknown');
+      await page.selectOption('#logs-time-range', '1h');
+      await page.click('text=Show Advanced');
+      await page.selectOption('#logs-type-filter', 'magento');
+      await page.selectOption('#logs-search-mode', 'phrase');
+      await page.fill('#logs-source-filter', 'web-1');
+      await page.fill('#logs-search-query', 'out of memory');
+      const filters = {
+        project_id: project.id, level: 'unknown', type: 'magento', search_mode: 'phrase', source: 'web-1', q: 'out of memory',
+      };
+      await expect.poll(() => Object.fromEntries(queries.at(-1) ?? [])).toMatchObject(filters);
+
+      await page.getByRole('button', { name: 'Export' }).first().click();
+      await expect(page.locator('#export-filter-summary')).toContainText(project.name);
+      await page.selectOption('#logs-export-format', 'csv');
+      await page.selectOption('#logs-export-limit', '500');
+      const download = page.waitForEvent('download');
+      await page.getByRole('dialog').getByRole('button', { name: 'Export' }).click();
+      expect(await readFile(await (await download).path(), 'utf8')).toBe('timestamp\n');
+      expect(Object.fromEntries(exported)).toMatchObject({ ...filters, format: 'csv', limit: '500' });
+      const hours = (Date.parse(exported.get('end')!) - Date.parse(exported.get('start')!)) / 3600000;
+      expect(hours).toBe(1);
+    } finally {
+      await api(request, 'DELETE', `/projects/${project.id}`);
+    }
+  });
+
+  test('advanced filter replaces the single filters and shows its error', async ({ page }) => {
+    await page.goto('/logs');
+    await page.click('text=Show Advanced');
+    const sent = page.waitForRequest((req) => new URL(req.url()).searchParams.get('filter') === 'level ==');
+    await page.fill('#logs-advanced-filter', 'level ==');
+    await sent;
+    await expect(page.getByRole('alert').filter({ hasText: 'invalid filter' })).toBeVisible();
+
+    await page.fill('#logs-advanced-filter', 'level == "error"');
+    await expect(page.getByRole('alert').filter({ hasText: 'invalid filter' })).toHaveCount(0);
+    await page.click('text=Reset Filters');
+    await expect(page.locator('#logs-advanced-filter')).toHaveValue('');
+  });
+
+  test('a failed export shows its error in the window', async ({ page }) => {
+    await page.route('**/logs/export?*', (route) => route.fulfill({ status: 429, contentType: 'text/plain', body: 'export rate limit exceeded, try again later' }));
+    await page.goto('/logs');
+    await page.getByRole('button', { name: 'Export' }).first().click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Export' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'export rate limit exceeded' })).toBeVisible();
+  });
+
+  test('entry shows its stack trace, masking marks and unknown level', async ({ page }) => {
+    const trace = '#0 /var/www/app/Checkout.php(42): pay([card])\n#1 {main}';
+    await mockLogs(page, [{
+      id: '1', timestamp: new Date().toISOString(), level: 'unknown', type: 'magento', message: 'Payment failed for [email] <b>',
+      fields: { stack_trace: trace, code: 7 }, labels: { env: 'test' },
+    }]);
+    await page.goto('/logs');
+    const row = page.locator('#logs-tbody tr');
+    await expect(row).toContainText('UNKNOWN');
+    await expect(row).toContainText('Payment failed for [email] <b>');
+    await row.click();
+    await expect(page.locator('#log-stack-trace')).toHaveText(trace, { useInnerText: true });
+    await expect(page.getByText('"code": 7')).toBeVisible();
+    await expect(page.getByText('"code": 7')).not.toContainText('stack_trace');
+    await expect(page.getByText('env: test')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#log-stack-trace')).toHaveCount(0);
+  });
+
+  test('live reloads the list until it is switched off', async ({ page }) => {
+    await page.clock.install();
+    const queries = await mockLogs(page, []);
+    await page.goto('/logs');
+    await expect.poll(() => queries.length).toBe(1);
+    await page.click('text=Paused');
+    await expect.poll(() => queries.length).toBe(2);
+    await expect.poll(async () => {
+      await page.clock.runFor(5000);
+      return queries.length;
+    }).toBeGreaterThanOrEqual(4);
+    await page.click('text=Live');
+    const sent = queries.length;
+    await pass(page, 15000);
+    expect(queries.length).toBe(sent);
+  });
+
+  test('a late context answer does not reopen a closed entry', async ({ page }) => {
+    await mockLogs(page, [{ id: '1', timestamp: new Date().toISOString(), level: 'info', message: 'closed again' }]);
+    const { opened, release } = gate();
+    await page.route('**/logs/1/context?*', async (route) => {
+      await opened;
+      await route.fulfill({ json: { data: { target: { id: '1', message: 'closed again' }, before: [], after: [] } } });
+    });
+    await page.goto('/logs');
+    await page.locator('#logs-tbody tr').click();
+    await page.click('text=View Context');
+    await page.keyboard.press('Escape');
+    const answered = page.waitForResponse('**/logs/1/context?*');
+    release();
+    await (await answered).finished();
+    await page.waitForTimeout(300);
+    await expect(page.getByRole('dialog', { name: 'Log entry' })).toBeHidden();
+  });
+
+  test('earlier entries of a closed context stay out of the next one', async ({ page }) => {
+    const entry = (id: string) => ({ id, timestamp: new Date().toISOString(), level: 'info', message: `entry ${id}` });
+    await mockLogs(page, [entry('a'), entry('b')]);
+    const { opened, release } = gate();
+    await page.route('**/logs/*/context?*', async (route) => {
+      const url = new URL(route.request().url());
+      const id = url.pathname.split('/')[2];
+      const more = url.searchParams.get('after') === '0';
+      if (more) await opened;
+      const before = [entry(`${id}-${more ? 'earlier' : 'before'}`)];
+      await route.fulfill({ json: { data: { target: entry(id), before, after: [], has_more_before: true } } });
+    });
+    const openContext = async (id: string) => {
+      await page.locator('#logs-tbody tr', { hasText: `entry ${id}` }).click();
+      await page.click('text=View Context');
+      await expect(page.locator('#context-before-logs')).toContainText(`entry ${id}-before`);
+    };
+
+    await page.goto('/logs');
+    await openContext('a');
+    await page.click('text=Load 10 earlier');
+    await page.keyboard.press('Escape');
+    await openContext('b');
+    const answered = page.waitForResponse('**/logs/a/context?*');
+    release();
+    await (await answered).finished();
+    await page.waitForTimeout(300);
+    await expect(page.locator('#context-before-logs')).not.toContainText('entry a');
+    await page.click('text=Load 10 earlier');
+    await expect(page.locator('#context-before-logs')).toContainText('entry b-earlier');
+  });
+
+  test('a late answer of an older filter is ignored', async ({ page }) => {
+    const { opened, release } = gate();
+    await page.route('**/logs/data?*', async (route) => {
+      const level = new URL(route.request().url()).searchParams.get('level') ?? 'all';
+      if (level === 'all') await opened;
+      const items = [{ id: level, timestamp: new Date().toISOString(), level: 'info', message: `list of ${level}` }];
+      await route.fulfill({ json: { items, total: 1, page: 1, per_page: 50, total_pages: 1 } });
+    });
+    const first = page.waitForRequest('**/logs/data?*');
+    await page.goto('/logs');
+    await first;
+    await page.selectOption('#logs-level-filter', 'error');
+    await expect(page.locator('#logs-tbody')).toContainText('list of error');
+    const answered = page.waitForResponse('**/logs/data?*');
+    release();
+    await (await answered).finished();
+    await page.waitForTimeout(300);
+    await expect(page.locator('#logs-tbody')).toContainText('list of error');
+  });
+
+  test('a storage error is shown instead of an empty list', async ({ page }) => {
+    const message = 'Log storage cannot be reached. Try again later.';
+    await page.route('**/logs/data?*', (route) => route.fulfill({ status: 503, json: { error: { message } } }));
+    await page.goto('/logs');
+    await expect(page.locator('#logs-tbody')).toContainText(message);
+  });
+
+  test('an ended session is told', async ({ page }) => {
+    await mockLogs(page, []);
+    await page.goto('/logs');
+    await expect(page.locator('#logs-tbody')).toContainText('No logs found');
+    await page.unroute('**/logs/data?*');
+    await page.context().clearCookies();
+    await page.selectOption('#logs-level-filter', 'error');
+    await expect(page.locator('#logs-tbody')).toContainText('Your session has ended. Sign in again.');
+  });
+
+  test('paging asks for the next page and a filter returns to the first', async ({ page }) => {
+    const pages: (string | null)[] = [];
+    await page.route('**/logs/data?*', (route) => {
+      const asked = new URL(route.request().url()).searchParams.get('page');
+      pages.push(asked);
+      const items = [{ id: asked, timestamp: new Date().toISOString(), level: 'info', message: `page ${asked}` }];
+      return route.fulfill({ json: { items, total: 100, page: Number(asked), per_page: 50, total_pages: 2 } });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/logs');
+    await expect(page.locator('#logs-tbody')).toContainText('page 1');
+    await page.getByRole('button', { name: 'Next' }).click();
+    await expect(page.locator('#logs-tbody')).toContainText('page 2');
+    await page.selectOption('#logs-level-filter', 'error');
+    await expect(page.locator('#logs-tbody')).toContainText('page 1');
+    expect(pages).toEqual(['1', '2', '1']);
+  });
+
+  test.describe('live', () => {
+    const entries = Array.from({ length: 50 }, (_, i) => ({
+      id: `${i}`, timestamp: new Date().toISOString(), level: 'info', message: `entry ${i}`,
+    }));
+    const rows = '#logs-tbody tr';
+
+    // Opens the page with live switched on and returns the queries sent so far.
+    const goLive = async (page: Page) => {
+      await page.clock.install();
+      const queries = await mockLogs(page, entries);
+      await page.goto('/logs');
+      await expect(page.locator(rows)).toHaveCount(50);
+      // Live replaces the rows, so wait for that before going on.
+      const oldRow = await page.locator(rows).first().elementHandle();
+      await page.getByRole('button', { name: 'Paused' }).click();
+      await expect.poll(() => oldRow!.evaluate((row) => row.isConnected)).toBe(false);
+      expect(queries.length).toBe(2);
+      return queries;
+    };
+
+    test('waits while the tab is hidden', async ({ page }) => {
+      const queries = await goLive(page);
+      const setHidden = (hidden: boolean) =>
+        page.evaluate((value) => Object.defineProperty(document, 'hidden', { value, configurable: true }), hidden);
+      await setHidden(true);
+      await pass(page, 15000);
+      expect(queries.length).toBe(2);
+      await setHidden(false);
+      await page.clock.runFor(5000);
+      await expect.poll(() => queries.length).toBe(3);
+    });
+
+    test('ignores an answer that arrives after it was switched off', async ({ page }) => {
+      await goLive(page);
+      const { opened, release } = gate();
+      await page.route('**/logs/data?*', async (route) => {
+        await opened;
+        await route.fulfill({ json: { items: [], total: 0, page: 1, per_page: 50, total_pages: 0 } });
+      });
+      const sent = page.waitForRequest('**/logs/data?*');
+      await page.clock.runFor(5000);
+      await sent;
+      await page.getByRole('button', { name: 'Live', exact: true }).click();
+      const answered = page.waitForResponse('**/logs/data?*');
+      release();
+      await (await answered).finished();
+      await pass(page, 0);
+      await expect(page.locator(rows)).toHaveCount(50);
+    });
+
+    test('keeps the list when the first reload fails', async ({ page }) => {
+      await mockLogs(page, entries);
+      await page.goto('/logs');
+      await expect(page.locator(rows)).toHaveCount(50);
+      await page.route('**/logs/data?*', (route) => route.fulfill({ status: 500, body: '' }));
+      await page.getByRole('button', { name: 'Paused' }).click();
+      await expect(page.getByRole('alert').filter({ hasText: 'Live has stopped.' })).toBeVisible();
+      await expect(page.locator(rows)).toHaveCount(50);
+    });
+
+    test('switched on from a later page, a failure does not leave its rows under page 1', async ({ page }) => {
+      let failing = false;
+      await page.route('**/logs/data?*', (route) =>
+        failing
+          ? route.fulfill({ status: 504, contentType: 'text/html', body: '<html>gateway</html>' })
+          : route.fulfill({ json: { items: entries, total: 100, page: 1, per_page: 50, total_pages: 2 } })
+      );
+      await page.goto('/logs');
+      await expect(page.locator(rows)).toHaveCount(50);
+      await page.locator('#logs-pagination nav button').last().click();
+      await expect(page.locator('#logs-pagination')).toContainText('Showing 51 to 100');
+      failing = true;
+      await page.getByRole('button', { name: 'Paused' }).click();
+      await expect(page.locator(rows)).toHaveCount(1);
+      await expect(page.locator(rows)).toHaveText('The server could not complete the request. Please try again.');
+    });
+
+    test('stops after an error and keeps the list', async ({ page }) => {
+      await goLive(page);
+      let failed = 0;
+      await page.route('**/logs/data?*', (route) => {
+        failed++;
+        return route.fulfill({ status: 503, body: '' });
+      });
+      await page.clock.runFor(5000);
+      await expect(page.getByRole('alert').filter({ hasText: 'Live has stopped.' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Paused' })).toBeVisible();
+      await expect(page.locator(rows)).toHaveCount(50);
+      await pass(page, 15000);
+      expect(failed).toBe(1);
+    });
+
+    test('waits while the reader is further down the list', async ({ page }) => {
+      const queries = await goLive(page);
+      await page.locator(rows).nth(40).scrollIntoViewIfNeeded();
+      const position = await page.evaluate(() => scrollY);
+      expect(position).toBeGreaterThan(500);
+      await pass(page, 15000);
+      expect(queries.length).toBe(2);
+      expect(await page.evaluate(() => scrollY)).toBe(position);
+      await expect(page.getByRole('button', { name: 'Live, on hold' })).toBeAttached();
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.clock.runFor(5000);
+      await expect.poll(() => queries.length).toBe(3);
+      await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible();
+    });
+
+    test('leaves an opened entry alone', async ({ page }) => {
+      const queries = await goLive(page);
+      await page.locator(rows).nth(3).click();
+      await pass(page, 15000);
+      expect(queries.length).toBe(2);
+      await expect(page.locator('#log-message-display')).toHaveText('entry 3');
+      await page.keyboard.press('Escape');
+      await page.clock.runFor(5000);
+      await expect.poll(() => queries.length).toBe(3);
+    });
+  });
+});
+
+test('an account without a project is told so', async ({ page, loginAsViewer }) => {
+  await page.route('**/logs/projects', (route) => route.fulfill({ json: [] }));
+  await loginAsViewer();
+  await expect(page.getByText('Your account has no project yet.')).toBeVisible();
+  await page.goto('/logs');
+  await expect(page.locator('#logs-tbody')).toContainText('Your account has no project yet.');
+  await page.route('**/logs/data?*', (route) => route.fulfill({ status: 403, body: 'no access to project' }));
+  const refused = page.waitForResponse('**/logs/data?*');
+  await page.reload();
+  await refused;
+  await expect(page.locator('#logs-tbody')).toContainText('Your account has no project yet.');
 });

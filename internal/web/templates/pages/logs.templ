@@ -4,25 +4,26 @@ package pages
 import (
 	"github.com/good-yellow-bee/blazelog/internal/web/templates/layouts"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
+	"github.com/good-yellow-bee/blazelog/internal/web/templates/components"
 )
 
 templ Logs(user *session.Session, csrfToken string, cspNonce string) {
 	@layouts.Base("Logs", user, csrfToken, cspNonce) {
-		<div x-data="logsController" x-init="init()" class="space-y-6">
+		<div x-data="logsController" class="space-y-6">
 			<!-- Header -->
 			<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
 				<h1 class="page-title">Log Viewer</h1>
 				<div class="flex items-center gap-2">
 					<button
 						@click="toggleLive()"
-						:class="isLive ? 'bg-emerald-500 hover:bg-emerald-600' : 'bg-slate-500 hover:bg-slate-600'"
+						:class="isLive ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-slate-500 hover:bg-slate-600'"
 						class="btn-pill"
 					>
 						<span x-show="isLive" class="w-2 h-2 bg-white rounded-full animate-pulse"></span>
-						<span x-text="isLive ? 'Live' : 'Paused'"></span>
+						<span x-text="liveText()"></span>
 					</button>
 					<button
-						@click="showExport = true"
+						@click="openExport()"
 						class="btn-primary w-auto"
 					>
 						Export
@@ -32,6 +33,8 @@ templ Logs(user *session.Session, csrfToken string, cspNonce string) {
 
 			<!-- Filters -->
 			@LogFilters()
+
+			@components.ErrorText("liveError")
 
 			<!-- Log Table -->
 			<div id="logs-container" class="panel overflow-hidden">
@@ -45,7 +48,7 @@ templ Logs(user *session.Session, csrfToken string, cspNonce string) {
 			@ExportModal()
 		</div>
 
-		@LogsScript(cspNonce)
+		@LogsScript(user.Role == "admin", cspNonce)
 	}
 }
 
@@ -60,7 +63,7 @@ templ LogFilters() {
 						id="logs-search-query"
 						name="logs_search_query"
 						type="text"
-						x-model="filters.q"
+						x-model="searchText"
 						@input.debounce.300ms="applyFilters()"
 						placeholder="Search log messages..."
 						class="input-field pl-10"
@@ -77,7 +80,7 @@ templ LogFilters() {
 				<select
 					id="logs-time-range"
 					name="logs_time_range"
-					x-model="filters.range"
+					x-model="range"
 					@change="applyFilters()"
 					class="select-field"
 				>
@@ -96,7 +99,7 @@ templ LogFilters() {
 				<select
 					id="logs-level-filter"
 					name="logs_level_filter"
-					x-model="filters.level"
+					x-model="level"
 					@change="applyFilters()"
 					class="select-field"
 				>
@@ -106,6 +109,7 @@ templ LogFilters() {
 					<option value="warning">Warning</option>
 					<option value="error">Error</option>
 					<option value="fatal">Fatal</option>
+					<option value="unknown">Unknown</option>
 				</select>
 			</div>
 		</div>
@@ -117,7 +121,7 @@ templ LogFilters() {
 				<select
 					id="logs-project-filter"
 					name="logs_project_filter"
-					x-model="filters.project_id"
+					x-model="projectId"
 					@change="applyFilters()"
 					class="select-field"
 				>
@@ -126,18 +130,19 @@ templ LogFilters() {
 						<option :value="project.id" x-text="project.name"></option>
 					</template>
 				</select>
+				<p x-show="projectsError" x-cloak x-text="projectsError" role="alert" class="text-sm text-danger mt-1"></p>
 			</div>
 		</div>
 
 		<!-- Advanced Filters (collapsible) -->
-		<div x-show="showAdvanced" x-collapse class="mt-4 pt-4 border-t border-slate-200/70">
+		<div x-show="showAdvanced" x-collapse class="mt-4 pt-4 border-t border-hairline">
 			<!-- Filter Expression -->
 			<div class="mb-4">
 				<label for="logs-advanced-filter" class="label flex items-center gap-2">
 					Advanced Filter
 					<button
 						@click="showFilterHelp = !showFilterHelp"
-						class="text-slate-400 hover:text-teal-600"
+						class="text-slate-400 hover:text-link"
 						title="Filter syntax help"
 					>
 						<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -149,21 +154,22 @@ templ LogFilters() {
 					id="logs-advanced-filter"
 					name="logs_advanced_filter"
 					type="text"
-					x-model="filters.filter"
+					x-model="filterExpr"
 					@input.debounce.500ms="applyFilters()"
 					placeholder='level == "error" OR http_status >= 500'
 					class="input-field font-mono text-sm"
 				/>
-				<p x-show="filterError" class="text-sm text-rose-500 mt-1" x-text="filterError"></p>
+				<p x-show="filterError" x-cloak class="text-sm text-danger mt-1" x-text="filterError" role="alert"></p>
+				<p x-show="filterExpr" x-cloak class="text-sm text-muted mt-1">While an advanced filter is set, only the project and the time range apply besides it.</p>
 				<!-- Filter Help -->
-				<div x-show="showFilterHelp" x-collapse class="mt-2 p-3 bg-slate-50 rounded-lg text-sm">
-					<h4 class="font-semibold text-slate-700 mb-2">Filter Syntax</h4>
-					<ul class="space-y-1 text-slate-600 font-mono text-xs">
-						<li><code class="bg-slate-200 px-1 rounded">level == "error"</code> - exact match</li>
-						<li><code class="bg-slate-200 px-1 rounded">level in ["error", "fatal"]</code> - multiple values</li>
-						<li><code class="bg-slate-200 px-1 rounded">message contains "timeout"</code> - substring</li>
-						<li><code class="bg-slate-200 px-1 rounded">http_status >= 500</code> - numeric comparison</li>
-						<li><code class="bg-slate-200 px-1 rounded">A and B</code>, <code class="bg-slate-200 px-1 rounded">A or B</code>, <code class="bg-slate-200 px-1 rounded">not A</code> - boolean logic</li>
+				<div x-show="showFilterHelp" x-collapse class="mt-2 p-3 bg-subtle rounded-lg text-sm">
+					<h4 class="font-semibold text-body mb-2">Filter Syntax</h4>
+					<ul class="space-y-1 text-body font-mono text-xs">
+						<li><code class="bg-hairline px-1 rounded">level == "error"</code> - exact match</li>
+						<li><code class="bg-hairline px-1 rounded">level in ["error", "fatal"]</code> - multiple values</li>
+						<li><code class="bg-hairline px-1 rounded">message contains "timeout"</code> - substring</li>
+						<li><code class="bg-hairline px-1 rounded">http_status >= 500</code> - numeric comparison</li>
+						<li><code class="bg-hairline px-1 rounded">A and B</code>, <code class="bg-hairline px-1 rounded">A or B</code>, <code class="bg-hairline px-1 rounded">not A</code> - boolean logic</li>
 					</ul>
 				</div>
 			</div>
@@ -176,7 +182,7 @@ templ LogFilters() {
 						id="logs-source-filter"
 						name="logs_source_filter"
 						type="text"
-						x-model="filters.source"
+						x-model="source"
 						@input.debounce.300ms="applyFilters()"
 						placeholder="e.g., nginx, magento"
 						class="input-field"
@@ -189,7 +195,7 @@ templ LogFilters() {
 					<select
 						id="logs-type-filter"
 						name="logs_type_filter"
-						x-model="filters.type"
+						x-model="type"
 						@change="applyFilters()"
 						class="select-field"
 					>
@@ -211,7 +217,7 @@ templ LogFilters() {
 					<select
 						id="logs-search-mode"
 						name="logs_search_mode"
-						x-model="filters.search_mode"
+						x-model="searchMode"
 						@change="applyFilters()"
 						class="select-field"
 					>
@@ -227,13 +233,13 @@ templ LogFilters() {
 		<div class="mt-4 flex justify-between items-center">
 			<button
 				@click="showAdvanced = !showAdvanced"
-				class="text-sm text-teal-700 hover:text-teal-900"
+				class="text-sm text-link hover:text-ink"
 			>
 				<span x-text="showAdvanced ? 'Hide Advanced' : 'Show Advanced'"></span>
 			</button>
 			<button
 				@click="resetFilters()"
-				class="text-sm text-slate-500 hover:text-slate-700"
+				class="text-sm text-muted hover:text-ink"
 			>
 				Reset Filters
 			</button>
@@ -243,27 +249,27 @@ templ LogFilters() {
 
 templ LogTable() {
 	<div class="overflow-x-auto">
-		<table class="min-w-full divide-y divide-slate-200/70">
-			<thead class="table-head">
+		<table class="block sm:table min-w-full divide-y divide-hairline">
+			<thead class="table-head hidden sm:table-header-group">
 				<tr>
-					<th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 w-44">
+					<th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted w-44">
 						Timestamp
 					</th>
-					<th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 w-20">
+					<th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted w-20">
 						Level
 					</th>
-					<th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 w-28">
+					<th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted w-28">
 						Source
 					</th>
-					<th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
+					<th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted">
 						Message
 					</th>
 				</tr>
 			</thead>
-			<tbody id="logs-tbody" class="divide-y divide-slate-200/70">
+			<tbody id="logs-tbody" class="block sm:table-row-group divide-y divide-hairline">
 				<!-- Populated by JavaScript using safe DOM methods -->
-				<tr>
-					<td colspan="4" class="px-4 py-8 text-center text-slate-500">
+				<tr class="block sm:table-row">
+					<td colspan="4" class="block sm:table-cell px-4 py-8 text-center text-muted">
 						<div class="flex flex-col items-center">
 							<svg class="animate-spin h-8 w-8 text-teal-600 mb-2" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
 								<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -278,7 +284,7 @@ templ LogTable() {
 	</div>
 
 	<!-- Pagination -->
-	<div id="logs-pagination" class="bg-white/70 px-4 py-3 flex items-center justify-between border-t border-slate-200/70">
+	<div id="logs-pagination" class="bg-footer px-4 py-3 flex items-center justify-between border-t border-hairline">
 		<div class="flex-1 flex justify-between sm:hidden">
 			<button
 				@click="prevPage()"
@@ -297,8 +303,8 @@ templ LogTable() {
 		</div>
 		<div class="hidden sm:flex-1 sm:flex sm:items-center sm:justify-between">
 			<div>
-				<p class="text-sm text-slate-600">
-					Showing <span x-text="((page - 1) * perPage) + 1"></span> to
+				<p class="text-sm text-body">
+					Showing <span x-text="pageStart()"></span> to
 					<span x-text="pageEnd()"></span> of
 					<span x-text="total"></span> results
 				</p>
@@ -320,19 +326,19 @@ templ LogTable() {
 					<button
 						@click="prevPage()"
 						:disabled="page <= 1"
-						class="relative inline-flex items-center px-2 py-2 rounded-l-md border border-slate-200 bg-white/80 text-sm font-medium text-slate-500 hover:bg-slate-50/80 disabled:opacity-50"
+						class="relative inline-flex items-center px-2 py-2 rounded-l-md border border-hairline bg-footer text-sm font-medium text-muted hover:bg-subtle disabled:opacity-50"
 					>
 						<svg class="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
 							<path fill-rule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clip-rule="evenodd"/>
 						</svg>
 					</button>
-					<span class="relative inline-flex items-center px-4 py-2 border border-slate-200 bg-white/90 text-sm font-medium text-slate-700">
-						<span x-text="page"></span> / <span x-text="totalPages"></span>
+					<span class="relative inline-flex items-center px-4 py-2 border border-hairline bg-footer text-sm font-medium text-body">
+						<span x-text="page"></span> / <span x-text="totalPages || 1"></span>
 					</span>
 					<button
 						@click="nextPage()"
 						:disabled="page >= totalPages"
-						class="relative inline-flex items-center px-2 py-2 rounded-r-md border border-slate-200 bg-white/80 text-sm font-medium text-slate-500 hover:bg-slate-50/80 disabled:opacity-50"
+						class="relative inline-flex items-center px-2 py-2 rounded-r-md border border-hairline bg-footer text-sm font-medium text-muted hover:bg-subtle disabled:opacity-50"
 					>
 						<svg class="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
 							<path fill-rule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clip-rule="evenodd"/>
@@ -347,6 +353,9 @@ templ LogTable() {
 templ LogDetailModal() {
 	<div
 		x-show="selectedLog !== null"
+		role="dialog"
+		aria-modal="true"
+		aria-label="Log entry"
 		x-transition:enter="ease-out duration-200"
 		x-transition:enter-start="opacity-0"
 		x-transition:enter-end="opacity-100"
@@ -354,21 +363,21 @@ templ LogDetailModal() {
 		x-transition:leave-start="opacity-100"
 		x-transition:leave-end="opacity-0"
 		class="fixed inset-0 z-50 overflow-y-auto"
-		@keydown.escape.window="selectedLog = null; modalView = 'detail'"
+		@keydown.escape.window="closeLog()"
 	>
 		<div class="flex items-end justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0">
 			<!-- Backdrop -->
-			<div class="fixed inset-0 bg-slate-900/40 transition-opacity" @click="selectedLog = null; modalView = 'detail'"></div>
+			<div class="fixed inset-0 bg-slate-900/40 transition-opacity" @click="closeLog()"></div>
 
 			<!-- Modal -->
-			<div class="relative z-10 inline-block align-bottom panel text-left overflow-hidden transform transition-all sm:my-8 sm:align-middle sm:max-w-4xl sm:w-full">
+			<div class="relative z-10 inline-block align-bottom panel dialog text-left overflow-hidden transform transition-all sm:my-8 sm:align-middle sm:max-w-4xl sm:w-full">
 				<!-- ============ DETAIL VIEW ============ -->
 				<div x-show="modalView === 'detail'">
 					<div class="px-4 pt-5 pb-4 sm:p-6 sm:pb-4">
 						<!-- Header -->
 						<div class="flex justify-between items-start mb-4">
-							<h3 class="text-lg font-semibold text-slate-900">Log Details</h3>
-						<button type="button" @click="selectedLog = null; modalView = 'detail'" class="text-slate-400 hover:text-slate-600">
+							<h3 class="text-lg font-semibold text-ink">Log Details</h3>
+						<button type="button" @click="closeLog()" class="text-slate-400 hover:text-ink">
 								<svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
 									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
 								</svg>
@@ -378,11 +387,11 @@ templ LogDetailModal() {
 						<!-- Metadata Grid -->
 						<div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4 text-sm">
 							<div>
-								<span class="text-slate-500">Timestamp</span>
+								<span class="text-muted">Timestamp</span>
 								<p class="font-mono" x-text="selectedLogField('timestamp')"></p>
 							</div>
 							<div>
-								<span class="text-slate-500">Level</span>
+								<span class="text-muted">Level</span>
 								<p>
 									<span
 										class="badge"
@@ -392,47 +401,47 @@ templ LogDetailModal() {
 								</p>
 							</div>
 							<div>
-								<span class="text-slate-500">Source</span>
+								<span class="text-muted">Source</span>
 								<p x-text="selectedLogField('source', '-')"></p>
 							</div>
 							<div>
-								<span class="text-slate-500">Type</span>
+								<span class="text-muted">Type</span>
 								<p x-text="selectedLogField('type', '-')"></p>
 							</div>
 							<div>
-								<span class="text-slate-500">Agent ID</span>
+								<span class="text-muted">Agent ID</span>
 								<p class="font-mono text-xs" x-text="selectedLogField('agent_id', '-')"></p>
 							</div>
 							<div>
-								<span class="text-slate-500">File Path</span>
-								<p class="font-mono text-xs truncate" x-text="selectedLogField('file_path', '-')"></p>
+								<span class="text-muted">File Path</span>
+								<p class="font-mono text-xs break-all" x-text="selectedLogField('file_path', '-')"></p>
 							</div>
 							<div>
-								<span class="text-slate-500">Line</span>
+								<span class="text-muted">Line</span>
 								<p x-text="selectedLogField('line_number', '-')"></p>
 							</div>
 							<div>
-								<span class="text-slate-500">ID</span>
-								<p class="font-mono text-xs truncate" x-text="selectedLogField('id', '-')"></p>
+								<span class="text-muted">ID</span>
+								<p class="font-mono text-xs break-all" x-text="selectedLogField('id', '-')"></p>
 							</div>
 						</div>
 
 						<!-- HTTP Info (if present) -->
 						<template x-if="hasSelectedLogHTTP()">
 							<div class="mb-4 p-3 panel-soft">
-								<h4 class="text-sm font-semibold text-slate-700 mb-2">HTTP Request</h4>
+								<h4 class="text-sm font-semibold text-body mb-2">HTTP Request</h4>
 								<div class="grid grid-cols-3 gap-4 text-sm">
 									<div>
-										<span class="text-slate-500">Method</span>
+										<span class="text-muted">Method</span>
 										<p class="font-mono" x-text="selectedLogField('http_method', '-')"></p>
 									</div>
 									<div>
-										<span class="text-slate-500">Status</span>
+										<span class="text-muted">Status</span>
 										<p class="font-mono" x-text="selectedLogField('http_status', '-')"></p>
 									</div>
 									<div>
-										<span class="text-slate-500">URI</span>
-										<p class="font-mono text-xs truncate" x-text="selectedLogField('uri', '-')"></p>
+										<span class="text-muted">URI</span>
+										<p class="font-mono text-xs break-all" x-text="selectedLogField('uri', '-')"></p>
 									</div>
 								</div>
 							</div>
@@ -440,31 +449,41 @@ templ LogDetailModal() {
 
 						<!-- Message -->
 						<div class="mb-4">
-							<h4 class="text-sm font-semibold text-slate-700 mb-2">Message</h4>
+							<h4 class="text-sm font-semibold text-body mb-2">Message</h4>
 							<pre id="log-message-display" class="bg-slate-950 text-slate-100 p-4 rounded-lg overflow-x-auto text-sm font-mono whitespace-pre-wrap" x-text="selectedLogField('message')"></pre>
 						</div>
 
-						<!-- Fields (if any) -->
-						<template x-if="hasSelectedLogFields()">
+						<!-- Stack trace (if any) -->
+						<template x-if="selectedLogTrace()">
 							<div class="mb-4">
-								<h4 class="text-sm font-semibold text-slate-700 mb-2">Fields</h4>
-								<pre class="bg-slate-50/70 p-4 rounded-lg overflow-x-auto text-sm font-mono" x-text="JSON.stringify(selectedLog.fields, null, 2)"></pre>
+								<h4 class="text-sm font-semibold text-body mb-2">Stack Trace</h4>
+								<pre id="log-stack-trace" class="bg-slate-950 text-slate-100 p-4 rounded-lg overflow-auto max-h-96 text-xs leading-relaxed font-mono whitespace-pre-wrap break-words" x-text="selectedLogTrace()"></pre>
+							</div>
+						</template>
+
+						<!-- Fields (if any) -->
+						<template x-if="selectedLogFieldsText()">
+							<div class="mb-4">
+								<h4 class="text-sm font-semibold text-body mb-2">Fields</h4>
+								<pre class="bg-subtle p-4 rounded-lg overflow-x-auto text-sm font-mono" x-text="selectedLogFieldsText()"></pre>
 							</div>
 						</template>
 
 						<!-- Labels (if any) -->
-						<template x-if="hasSelectedLogLabels()">
+						<template x-if="selectedLogLabels().length > 0">
 							<div>
-								<h4 class="text-sm font-semibold text-slate-700 mb-2">Labels</h4>
-								<div id="log-labels-container" class="flex flex-wrap gap-2">
-									<!-- Labels populated via safe DOM methods -->
+								<h4 class="text-sm font-semibold text-body mb-2">Labels</h4>
+								<div class="flex flex-wrap gap-2">
+									<template x-for="label in selectedLogLabels()" :key="label">
+										<span class="badge badge-slate normal-case" x-text="label"></span>
+									</template>
 								</div>
 							</div>
 						</template>
 					</div>
 
 					<!-- Detail Footer -->
-					<div class="bg-white/70 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse border-t border-slate-200/70">
+					<div class="bg-footer px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse border-t border-hairline">
 					<button
 						type="button"
 						@click="openContext(selectedLog)"
@@ -481,7 +500,7 @@ templ LogDetailModal() {
 					</button>
 					<button
 						type="button"
-						@click="selectedLog = null; modalView = 'detail'"
+						@click="closeLog()"
 						class="btn-secondary mt-3 w-full sm:mt-0 sm:w-auto sm:text-sm"
 					>
 						Close
@@ -495,17 +514,17 @@ templ LogDetailModal() {
 						<!-- Header -->
 						<div class="flex justify-between items-start mb-4">
 							<div>
-								<h3 class="text-lg font-semibold text-slate-900">Log Context</h3>
-								<p class="text-sm text-slate-500" x-text="contextPanel.anchorLog ? 'Agent: ' + (contextPanel.anchorLog.agent_id || 'unknown').slice(0, 8) + '...' : ''"></p>
+								<h3 class="text-lg font-semibold text-ink">Log Context</h3>
+								<p class="text-sm text-muted" x-text="contextAgentText()"></p>
 							</div>
-						<button type="button" @click="selectedLog = null; modalView = 'detail'" class="text-slate-400 hover:text-slate-600">
+						<button type="button" @click="closeLog()" class="text-slate-400 hover:text-ink">
 							<svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
 							</svg>
 						</button>
 					</div>
 
-					<div x-show="contextPanel.error" class="mb-4 p-3 text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg" x-text="contextPanel.error"></div>
+					<div x-show="contextPanel.error" class="mb-4 p-3 text-sm text-danger bg-danger-soft rounded-lg" x-text="contextPanel.error"></div>
 
 					<!-- Loading -->
 					<div x-show="contextPanel.loading" class="flex items-center justify-center py-8">
@@ -543,15 +562,15 @@ templ LogDetailModal() {
 								<div class="flex items-start justify-between">
 									<div class="flex-1 min-w-0">
 										<div class="flex items-center gap-2 mb-1">
-											<span class="font-mono text-xs text-slate-500" x-text="formatTimestamp(anchorLogField('timestamp'))"></span>
+											<span class="font-mono text-xs text-muted" x-text="formatTimestamp(anchorLogField('timestamp'))"></span>
 											<span
 												class="badge"
 												:class="levelClass(anchorLogField('level'))"
 												x-text="anchorLogLevelText()"
 											></span>
-											<span class="text-xs text-teal-700 font-semibold">ANCHOR</span>
+											<span class="text-xs text-link font-semibold">ANCHOR</span>
 										</div>
-										<p class="text-sm text-slate-900 whitespace-pre-wrap break-words" x-text="anchorLogField('message')"></p>
+										<p class="text-sm text-ink whitespace-pre-wrap break-words" x-text="anchorLogField('message')"></p>
 									</div>
 								</div>
 							</div>
@@ -579,14 +598,14 @@ templ LogDetailModal() {
 							</div>
 
 					<!-- Empty State -->
-					<div x-show="!contextPanel.beforeLogs.length && !contextPanel.afterLogs.length && !contextPanel.loading && !contextPanel.error" class="text-center py-8 text-slate-500">
+					<div x-show="!contextPanel.beforeLogs.length && !contextPanel.afterLogs.length && !contextPanel.loading && !contextPanel.error" class="text-center py-8 text-muted">
 						No surrounding logs found within 1-hour window
 					</div>
 				</div>
 			</div>
 
 			<!-- Context Footer -->
-			<div class="bg-white/70 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse border-t border-slate-200/70">
+			<div class="bg-footer px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse border-t border-hairline">
 				<button
 					type="button"
 					@click="backToDetails()"
@@ -596,7 +615,7 @@ templ LogDetailModal() {
 				</button>
 				<button
 					type="button"
-					@click="selectedLog = null; modalView = 'detail'"
+					@click="closeLog()"
 					class="btn-secondary mt-3 w-full sm:mt-0 sm:w-auto sm:text-sm"
 				>
 					Close
@@ -612,6 +631,9 @@ templ LogDetailModal() {
 templ ExportModal() {
 	<div
 		x-show="showExport"
+		role="dialog"
+		aria-modal="true"
+		aria-label="Export Logs"
 		x-transition:enter="ease-out duration-200"
 		x-transition:enter-start="opacity-0"
 		x-transition:enter-end="opacity-100"
@@ -624,9 +646,9 @@ templ ExportModal() {
 		<div class="flex items-end justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0">
 			<div class="fixed inset-0 bg-slate-900/40 transition-opacity" @click="showExport = false"></div>
 
-			<div class="relative z-10 inline-block align-bottom panel text-left overflow-hidden transform transition-all sm:my-8 sm:align-middle sm:max-w-lg sm:w-full">
+			<div class="relative z-10 inline-block align-bottom panel dialog text-left overflow-hidden transform transition-all sm:my-8 sm:align-middle sm:max-w-lg sm:w-full">
 				<div class="px-4 pt-5 pb-4 sm:p-6">
-					<h3 class="text-lg font-semibold text-slate-900 mb-4">Export Logs</h3>
+					<h3 class="text-lg font-semibold text-ink mb-4">Export Logs</h3>
 
 					<div class="space-y-4">
 						<div>
@@ -657,13 +679,12 @@ templ ExportModal() {
 							</select>
 						</div>
 
-						<p id="export-filter-summary" class="text-sm text-slate-500">
-							Export will use current filters
-						</p>
+						<p id="export-filter-summary" class="text-sm text-muted" x-text="filterSummary()"></p>
+						@components.ErrorText("exportError")
 					</div>
 				</div>
 
-				<div class="bg-white/70 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse border-t border-slate-200/70">
+				<div class="bg-footer px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse border-t border-hairline">
 					<button
 						@click="exportLogs()"
 						:disabled="exporting"
@@ -689,20 +710,26 @@ templ ExportModal() {
 	</div>
 }
 
-templ LogsScript(cspNonce string) {
+templ LogsScript(isAdmin bool, cspNonce string) {
 	<script nonce={ cspNonce }>
 	document.addEventListener('alpine:init', () => {
 		Alpine.data('logsController', () => ({
 			// State
 			logs: [],
 			projects: [],
+			projectsLoaded: false,
+			projectsError: '',
 			page: 1,
 			perPage: 50,
 			total: 0,
 			totalPages: 0,
 			loading: false,
 			isLive: false,
-			eventSource: null,
+			liveTimer: null,
+			liveHeld: false,
+			liveError: '',
+			loadSequence: 0,
+			contextSequence: 0,
 			selectedLog: null,
 			modalView: 'detail',  // 'detail' | 'context'
 			showAdvanced: false,
@@ -712,16 +739,16 @@ templ LogsScript(cspNonce string) {
 			exportFormat: 'json',
 			exportLimit: '1000',
 			exporting: false,
-			filters: {
-				q: '',
-				range: '24h',
-				level: '',
-				project_id: '',
-				source: '',
-				type: '',
-				search_mode: 'token',
-				filter: ''
-			},
+			exportError: '',
+			// Filters. The strict build of Alpine binds x-model only to top-level names.
+			searchText: '',
+			range: '24h',
+			level: '',
+			projectId: '',
+			source: '',
+			type: '',
+			searchMode: 'token',
+			filterExpr: '',
 			// Context state
 			contextPanel: {
 				anchorLog: null,
@@ -737,20 +764,15 @@ templ LogsScript(cspNonce string) {
 				expandedIds: new Set(),
 			},
 
-			init() {
-				this.fetchProjects();
+			async init() {
+				await this.fetchProjects();
 				this.loadLogs();
-				this.$watch('selectedLog', (log) => {
-					if (log && log.labels) {
-						this.renderLabels(log.labels);
-					}
-				});
 			},
 
 			getTimeRange() {
 				const now = new Date();
 				let start;
-				switch (this.filters.range) {
+				switch (this.range) {
 					case '15m': start = new Date(now - 15 * 60 * 1000); break;
 					case '1h': start = new Date(now - 60 * 60 * 1000); break;
 					case '6h': start = new Date(now - 6 * 60 * 60 * 1000); break;
@@ -764,67 +786,72 @@ templ LogsScript(cspNonce string) {
 
 			async fetchProjects() {
 				try {
-					const res = await fetch('/logs/projects');
-					if (!res.ok) {
-						console.error('Failed to fetch projects:', res.status, res.statusText);
-						this.projects = [];
-						return;
-					}
-					this.projects = await res.json();
+					this.projects = await (await request('/logs/projects')).json();
+					this.projectsLoaded = true;
 				} catch (err) {
-					console.error('Failed to fetch projects:', err);
-					this.projects = [];
+					this.projectsError = err.message;
 				}
 			},
 
-			buildQueryParams() {
-				const { start, end } = this.getTimeRange();
-				const params = new URLSearchParams({
-					start,
-					end,
-					page: this.page.toString(),
-					per_page: this.perPage.toString()
-				});
-				// Project filter applies regardless of DSL mode
-				if (this.filters.project_id) params.set('project_id', this.filters.project_id);
-				// DSL filter takes precedence if set
-				if (this.filters.filter) {
-					params.set('filter', this.filters.filter);
-				} else {
-					if (this.filters.q) params.set('q', this.filters.q);
-					if (this.filters.level) params.set('level', this.filters.level);
-					if (this.filters.source) params.set('source', this.filters.source);
-					if (this.filters.type) params.set('type', this.filters.type);
-					if (this.filters.search_mode !== 'token') params.set('search_mode', this.filters.search_mode);
+			// The time range and filters, the same for the list and the export.
+			filterParams() {
+				const params = new URLSearchParams(this.getTimeRange());
+				if (this.projectId) params.set('project_id', this.projectId);
+				// An advanced filter takes precedence over the single filters
+				if (this.filterExpr) {
+					params.set('filter', this.filterExpr);
+					return params;
 				}
+				if (this.searchText) params.set('q', this.searchText);
+				if (this.level) params.set('level', this.level);
+				if (this.source) params.set('source', this.source);
+				if (this.type) params.set('type', this.type);
+				if (this.searchMode !== 'token') params.set('search_mode', this.searchMode);
 				return params;
 			},
 
-			async loadLogs() {
+			// A live reload leaves the list alone when it fails or the reader went on in it.
+			async loadLogs(liveReload = false) {
+				const sequence = ++this.loadSequence;
 				this.loading = true;
 				this.filterError = null;
+				this.liveError = '';
 				try {
-					const params = this.buildQueryParams();
-					const res = await fetch(`/logs/data?${params}`);
-					if (!res.ok) {
-						const text = await res.text();
-						if (res.status === 400 && text.includes('filter')) {
-							this.filterError = text;
-							return;
-						}
-						throw new Error(text || 'Failed to fetch logs');
-					}
-					const data = await res.json();
+					const params = this.filterParams();
+					params.set('page', this.page);
+					params.set('per_page', this.perPage);
+					const data = await (await request(`/logs/data?${params}`)).json();
+					if (sequence !== this.loadSequence) return; // a newer request is running
+					if (liveReload && (!this.isLive || this.isReading())) return;
 					this.logs = data.items || [];
 					this.total = data.total || 0;
 					this.totalPages = data.total_pages || 0;
 					this.renderLogs();
 				} catch (err) {
-					console.error('Failed to load logs:', err);
-					this.showError('Failed to load logs');
+					if (sequence !== this.loadSequence) return;
+					if (this.isLive) {
+						this.stopLive();
+						this.liveError = 'Live has stopped. ' + err.message;
+					}
+					if (liveReload) return;
+					this.logs = [];
+					this.total = 0;
+					this.totalPages = 0;
+					if (this.filterExpr && err.message.includes('filter')) {
+						this.filterError = err.message;
+						this.showMessage('The advanced filter is not valid', 'text-danger');
+					} else if (err.status === 403 && this.hasNoProject()) {
+						this.renderLogs();
+					} else {
+						this.showMessage(err.message, 'text-danger');
+					}
 				} finally {
-					this.loading = false;
+					if (sequence === this.loadSequence) this.loading = false;
 				}
+			},
+
+			hasNoProject() {
+				return !{{ isAdmin }} && this.projectsLoaded && this.projects.length === 0;
 			},
 
 			// XSS-safe DOM rendering using createElement and textContent
@@ -838,24 +865,21 @@ templ LogsScript(cspNonce string) {
 				}
 
 				if (this.logs.length === 0) {
-					const tr = document.createElement('tr');
-					const td = document.createElement('td');
-					td.setAttribute('colspan', '4');
-					td.className = 'px-4 py-8 text-center text-slate-500';
-					td.textContent = 'No logs found matching your filters';
-					tr.appendChild(td);
-					tbody.appendChild(tr);
+					this.showMessage(
+						this.hasNoProject() ? window.noProjectText : 'No logs found matching your filters',
+						'text-muted'
+					);
 					return;
 				}
 
 				this.logs.forEach((log, index) => {
 					const tr = document.createElement('tr');
-					tr.className = 'hover:bg-slate-50/70 cursor-pointer';
+					tr.className = 'flex flex-wrap items-center sm:table-row hover:bg-subtle cursor-pointer';
 					tr.addEventListener('click', () => this.selectLog(index));
 
 					// Timestamp cell
 					const tdTime = document.createElement('td');
-					tdTime.className = 'px-4 py-3 whitespace-nowrap text-sm font-mono text-slate-600';
+					tdTime.className = 'px-4 py-3 whitespace-nowrap text-sm font-mono text-body';
 					tdTime.textContent = this.formatTimestamp(log.timestamp);
 					tr.appendChild(tdTime);
 
@@ -870,34 +894,17 @@ templ LogsScript(cspNonce string) {
 
 					// Source cell
 					const tdSource = document.createElement('td');
-					tdSource.className = 'px-4 py-3 whitespace-nowrap text-sm text-slate-600';
+					tdSource.className = 'px-4 py-3 whitespace-nowrap text-sm text-body';
 					tdSource.textContent = log.source || '-';
 					tr.appendChild(tdSource);
 
 					// Message cell
 					const tdMessage = document.createElement('td');
-					tdMessage.className = 'px-4 py-3 text-sm text-slate-900 truncate max-w-xl';
+					tdMessage.className = 'w-full sm:w-auto px-4 pb-3 sm:pt-3 text-sm text-ink truncate sm:max-w-xl';
 					tdMessage.textContent = log.message || '';
 					tr.appendChild(tdMessage);
 
 					tbody.appendChild(tr);
-				});
-			},
-
-			// Render labels safely
-			renderLabels(labels) {
-				const container = document.getElementById('log-labels-container');
-				if (!container) return;
-
-				while (container.firstChild) {
-					container.removeChild(container.firstChild);
-				}
-
-				Object.entries(labels).forEach(([key, value]) => {
-					const span = document.createElement('span');
-					span.className = 'badge badge-slate';
-					span.textContent = `${key}: ${value}`;
-					container.appendChild(span);
 				});
 			},
 
@@ -939,12 +946,22 @@ templ LogsScript(cspNonce string) {
 				return Boolean(this.selectedLogField('http_status'));
 			},
 
-			hasSelectedLogFields() {
-				return this.selectedLog && this.selectedLog.fields && Object.keys(this.selectedLog.fields).length > 0;
+			selectedLogTrace() {
+				return this.selectedLogField('fields', {}).stack_trace || '';
 			},
 
-			hasSelectedLogLabels() {
-				return this.selectedLog && this.selectedLog.labels && Object.keys(this.selectedLog.labels).length > 0;
+			// The fields as JSON without the stack trace, which is shown on its own.
+			selectedLogFieldsText() {
+				const { stack_trace, ...fields } = this.selectedLogField('fields', {});
+				return Object.keys(fields).length > 0 ? JSON.stringify(fields, null, 2) : '';
+			},
+
+			selectedLogLabels() {
+				return Object.entries(this.selectedLogField('labels', {})).map(([key, value]) => `${key}: ${value}`);
+			},
+
+			contextAgentText() {
+				return 'Agent: ' + this.anchorLogField('agent_id', 'unknown');
 			},
 
 			anchorLogField(field, fallback = '') {
@@ -961,10 +978,16 @@ templ LogsScript(cspNonce string) {
 				return String(level).toUpperCase();
 			},
 
-		selectLog(index) {
-			this.selectedLog = this.logs[index];
-			this.modalView = 'detail';
-		},
+			selectLog(index) {
+				this.selectedLog = this.logs[index];
+				this.modalView = 'detail';
+			},
+
+			closeLog() {
+				this.contextSequence++;
+				this.selectedLog = null;
+				this.modalView = 'detail';
+			},
 
 			copyLog() {
 				if (this.selectedLog) {
@@ -974,36 +997,37 @@ templ LogsScript(cspNonce string) {
 
 			applyFilters() {
 				this.page = 1;
-				if (this.isLive) {
-					this.stopLive();
-					this.startLive();
-				} else {
-					this.loadLogs();
-				}
+				this.loadLogs();
 			},
 
 			resetFilters() {
-				this.filters = {
-					q: '', range: '24h', level: '', project_id: '',
-					source: '', type: '', search_mode: 'token',
-					filter: ''
-				};
-				this.filterError = null;
+				this.searchText = '';
+				this.range = '24h';
+				this.level = '';
+				this.projectId = '';
+				this.source = '';
+				this.type = '';
+				this.searchMode = 'token';
+				this.filterExpr = '';
 				this.applyFilters();
 			},
 
 			prevPage() {
-				if (this.page > 1) {
-					this.page--;
-					this.loadLogs();
-				}
+				if (this.page > 1) this.showPage(this.page - 1);
 			},
 
 			nextPage() {
-				if (this.page < this.totalPages) {
-					this.page++;
-					this.loadLogs();
-				}
+				if (this.page < this.totalPages) this.showPage(this.page + 1);
+			},
+
+			showPage(page) {
+				this.stopLive();
+				this.page = page;
+				this.loadLogs();
+			},
+
+			pageStart() {
+				return this.total > 0 ? (this.page - 1) * this.perPage + 1 : 0;
 			},
 
 			pageEnd() {
@@ -1024,84 +1048,76 @@ templ LogsScript(cspNonce string) {
 
 			startLive() {
 				this.isLive = true;
-				const { start } = this.getTimeRange();
-				const params = new URLSearchParams({ start });
-				if (this.filters.project_id) params.set('project_id', this.filters.project_id);
-				if (this.filters.q) params.set('q', this.filters.q);
-				if (this.filters.level) params.set('level', this.filters.level);
-				if (this.filters.type) params.set('type', this.filters.type);
+				this.liveHeld = false;
+				// Keep the rows on a failure only if they are the current first page.
+				if (this.loading || this.page > 1) {
+					this.applyFilters();
+				} else {
+					this.loadLogs(true);
+				}
+				this.liveTimer = setInterval(() => {
+					if (document.hidden) return;
+					this.liveHeld = this.isReading();
+					if (!this.loading && !this.liveHeld) this.loadLogs(true);
+				}, 5000);
+			},
 
-				this.eventSource = new EventSource(`/logs/stream?${params}`);
+			// True while an entry or the export is open or the newest entries are scrolled out of view.
+			isReading() {
+				const listTop = document.getElementById('logs-tbody').getBoundingClientRect().top;
+				return this.selectedLog !== null || this.showExport || listTop < 0;
+			},
 
-				this.eventSource.addEventListener('log', (e) => {
-					const log = JSON.parse(e.data);
-					this.logs.unshift(log);
-					if (this.logs.length > 100) this.logs.pop();
-					this.total++;
-					this.renderLogs();
-				});
-
-				this.eventSource.addEventListener('error', () => {
-					console.error('SSE error, reconnecting...');
-				});
-
-				this.eventSource.addEventListener('close', () => {
-					this.stopLive();
-				});
+			liveText() {
+				if (!this.isLive) return 'Paused';
+				return this.liveHeld ? 'Live, on hold' : 'Live';
 			},
 
 			stopLive() {
 				this.isLive = false;
-				if (this.eventSource) {
-					this.eventSource.close();
-					this.eventSource = null;
-				}
+				clearInterval(this.liveTimer);
 			},
 
-			showError(msg) {
-				const tbody = document.getElementById('logs-tbody');
-				if (!tbody) return;
-
-				while (tbody.firstChild) {
-					tbody.removeChild(tbody.firstChild);
-				}
-
-				const tr = document.createElement('tr');
+			// Shows a sentence instead of the rows
+			showMessage(text, colorClass) {
 				const td = document.createElement('td');
 				td.setAttribute('colspan', '4');
-				td.className = 'px-4 py-8 text-center text-rose-500';
-				td.textContent = msg;
+				td.className = 'block sm:table-cell px-4 py-8 text-center ' + colorClass;
+				td.textContent = text;
+				const tr = document.createElement('tr');
+				tr.className = 'block sm:table-row';
 				tr.appendChild(td);
-				tbody.appendChild(tr);
+				document.getElementById('logs-tbody').replaceChildren(tr);
 			},
 
-			getFilterSummary() {
-				const parts = [];
-				if (this.filters.q) parts.push('search: "' + this.filters.q + '"');
-				if (this.filters.level) parts.push('level: ' + this.filters.level);
-				if (this.filters.type) parts.push('type: ' + this.filters.type);
-				parts.push('range: ' + this.filters.range);
-				return parts.join(', ');
+			filterSummary() {
+				const project = this.projects.find(p => p.id === this.projectId);
+				const parts = ['range: ' + this.range];
+				if (project) parts.push('project: ' + project.name);
+				if (this.filterExpr) {
+					parts.push('advanced filter: ' + this.filterExpr);
+				} else {
+					if (this.searchText) parts.push('search: "' + this.searchText + '"');
+					if (this.level) parts.push('level: ' + this.level);
+					if (this.source) parts.push('source: ' + this.source);
+					if (this.type) parts.push('type: ' + this.type);
+				}
+				return 'Exports with the current filters (' + parts.join(', ') + ')';
+			},
+
+			openExport() {
+				this.exportError = '';
+				this.showExport = true;
 			},
 
 			async exportLogs() {
 				this.exporting = true;
+				this.exportError = '';
 				try {
-					const { start, end } = this.getTimeRange();
-					const params = new URLSearchParams({
-						start, end,
-						format: this.exportFormat,
-						limit: this.exportLimit
-					});
-					if (this.filters.project_id) params.set('project_id', this.filters.project_id);
-					if (this.filters.q) params.set('q', this.filters.q);
-					if (this.filters.level) params.set('level', this.filters.level);
-					if (this.filters.type) params.set('type', this.filters.type);
-
-					const res = await fetch(`/logs/export?${params}`);
-					if (!res.ok) throw new Error('Export failed');
-
-					const blob = await res.blob();
+					const params = this.filterParams();
+					params.set('format', this.exportFormat);
+					params.set('limit', this.exportLimit);
+					const blob = await (await request(`/logs/export?${params}`)).blob();
 					const url = URL.createObjectURL(blob);
 					const a = document.createElement('a');
 					a.href = url;
@@ -1110,19 +1126,28 @@ templ LogsScript(cspNonce string) {
 					URL.revokeObjectURL(url);
 					this.showExport = false;
 				} catch (err) {
-					console.error('Export failed:', err);
-					alert('Export failed. Please try again.');
+					this.exportError = err.message;
 				} finally {
 					this.exporting = false;
 				}
 			},
 
 			// Context methods
+			async fetchContext(logId, params) {
+				const res = await request(`/logs/${logId}/context?${new URLSearchParams(params)}`);
+				const data = await res.json();
+				const ctx = data.data || data;
+				if (!ctx) throw new Error('Invalid context response');
+				return ctx;
+			},
+
 		async openContext(log) {
 			if (!log) return;
+			const sequence = ++this.contextSequence;
 			this.modalView = 'context';
 			this.contextPanel.anchorLog = log;
 			this.contextPanel.loading = true;
+			this.contextPanel.loadingMore = false;
 			this.contextPanel.beforeLogs = [];
 			this.contextPanel.afterLogs = [];
 			this.contextPanel.hasMoreBefore = false;
@@ -1133,11 +1158,8 @@ templ LogsScript(cspNonce string) {
 			this.contextPanel.expandedIds = new Set();
 
 			try {
-				const res = await fetch(`/logs/${log.id}/context?before=10&after=10`);
-				if (!res.ok) throw new Error('Failed to fetch context');
-				const data = await res.json();
-				const ctx = data.data || data;
-				if (!ctx) throw new Error('Invalid context response');
+				const ctx = await this.fetchContext(log.id, { before: '10', after: '10' });
+				if (sequence !== this.contextSequence) return; // closed or replaced meanwhile
 				const target = ctx.target || log;
 
 				this.contextPanel.anchorLog = target;
@@ -1151,8 +1173,8 @@ templ LogsScript(cspNonce string) {
 
 				this.renderContextLogs();
 			} catch (err) {
-				console.error('Failed to load context:', err);
-				this.contextPanel.error = 'Failed to load context logs.';
+				if (sequence !== this.contextSequence) return;
+				this.contextPanel.error = err.message;
 				this.contextPanel.beforeLogs = [];
 				this.contextPanel.afterLogs = [];
 				this.contextPanel.hasMoreBefore = false;
@@ -1161,7 +1183,7 @@ templ LogsScript(cspNonce string) {
 				this.contextPanel.cursorAfter = null;
 				this.renderContextLogs();
 			} finally {
-				this.contextPanel.loading = false;
+				if (sequence === this.contextSequence) this.contextPanel.loading = false;
 			}
 		},
 
@@ -1171,20 +1193,18 @@ templ LogsScript(cspNonce string) {
 
 		async loadMoreBefore() {
 			if (!this.contextPanel.anchorLog || this.contextPanel.loadingMore) return;
+			const sequence = this.contextSequence;
 			this.contextPanel.loadingMore = true;
 			this.contextPanel.error = null;
 
 			try {
-				const params = new URLSearchParams({ before: '10', after: '0' });
+				const params = { before: '10', after: '0' };
 				if (this.contextPanel.cursorBefore) {
-					params.set('before_cursor', this.contextPanel.cursorBefore);
+					params.before_cursor = this.contextPanel.cursorBefore;
 				}
 
-				const res = await fetch(`/logs/${this.contextPanel.anchorLog.id}/context?${params}`);
-				if (!res.ok) throw new Error('Failed to load more');
-				const data = await res.json();
-				const ctx = data.data || data;
-				if (!ctx) throw new Error('Invalid context response');
+				const ctx = await this.fetchContext(this.contextPanel.anchorLog.id, params);
+				if (sequence !== this.contextSequence) return;
 
 				// Prepend new logs
 				this.contextPanel.beforeLogs = [...(ctx.before || []), ...this.contextPanel.beforeLogs];
@@ -1193,29 +1213,26 @@ templ LogsScript(cspNonce string) {
 
 					this.renderContextLogs();
 			} catch (err) {
-				console.error('Failed to load more before:', err);
-				this.contextPanel.error = 'Failed to load earlier logs.';
+				if (sequence === this.contextSequence) this.contextPanel.error = err.message;
 			} finally {
-				this.contextPanel.loadingMore = false;
+				if (sequence === this.contextSequence) this.contextPanel.loadingMore = false;
 			}
 		},
 
 		async loadMoreAfter() {
 			if (!this.contextPanel.anchorLog || this.contextPanel.loadingMore) return;
+			const sequence = this.contextSequence;
 			this.contextPanel.loadingMore = true;
 			this.contextPanel.error = null;
 
 			try {
-				const params = new URLSearchParams({ before: '0', after: '10' });
+				const params = { before: '0', after: '10' };
 				if (this.contextPanel.cursorAfter) {
-					params.set('after_cursor', this.contextPanel.cursorAfter);
+					params.after_cursor = this.contextPanel.cursorAfter;
 				}
 
-				const res = await fetch(`/logs/${this.contextPanel.anchorLog.id}/context?${params}`);
-				if (!res.ok) throw new Error('Failed to load more');
-				const data = await res.json();
-				const ctx = data.data || data;
-				if (!ctx) throw new Error('Invalid context response');
+				const ctx = await this.fetchContext(this.contextPanel.anchorLog.id, params);
+				if (sequence !== this.contextSequence) return;
 
 				// Append new logs
 				this.contextPanel.afterLogs = [...this.contextPanel.afterLogs, ...(ctx.after || [])];
@@ -1224,10 +1241,9 @@ templ LogsScript(cspNonce string) {
 
 					this.renderContextLogs();
 			} catch (err) {
-				console.error('Failed to load more after:', err);
-				this.contextPanel.error = 'Failed to load later logs.';
+				if (sequence === this.contextSequence) this.contextPanel.error = err.message;
 			} finally {
-				this.contextPanel.loadingMore = false;
+				if (sequence === this.contextSequence) this.contextPanel.loadingMore = false;
 			}
 		},
 
@@ -1266,7 +1282,7 @@ templ LogsScript(cspNonce string) {
 					if (isAnchor) {
 						div.className = 'p-2 rounded-lg cursor-pointer transition-colors anchor-highlight';
 					} else {
-						div.className = 'p-2 bg-slate-50/70 rounded-lg cursor-pointer hover:bg-slate-100/70 transition-colors';
+						div.className = 'p-2 bg-subtle rounded-lg cursor-pointer hover:bg-hairline transition-colors';
 					}
 					div.addEventListener('click', () => this.toggleExpanded(log.id));
 
@@ -1275,7 +1291,7 @@ templ LogsScript(cspNonce string) {
 					header.className = 'flex items-center gap-2 mb-1';
 
 					const tsSpan = document.createElement('span');
-					tsSpan.className = 'font-mono text-xs text-slate-500';
+					tsSpan.className = 'font-mono text-xs text-muted';
 					tsSpan.textContent = this.formatTimestamp(log.timestamp);
 					header.appendChild(tsSpan);
 
@@ -1287,7 +1303,7 @@ templ LogsScript(cspNonce string) {
 					// Add ANCHOR badge if this is the anchor log
 					if (isAnchor) {
 						const anchorBadge = document.createElement('span');
-						anchorBadge.className = 'text-xs text-teal-700 font-semibold bg-teal-200 px-2 py-0.5 rounded';
+						anchorBadge.className = 'text-xs text-teal-800 font-semibold bg-teal-200 px-2 py-0.5 rounded';
 						anchorBadge.textContent = 'ANCHOR';
 						header.appendChild(anchorBadge);
 					}
@@ -1296,14 +1312,14 @@ templ LogsScript(cspNonce string) {
 
 					// Message
 					const msg = document.createElement('p');
-					msg.className = 'text-sm text-slate-900 ' + (isExpanded ? 'whitespace-pre-wrap break-words' : 'truncate');
+					msg.className = 'text-sm text-ink ' + (isExpanded ? 'whitespace-pre-wrap break-words' : 'truncate');
 					msg.textContent = log.message || '';
 					div.appendChild(msg);
 
 					// Expanded details
 					if (isExpanded) {
 						const details = document.createElement('div');
-						details.className = 'mt-2 pt-2 border-t border-slate-200 text-xs text-slate-600 space-y-1';
+						details.className = 'mt-2 pt-2 border-t border-hairline text-xs text-body space-y-1';
 
 						const infoItems = [
 							['Source', log.source],

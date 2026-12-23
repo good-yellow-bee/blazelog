@@ -5,8 +5,11 @@ import (
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/api/auth"
+	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
+	"github.com/good-yellow-bee/blazelog/internal/web/templates/pages"
+	"github.com/gorilla/csrf"
 	"golang.org/x/time/rate"
 )
 
@@ -65,6 +68,13 @@ func NewHandlerWithConfig(cfg HandlerConfig) *Handler {
 type contextKey string
 
 const SessionContextKey contextKey = "session"
+
+// RenderMessage answers with a page that says only title and text.
+func RenderMessage(w http.ResponseWriter, r *http.Request, status int, title, text string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	pages.Message(GetSession(r), title, text, csrf.Token(r), middleware.GetCSPNonce(r.Context())).Render(r.Context(), w)
+}
 
 func GetSession(r *http.Request) *session.Session {
 	if s, ok := r.Context().Value(SessionContextKey).(*session.Session); ok {

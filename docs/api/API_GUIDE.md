@@ -119,6 +119,7 @@ curl -X POST http://localhost:8080/api/v1/auth/logout \
 | 409 | Conflict |
 | 429 | Rate Limited / Account Locked |
 | 500 | Internal Server Error |
+| 501 | Not available in this version |
 
 ---
 
@@ -213,6 +214,8 @@ data: {"id":"abc124","timestamp":"2024-01-01T10:30:01Z","level":"error","message
 ---
 
 ## Alerts
+
+> **Not available in this version.** Every signed-in call answers `501` with the code `NOT_AVAILABLE`.
 
 ### List Alerts
 
@@ -339,6 +342,8 @@ curl -X POST "http://localhost:8080/api/v1/users" \
 ---
 
 ## SSH Connections (Admin)
+
+> **Not available in this version.** Every signed-in call answers `501` with the code `NOT_AVAILABLE`.
 
 ### List Connections
 

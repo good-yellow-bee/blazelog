@@ -11,23 +11,11 @@ templ Base(title string, user *session.Session, csrfToken string, cspNonce strin
 		<head>
 			<meta charset="UTF-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-			<meta name="color-scheme" content="light dark"/>
 			<meta name="csrf-token" content={ csrfToken }/>
 			<title>{ title } - BlazeLog</title>
 			<link rel="icon" href="/static/favicon.ico"/>
 			<link rel="stylesheet" href="/static/css/output.css"/>
-			<script nonce={ cspNonce }>
-				// FOUC-safe theme initialization - runs before page renders
-				(function() {
-					const stored = localStorage.getItem('theme');
-					const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-					const isDark = stored === 'dark' || (!stored && prefersDark);
-					if (isDark) {
-						document.documentElement.classList.add('dark');
-					}
-				})();
-			</script>
-			<script src="/static/vendor/htmx.min.js"></script>
+			@themeScript(cspNonce)
 			<script defer src="/static/vendor/alpine-collapse.min.js"></script>
 			<script defer src="/static/vendor/alpine.csp.min.js"></script>
 			<script nonce={ cspNonce }>
@@ -40,14 +28,70 @@ templ Base(title string, user *session.Session, csrfToken string, cspNonce strin
 					}
 					return fetch(url, options);
 				};
+
+				// Sends a request and returns the answer when it succeeded.
+				// Otherwise throws an Error with a message for the user.
+				window.request = async function(url, options) {
+					let res;
+					try {
+						res = await csrfFetch(url, options);
+					} catch (e) {
+						throw new Error('Network error. Please try again.');
+					}
+					const signedOut = res.redirected && new URL(res.url).pathname === '/login';
+					if (res.status === 401 || signedOut) {
+						throw new Error('Your session has ended. Sign in again.');
+					}
+					if (res.ok) return res;
+					if (res.status === 403) {
+						throw Object.assign(new Error('You are not allowed to do this.'), { status: 403 });
+					}
+					const text = await res.text();
+					const type = res.headers.get('Content-Type') || '';
+					let message = '';
+					let code;
+					if (type.includes('json')) {
+						({ message, code } = JSON.parse(text).error || {});
+					} else if (type.includes('text/plain') && (res.status < 500 || res.status === 504)) {
+						message = text.trim();
+					}
+					throw Object.assign(new Error(message || 'The server could not complete the request. Please try again.'), { code });
+				};
+
+				// Shared by the Alpine.js controllers of pages with forms.
+				window.formActions = {
+					saving: false,
+					formError: '',
+
+					// Sends a change and shows its error at the form. Resolves with true on success.
+					async submit(url, method, body) {
+						this.formError = '';
+						this.saving = true;
+						try {
+							await request(url, {
+								method: method,
+								headers: { 'Content-Type': 'application/json' },
+								body: body && JSON.stringify(body)
+							});
+							return true;
+						} catch (e) {
+							this.formError = e.message;
+							return false;
+						} finally {
+							this.saving = false;
+						}
+					}
+				};
+
+				window.noProjectText = 'Your account has no project yet. Ask an administrator to add you to one.';
 			</script>
 			@components.SidebarScript(cspNonce)
 		</head>
-		<body class="min-h-screen text-slate-900 dark:text-slate-100" x-data>
+		<body class="min-h-screen text-ink" x-data>
 			if user != nil {
 				<div class="flex min-h-screen">
 					@components.Sidebar(user, csrfToken)
-				<main :class="$store.sidebar.open ? 'md:pl-64' : ''" class="flex-1 p-4 md:p-8 pt-16 md:pt-8 page-enter">
+				<main :class="$store.sidebar.open ? 'md:pl-72' : ''" class="flex-1 min-w-0 p-4 md:p-8 pt-16 md:pt-8 page-enter">
 						<div class="max-w-7xl mx-auto">
 							{ children... }
 						</div>
@@ -60,4 +104,18 @@ templ Base(title string, user *session.Session, csrfToken string, cspNonce strin
 			}
 		</body>
 	</html>
+}
+
+templ themeScript(cspNonce string) {
+	<script nonce={ cspNonce }>
+		// FOUC-safe theme initialization - runs before page renders
+		(function() {
+			const stored = localStorage.getItem('theme');
+			const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+			const isDark = stored === 'dark' || (!stored && prefersDark);
+			if (isDark) {
+				document.documentElement.classList.add('dark');
+			}
+		})();
+	</script>
 }

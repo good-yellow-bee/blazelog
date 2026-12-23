@@ -16,13 +16,15 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/api/auth"
 	"github.com/good-yellow-bee/blazelog/internal/api/logs"
 	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 )
 
 // inMemoryLogRepo filters seeded LogRecords by LogFilter / AggregationFilter project rules.
 type inMemoryLogRepo struct {
-	records []*storage.LogRecord
+	storage.LogRepository // methods the access tests don't use
+	records               []*storage.LogRecord
 }
 
 func matchesProject(recordProjectID, filterProjectID string, filterProjectIDs []string, includeUnassigned bool) bool {
@@ -152,6 +154,10 @@ type accessFixture struct {
 
 func newAccessFixture(t *testing.T) *accessFixture {
 	t.Helper()
+
+	// The rules of the switched off functions are tested too.
+	features.Alerts, features.SSHConnections = true, true
+	t.Cleanup(func() { features.Alerts, features.SSHConnections = false, false })
 
 	dbPath := filepath.Join(t.TempDir(), "blazelog-access.db")
 

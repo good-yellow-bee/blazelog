@@ -188,6 +188,18 @@ jobs:
     name: E2E Tests
     runs-on: ubuntu-latest
     needs: build
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.3
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
+        ports:
+          - 9000:9000
+          - 8123:8123
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -217,6 +229,8 @@ jobs:
         run: ./scripts/run-e2e.sh build/blazelog-server
         env:
           CI: true
+          E2E_CLICKHOUSE: localhost:9000
+          E2E_CLICKHOUSE_HTTP: http://localhost:8123
 
       - name: Upload test results
         if: failure()

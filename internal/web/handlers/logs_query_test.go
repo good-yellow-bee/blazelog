@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -109,5 +110,99 @@ func TestStreamLogs_StopsOnQueryTooLarge(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "event: close") {
 		t.Errorf("body = %q, want close event", rec.Body.String())
+	}
+}
+
+func TestListAndExport_UseTheSameFilters(t *testing.T) {
+	query := url.Values{
+		"q": {"timeout"}, "level": {"Error"}, "type": {"nginx"}, "source": {"web"}, "search_mode": {"phrase"},
+	}
+	filtered := func(path string, q url.Values) *http.Request {
+		req := logsRequest(context.Background(), path)
+		req.URL.RawQuery += "&" + q.Encode()
+		return req
+	}
+	expression := url.Values{"filter": {`level == "error"`}, "q": {"timeout"}, "level": {"info"}, "source": {"web"}}
+
+	for _, q := range []url.Values{query, expression} {
+		var got []storage.LogFilter
+		store := &queryLogStorage{query: func(filter *storage.LogFilter) []*storage.LogRecord {
+			f := *filter
+			f.StartTime, f.EndTime, f.Limit = time.Time{}, time.Time{}, 0
+			got = append(got, f)
+			return nil
+		}}
+		h := NewHandler(nil, store, nil, "csrf")
+		h.GetLogsData(httptest.NewRecorder(), filtered("/logs/data", q))
+		h.ExportLogs(httptest.NewRecorder(), filtered("/logs/export", q))
+
+		if len(got) != 2 || !reflect.DeepEqual(got[0], got[1]) {
+			t.Fatalf("filters differ: %+v", got)
+		}
+		if q.Has("filter") {
+			if f := got[1]; f.FilterSQL == "" || f.MessageContains != "" || f.Level != "" || f.Source != "" {
+				t.Errorf("filter = %+v, want only the expression", f)
+			}
+		} else if f := got[1]; f.MessageContains != "timeout" || f.Level != "error" || f.Type != "nginx" ||
+			f.Source != "web" || f.SearchMode != storage.SearchModePhrase {
+			t.Errorf("filter = %+v", f)
+		}
+	}
+}
+
+type failingStats struct {
+	storage.LogRepository
+}
+
+func (failingStats) GetHTTPStats(context.Context, *storage.AggregationFilter) (*storage.HTTPStatsResult, error) {
+	return nil, storage.ErrQueryTooLarge
+}
+
+type failingStatsStorage struct {
+	mockLogStorage
+}
+
+func (s *failingStatsStorage) Logs() storage.LogRepository {
+	return failingStats{s.mockLogStorage.Logs()}
+}
+
+func TestDashboardStats_AFailedQueryIsAnError(t *testing.T) {
+	h := NewHandler(nil, &failingStatsStorage{}, nil, "csrf")
+	rec := httptest.NewRecorder()
+	h.GetDashboardStats(rec, logsRequest(t.Context(), "/dashboard/stats"))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "choose a shorter time range") {
+		t.Errorf("status = %d, body = %q, want the error of the query", rec.Code, rec.Body.String())
+	}
+}
+
+type downLogStorage struct{ queryLogStorage }
+
+func (*downLogStorage) Ping(context.Context) error    { return errors.New("connection refused") }
+func (s *downLogStorage) Logs() storage.LogRepository { return s }
+
+func TestLogs_SayWhyTheStorageGivesNothing(t *testing.T) {
+	for name, tt := range map[string]struct {
+		store storage.LogStorage
+		want  string
+	}{
+		"no log storage": {nil, "Log storage is not set up on this server."},
+		"storage down": {
+			&downLogStorage{queryLogStorage{err: errors.New("connection refused")}},
+			"Log storage cannot be reached.",
+		},
+		"storage not answering": {
+			&downLogStorage{queryLogStorage{err: context.DeadlineExceeded}},
+			"Log storage cannot be reached.",
+		},
+	} {
+		h := NewHandler(nil, tt.store, nil, "csrf")
+		for path, serve := range map[string]http.HandlerFunc{"/logs/data": h.GetLogsData, "/logs/export": h.ExportLogs} {
+			rec := httptest.NewRecorder()
+			serve(rec, logsRequest(t.Context(), path))
+			if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Content-Type") != "application/json" ||
+				!strings.Contains(rec.Body.String(), tt.want) {
+				t.Errorf("%s, %s: status = %d, body = %q", name, path, rec.Code, rec.Body.String())
+			}
+		}
 	}
 }
