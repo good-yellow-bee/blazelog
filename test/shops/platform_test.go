@@ -16,9 +16,11 @@ import (
 // Every platform folder must load and name types the agent knows.
 func TestPlatforms(t *testing.T) {
 	files, err := filepath.Glob("*/platform.yaml")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no platforms: %v", err)
+	nested, nestedErr := filepath.Glob("*/*/platform.yaml")
+	if err != nil || nestedErr != nil || len(files) == 0 || len(nested) == 0 {
+		t.Fatalf("no platforms: %v, %v", err, nestedErr)
 	}
+	files = append(files, nested...)
 	for _, file := range files {
 		p, err := loadPlatform(filepath.Dir(file))
 		if err != nil {
@@ -63,6 +65,25 @@ func TestLevels(t *testing.T) {
 		if got := p.levels(tt.kind, tt.to); !maps.Equal(got, tt.want) {
 			t.Errorf("%s to %q: got %v, want %v", tt.kind, tt.to, got, tt.want)
 		}
+	}
+}
+
+// PHP-FPM wraps each line of a message by itself.
+func TestWrappedSource(t *testing.T) {
+	p, err := loadPlatform("web/nginx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrap := `[01-Jul-2026 12:00:00] WARNING: [pool quiet] child 7 said into stderr: "`
+	text := wrap + `NOTICE: PHP message: PHP Fatal error:  Uncaught A: x"` + "\n" + wrap + `say "no""`
+	want := `[01-Jul-2026 12:00:00] WARNING: [pool quiet] child 7 said into stderr: "NOTICE: PHP message: PHP Fatal error:  Uncaught A: x` +
+		"\n" + `say "no"`
+	if got := p.Sources["fpm"].unwrap(text); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	want2 := map[string]string{"fpm": "info"}
+	if got := p.levels("text", "fpm"); !maps.Equal(got, want2) {
+		t.Errorf("levels: got %v, want %v", got, want2)
 	}
 }
 

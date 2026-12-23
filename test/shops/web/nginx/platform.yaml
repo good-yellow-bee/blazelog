@@ -18,7 +18,7 @@ sources:
     layout: "2006/01/02 15:04:05"
     levels: {fatal: error, warning: error, info: error, unknown: error}
   access:
-    type: nginx
+    type: nginx-access
     path: /logs/web/access.log
     files: "/logs/web/access.log*"
     head: '^\S+ - \S+ \[(?P<time>[^\]]+)\] '

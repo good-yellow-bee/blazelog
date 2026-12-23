@@ -46,6 +46,9 @@ var cases = []testCase{
 		if c.platform.hasKind("cron") {
 			c.cause("cron", "")
 		}
+		if c.platform.hasKind("down") {
+			c.outage(20)
+		}
 	}, false},
 	{"T2", "one error, then a minute of silence", func(c *run) {
 		for _, to := range c.platform.outputKeys() {

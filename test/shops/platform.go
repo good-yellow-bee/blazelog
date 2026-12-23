@@ -28,10 +28,9 @@ type platform struct {
 	Kinds    map[string]map[string]string // kind of error: source or "output": level
 	Personal []string
 
-	ApacheErrorLevels map[string]string `yaml:"apache_error_levels"`
-	Trigger           triggerConfig     `yaml:"trigger"`
-	Cases             casesConfig       `yaml:"cases"`
-	Skip              map[string]string `yaml:"skip"`
+	Trigger triggerConfig     `yaml:"trigger"`
+	Cases   casesConfig       `yaml:"cases"`
+	Skip    map[string]string `yaml:"skip"`
 }
 
 // triggerConfig holds the platform's own request paths and CLI command.
@@ -41,6 +40,13 @@ type triggerConfig struct {
 	CLI     []string `yaml:"cli"`     // command for `compose run cli` with {id}
 	Cron    string   `yaml:"cron"`    // URL template with {to} polled after triggering kind "cron"
 	Static  string   `yaml:"static"`  // static URL fetched in T15 for access-log noise
+	Outage  outage   `yaml:"outage"`  // for kind "down"
+}
+
+// outage says how to stop and start the service without which every request fails.
+type outage struct {
+	Service     string   `yaml:"service"`
+	Stop, Start []string // commands in that service
 }
 
 // casesConfig maps the shared test cases to the platform's kinds, outputs and daily log.
@@ -70,13 +76,15 @@ type source struct {
 	Path     string // for the agent
 	Files    string // shell pattern of all files its entries may be in after a rotation
 	Timezone string
-	Start    string // begin of an entry; empty: every line is one
-	Head     string // all that stands before the message
-	Layout   string // of the group "time" in Head
-	Place    bool   // the entries have php_file and php_line
+	Start    string            // begin of an entry; empty: every line is one
+	Head     string            // all that stands before the message
+	Layout   string            // of the group "time" in Head
+	Place    bool              // the entries have php_file and php_line
+	Levels   map[string]string // what the source shows instead of the level of a kind
+	Wrapped  string            // form of a line that something wrapped; its group is the line as written
 
-	start, head *regexp.Regexp
-	zone        *time.Location
+	start, head, wrapped *regexp.Regexp
+	zone                 *time.Location
 }
 
 func loadPlatform(dir string) (*platform, error) {
@@ -101,6 +109,14 @@ func loadPlatform(dir string) (*platform, error) {
 		}
 		if s.head.SubexpIndex("time") < 0 {
 			return nil, fmt.Errorf("head of %s has no group time", name)
+		}
+		if s.Wrapped != "" {
+			if s.wrapped, err = regexp.Compile(s.Wrapped); err != nil {
+				return nil, fmt.Errorf("wrapped of %s: %w", name, err)
+			}
+			if s.wrapped.NumSubexp() != 1 {
+				return nil, fmt.Errorf("wrapped of %s needs one group", name)
+			}
 		}
 		if s.zone, err = time.LoadLocation(s.Timezone); err != nil {
 			return nil, fmt.Errorf("source %s: %w", name, err)
@@ -183,6 +199,9 @@ func (p *platform) validateCases() error {
 			return fmt.Errorf("half source %q must use a fixed file path, not a pattern", src.Path)
 		}
 	}
+	if p.hasKind("down") && (p.Trigger.Outage.Service == "" || len(p.Trigger.Outage.Stop) == 0 || len(p.Trigger.Outage.Start) == 0) {
+		return fmt.Errorf("kind down requires trigger.outage with service, stop and start")
+	}
 	if p.hasKind("cli") && len(p.Trigger.CLI) == 0 {
 		return fmt.Errorf("kind cli requires trigger.cli")
 	}
@@ -255,9 +274,9 @@ func (p *platform) levels(kind, to string) map[string]string {
 	for name, level := range p.Kinds[kind] {
 		if name == "output" {
 			name = p.Outputs[to]
-			if p.Sources[name].Type == "apache-error" {
-				level = p.ApacheErrorLevels[level]
-			}
+		}
+		if other, ok := p.Sources[name].Levels[level]; ok {
+			level = other
 		}
 		out[name] = level
 	}
@@ -278,6 +297,21 @@ func (p *platform) access() string {
 func (s *source) storedType() string {
 	kind, _, _ := strings.Cut(s.Type, "-")
 	return kind
+}
+
+// unwrap takes off a written entry what stands around its lines besides the head of the first one.
+func (s *source) unwrap(text string) string {
+	if s.wrapped == nil {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	if s.wrapped.MatchString(lines[0]) {
+		lines[0] = strings.TrimSuffix(lines[0], `"`)
+	}
+	for i := 1; i < len(lines); i++ {
+		lines[i] = s.wrapped.ReplaceAllString(lines[i], "$1")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // writtenTime reads the time of an entry as it stands in the log.

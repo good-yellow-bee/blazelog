@@ -22,7 +22,6 @@ apache)
     exec apache2-foreground
     ;;
 fpm)
-    export LD_PRELOAD=/state/blz-clock-fpm.so
     # As logrotate does after a rename: tell PHP-FPM to open its log again.
     (
         seen=

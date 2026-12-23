@@ -159,6 +159,24 @@ func (c *run) request(req *request, path string) {
 	req.status = status
 }
 
+// outage asks n times while a service is stopped: nothing notes these errors but the logs.
+func (c *run) outage(n int) {
+	o := c.platform.Trigger.Outage
+	in := func(args []string) {
+		must(c.shop.compose(append([]string{"exec", "-T", o.Service}, args...)...))
+	}
+	in(o.Stop)
+	defer in(o.Start)
+	for range n {
+		id, req := c.add("down", "")
+		req.fact = fact{ID: id, Time: time.Now().Unix()}
+		c.request(req, expandTemplate(c.platform.Trigger.Request, id, "down", ""))
+		if req.status < http.StatusInternalServerError {
+			c.fail("%s: answered %d without %s", id, req.status, o.Service)
+		}
+	}
+}
+
 // many causes n errors, at most parallel at once.
 func (c *run) many(n, parallel int, kind, to string) { c.steady(n, parallel, 0, kind, to) }
 
@@ -330,6 +348,7 @@ func (c *run) judge(rows []shownRow) []*result {
 
 // problem says what is wrong with a stored row, if anything.
 func (c *run) problem(src *source, level string, req *request, text string, row *ledger.Row) string {
+	text = src.unwrap(text)
 	known := src.head.MatchString(text)
 	head := src.head
 	if !known && level == "unknown" { // a line in no known format is stored as it stands
