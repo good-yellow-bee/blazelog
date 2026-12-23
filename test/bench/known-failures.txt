@@ -3,23 +3,7 @@
 # The run turns red when a case fails in another way, and as soon as one passes: then take its
 # line out in the same change.
 
-# Reading files
-existing-content-at-start     lost
-missing-file-at-start         lost-all
-path-pattern                  lost-all
-daily-new-file                lost-all
-rotate-rename-late-lines      lost
-rotate-rename-inside-trace    damaged
-rotate-rename-no-file-events  lost doubled
-rotate-copytruncate-burst     lost
-copytruncate-quick-regrowth   lost
-slow-write-trace              damaged
-parallel-writers-trace        damaged
-
 # Stops of the agent
-agent-stop-gap                lost
-agent-stop-midstream          lost
-agent-kill-midstream          lost
 agent-kill-early-in-resend    lost doubled # depends on the moment
 agent-kill-late-in-resend     lost doubled # depends on the moment
 agent-buffer-cut              lost-all
@@ -36,15 +20,7 @@ network-cut                   lost
 agent-batch-500               lost-all
 
 # Content of the lines
-long-lines-100k               damaged
-long-lines-900k               lost
-long-lines-1500k              lost
-long-lines-5m                 lost
 many-lines-50k                lost
-other-encoding                lost
-last-line-without-end         lost
-unreadable-lines              lost
-trace-5000-lines              damaged
 
 # Entries of one line
 one-line-prestashop-iso-time  damaged
