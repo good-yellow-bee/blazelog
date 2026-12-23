@@ -21,7 +21,7 @@ import (
 // expected describes a sample: which lines form an entry and what the agent should make of it.
 type expected struct {
 	Type    string `json:"type"`           // source type in the agent's settings
-	Zone    string `json:"zone,omitempty"` // zone of the shop, when the log does not name it
+	Zone    string `json:"zone,omitempty"` // zone of the program, when the log does not name it
 	Entries []struct {
 		Lines [2]int     `json:"lines"` // first and last line, from 1
 		Time  *time.Time `json:"time,omitempty"`
@@ -99,7 +99,7 @@ func checkSample(t *testing.T, name string) []checkResult {
 		t.Fatalf("%s.json lists no entries", name)
 	}
 
-	got := collect(t, want.Type, name+".txt")
+	got := collect(t, want.Type, want.Zone, name+".txt")
 	lines := strings.Split(strings.ReplaceAll(string(text), "\r\n", "\n"), "\n")
 
 	// One result per check, holding the first difference.
@@ -145,13 +145,18 @@ func checkSample(t *testing.T, name string) []checkResult {
 }
 
 // collect reads the whole file as the agent does with a source of this type.
-func collect(t *testing.T, typ, file string) []*models.LogEntry {
+func collect(t *testing.T, typ, zone, file string) []*models.LogEntry {
 	t.Helper()
 	path, err := filepath.Abs(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := agent.NewCollector(agent.SourceConfig{Name: "sample", Type: typ, Path: path}, nil, nil)
+	location, err := time.LoadLocation(zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	masking := false // the samples are compared word for word
+	c, err := agent.NewCollector(agent.SourceConfig{Name: "sample", Type: typ, Path: path, Location: location, Masking: &masking}, nil, nil)
 	if err != nil {
 		t.Fatalf("%s: %v", file, err)
 	}

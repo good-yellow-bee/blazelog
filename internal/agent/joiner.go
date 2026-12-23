@@ -72,7 +72,11 @@ func (j *joiner) add(line *tailer.Line) []joined {
 		shorter.Cut += int64(len(text) - len(kept))
 		text, line = kept, &shorter
 	}
-	starts := text != "" && j.multi != nil && j.multi.IsStartOfEntry(text)
+	first := ""
+	if open != nil {
+		first = open.lines[0]
+	}
+	starts := text != "" && j.multi != nil && parser.StartsEntry(j.multi, first, text)
 	if open == nil && !starts {
 		if text == "" && line.Cut == 0 {
 			return nil

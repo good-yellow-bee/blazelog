@@ -30,6 +30,8 @@ type SourceConfig struct {
 	StartAt string          // where the first start begins: StartAtBeginning, else at the end
 	Masking *bool           // nil or true = mask personal data (default); false = disable masking
 	Masker  *privacy.Masker // optional custom masker; defaults to privacy.Default() when masking is on
+	// Location is the zone of timestamps that do not name one; nil means UTC.
+	Location *time.Location
 }
 
 // Collector collects log entries from a single source.
@@ -50,16 +52,12 @@ type Collector struct {
 
 // NewCollector creates a new collector for the given source. With positions, reading goes
 // on where the committed entries end; without (nil), it always starts anew.
-func NewCollector(source SourceConfig, labels map[string]string, positions *position.Store) (*Collector, error) {
-	// Find parser by type name
-	p, ok := parser.DefaultRegistry.GetByName(source.Type)
+func NewCollector(source SourceConfig, labels map[string]string, positions *position.Store) (*Collector, error) { //nolint:gocritic // copied once per source
+	parserOpts := parser.DefaultParserOptions()
+	parserOpts.Location = source.Location
+	p, ok := parser.New(source.Type, parserOpts)
 	if !ok {
-		// Try to find by log type
-		logType := stringToLogType(source.Type)
-		p, ok = parser.Get(logType)
-		if !ok {
-			return nil, fmt.Errorf("unknown parser type: %s", source.Type)
-		}
+		return nil, fmt.Errorf("unknown parser type %q, known: %s, auto", source.Type, parser.Names())
 	}
 
 	opts := tailer.DefaultOptions()
@@ -221,22 +219,4 @@ func (c *Collector) Stop() {
 // Source returns the source configuration.
 func (c *Collector) Source() SourceConfig {
 	return c.source
-}
-
-// stringToLogType converts a string type name to models.LogType.
-func stringToLogType(s string) models.LogType {
-	switch s {
-	case "nginx", "nginx-access", "nginx-error":
-		return models.LogTypeNginx
-	case "apache", "apache-access", "apache-error":
-		return models.LogTypeApache
-	case "magento":
-		return models.LogTypeMagento
-	case "prestashop":
-		return models.LogTypePrestaShop
-	case "wordpress":
-		return models.LogTypeWordPress
-	default:
-		return models.LogTypeUnknown
-	}
 }

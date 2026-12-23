@@ -89,7 +89,7 @@ func init() {
 	rootCmd.AddCommand(tailCmd)
 
 	tailCmd.Flags().BoolVarP(&tailFollow, "follow", "f", true, "follow the file(s) and output new lines as they're written")
-	tailCmd.Flags().StringVarP(&tailParserType, "parser", "p", "", "parser type to use (nginx, apache, magento, prestashop, wordpress, auto)")
+	tailCmd.Flags().StringVarP(&tailParserType, "parser", "p", "", "parser type to use ("+parser.Names()+", auto)")
 	tailCmd.Flags().BoolVar(&tailShowFile, "show-file", true, "show file path for each line (useful with multiple files)")
 
 	// Alert flags
@@ -140,7 +140,7 @@ func runTail(cmd *cobra.Command, args []string) {
 			p = nil
 		} else {
 			var ok bool
-			p, ok = getParser(tailParserType)
+			p, ok = parser.New(tailParserType, nil)
 			if !ok {
 				PrintError(fmt.Sprintf("unknown parser type: %s", tailParserType), true)
 				return

@@ -576,3 +576,21 @@ func TestSafeCutLosesLittleInTextFullOfValues(t *testing.T) {
 		}
 	}
 }
+
+func TestIPv6WithPort(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		"[client 2001:db8::7:45614] x":              "[client [ip]:45614] x",
+		"[client 2001:db8:1:2:3:4:5:6:45614] x":     "[client [ip]:45614] x",
+		"[client 2001:db8:1:2:3:4:5:6:80] x":        "[client [ip]:80] x",
+		"2001:db8::7:45614":                         "[ip]:45614",
+		"2001:db8::7:45614: refused":                "[ip]:45614: refused",
+		"[2001:db8::7]:45614":                       "[[ip]]:45614",
+		"took 12:30:45:123456 in a:b:c:d:e:f:12345": "took 12:30:45:123456 in a:b:c:d:e:f:12345",
+		"Class::method:45614":                       "Class::method:45614",
+	} {
+		if got := Default().MaskText(text); got != want {
+			t.Errorf("%q: got %q, want %q", text, got, want)
+		}
+	}
+}

@@ -387,3 +387,52 @@ func TestCutLineOfInvalidBytesIsKept(t *testing.T) {
 		t.Errorf("got %+v", entries)
 	}
 }
+
+func TestMaskingWebServerFields(t *testing.T) {
+	t.Parallel()
+	const query = "?email=jan.kowalski@example.com&token=Zq3xK9pL2mN8vB4cR7tY1wE5uI0oA6sD&password=hunter2&order_id=000000123"
+	for _, tt := range []struct {
+		typ, line string
+		want      map[string]string
+	}{
+		{"nginx", `203.0.113.7 - - [22/Dec/2026:22:10:49 +0000] "GET /pay` + query + ` HTTP/1.1" 502 157 "https://shop.example.com/a` + query +
+			`" "curl/7.74.0" "203.0.113.8, 2001:db8::7" 0.250`,
+			map[string]string{"remote_addr": "[ip]", "http_x_forwarded_for": "[ip], [ip]", "method": "GET"}},
+		{"nginx", `203.0.113.7 - - [22/Dec/2026:22:10:49 +0000] "jan.kowalski@example.com password=hunter2" 400 157 "-" "-"`,
+			map[string]string{"request": "[email] password=[secret]"}},
+		{"nginx-error", `2026/12/22 22:10:49 [error] 24#24: *1 open() "/var/www/a" failed (2: No such file or directory), client: 203.0.113.7, server: shop.example.com, request: "GET /pay` +
+			query + ` HTTP/1.1", upstream: "http://203.0.113.8:80/pay` + query + `", host: "shop.example.com"`,
+			map[string]string{"client": "[ip]", "server": "shop.example.com"}},
+		{"apache", `2001:db8::7 - jan.kowalski@example.com [22/Dec/2026:22:10:49 +0000] "POST /pay` + query + ` HTTP/1.1" 500 12 "https://shop.example.com/a` + query + `" "x"`,
+			map[string]string{"remote_host": "[ip]", "remote_user": "[email]"}},
+		{"apache-error", `[Tue Dec 22 22:10:45.642828 2026] [cgid:error] [pid 23:tid 28] [client 203.0.113.7:45614] AH01215: mail to jan.kowalski@example.com failed, referer: https://shop.example.com/a` + query,
+			map[string]string{"client_ip": "[ip]", "client": "[ip]:45614"}},
+		{"apache-error", `[Tue Dec 22 22:10:45.642828 2026] [cgid:error] [pid 23:tid 28] [client 2001:db8::7:45614] AH01215: failed`,
+			map[string]string{"client_ip": "[ip]", "client": "[ip]:45614"}},
+	} {
+		for _, typ := range []string{tt.typ, "auto"} {
+			entries := collectWithConfig(t, SourceConfig{Name: "web", Type: typ}, tt.line+"\n")
+			if len(entries) != 1 || entries[0].Level == models.LevelUnknown {
+				t.Fatalf("%s: got %+v", typ, entries)
+			}
+			e := entries[0]
+			for field, want := range tt.want {
+				if typ == "auto" && e.GetFieldString("remote_addr") != "" {
+					break // nginx and Apache write the same access line, the names differ
+				}
+				if got := e.GetFieldString(field); got != want {
+					t.Errorf("%s: %s = %q, want %q", typ, field, got, want)
+				}
+			}
+			data, err := marshalEntry(ToProtoLogEntry(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, canary := range []string{"jan.kowalski", "203.0.113", "2001:db8", "000000123", "Zq3xK9pL2mN8", "hunter2"} {
+				if strings.Contains(string(data), canary) {
+					t.Errorf("%s: %q stayed in %+v", typ, canary, e)
+				}
+			}
+		}
+	}
+}

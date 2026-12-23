@@ -54,6 +54,8 @@ agent:
 # path may be a pattern like "/var/log/app/*.log"; files that appear later are picked up.
 # start_at: where the first start of a source begins, "end" (default, old logs can be huge)
 # or "beginning". After that the agent goes on where it stopped.
+# timezone: the zone of times in logs that do not name one, such as "Europe/Warsaw"
+# (default: UTC). It matters for the error logs of nginx and Apache.
 # masking: set to false on a source to disable masking for that source only.
 sources:
   # Nginx access logs
@@ -65,9 +67,10 @@ sources:
 
   # Nginx error logs
   - name: "nginx-error"
-    type: "nginx"
+    type: "nginx-error"
     path: "/var/log/nginx/error.log"
     follow: true
+    # timezone: "Europe/Warsaw"
 
   # Magento system logs
   # - name: "magento-system"
@@ -97,6 +100,13 @@ sources:
   # - name: "apache-access"
   #   type: "apache"
   #   path: "/var/log/apache2/access.log"
+  #   follow: true
+
+  # Apache error logs
+  # - name: "apache-error"
+  #   type: "apache-error"
+  #   path: "/var/log/apache2/error.log"
+  #   timezone: "Europe/Warsaw"
   #   follow: true
 
 # Labels for categorization and filtering
