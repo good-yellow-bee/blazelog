@@ -111,8 +111,8 @@ type CreateRequest struct {
 }
 
 type UpdateRequest struct {
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
+	Name        string  `json:"name,omitempty"`
+	Description *string `json:"description,omitempty"` // nil keeps it, "" empties it
 }
 
 type AddUserRequest struct {
@@ -275,8 +275,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		project.Name = strings.TrimSpace(req.Name)
 	}
-	if req.Description != "" {
-		project.Description = strings.TrimSpace(req.Description)
+	if req.Description != nil {
+		project.Description = strings.TrimSpace(*req.Description)
 	}
 
 	project.UpdatedAt = time.Now()

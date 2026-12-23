@@ -379,3 +379,29 @@ func TestRegisterCustomParsers_DuplicateName(t *testing.T) {
 		t.Error("expected error for duplicate names")
 	}
 }
+
+func TestCustomParser_LevelMappingKeyCase(t *testing.T) {
+	cfg := CustomParserConfig{
+		Name:         "level-case",
+		Pattern:      `^(?P<level>\w+): (?P<message>.*)$`,
+		LevelField:   "level",
+		MessageField: "message",
+		LevelMapping: map[string]string{"Severe": "error"},
+	}
+	p, err := NewCustomParser(&cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := p.Parse("severe: Database error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Level != models.LevelError {
+		t.Errorf("Level = %v, want error", entry.Level)
+	}
+
+	cfg.LevelMapping = map[string]string{"Severe": "error", "SEVERE": "debug"}
+	if _, err := NewCustomParser(&cfg, nil); err == nil {
+		t.Error("one level mapped twice was accepted")
+	}
+}

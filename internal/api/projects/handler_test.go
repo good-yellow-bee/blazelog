@@ -624,3 +624,24 @@ func TestRemoveUser_Success(t *testing.T) {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusNoContent)
 	}
 }
+
+func TestUpdate_Description(t *testing.T) {
+	for body, want := range map[string]string{`{}`: "Old", `{"description": "New"}`: "New", `{"description": ""}`: ""} {
+		mockStore, mockRepo, _ := newMockStorage()
+		mockRepo.projects = []*models.Project{{ID: "proj-1", Name: "Original", Description: "Old"}}
+
+		req := httptest.NewRequest("PUT", "/api/v1/projects/proj-1", strings.NewReader(body))
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", "proj-1")
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		rec := httptest.NewRecorder()
+		NewHandler(mockStore).Update(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", body, rec.Code, rec.Body.String())
+		}
+		if got := mockRepo.projects[0].Description; got != want {
+			t.Errorf("%s: description = %q, want %q", body, got, want)
+		}
+	}
+}
