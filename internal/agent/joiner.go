@@ -186,9 +186,11 @@ func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) bool {
 		return body
 	}
 
+	sameText := entry.Message == entry.Raw
+	privacy.MaskRemoteUser(entry.Fields, &entry.Raw, &entry.Message)
 	raw := entry.Raw
 	entry.Raw = mask(raw)
-	if entry.Message == raw {
+	if sameText {
 		entry.Message = entry.Raw
 	} else {
 		entry.Message = mask(entry.Message)
