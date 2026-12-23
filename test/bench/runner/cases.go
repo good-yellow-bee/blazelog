@@ -384,13 +384,13 @@ var cases = []testCase{
 	{"unreadable-lines", false, func(e *env) {
 		w := e.file("magento")
 		w.age, e.tolerance = 0, time.Minute // such a line has no time of its own
+		e.start = bracket
 		e.up()
-		for range 50 {
-			w.format = func(id string, _ time.Time) string { return "PHP Warning: " + id + " something" }
-			w.burst(1)
-			w.format = magento
-			w.burst(1)
-		}
+		unreadable := func(id string) string { return "PHP Warning: " + id + " something" }
+		w.format = func(id string, _ time.Time) string { return unreadable(id) }
+		w.burst(1) // nothing before it: an entry of its own
+		w.format = func(id string, t time.Time) string { return magento(id, t) + "\n" + unreadable(id) }
+		w.burst(50) // like a trace, it belongs to the entry before it
 	}},
 	{"trace-5000-lines", false, func(e *env) {
 		w := e.traces()
