@@ -41,8 +41,8 @@ func CheckSearchText(text string, mode SearchMode) error {
 }
 
 // addSearch adds the conditions for the filter's search text. Token mode wants
-// every word of the text, phrase mode the text as it is; both match whole words
-// only. Substring mode matches anywhere.
+// every word of the text, phrase mode the text in its order; both match whole
+// words only and ignore capitals. Substring mode matches anywhere, as written.
 func addSearch(where *clause, text string, mode SearchMode) error {
 	if len(text) > maxSearchLen {
 		return fmt.Errorf("%w: it is longer than %d bytes", ErrSearchText, maxSearchLen)
@@ -77,9 +77,9 @@ func addSearch(where *clause, text string, mode SearchMode) error {
 			addToken(part) // hasToken alone says it all
 			continue
 		}
-		where.add("position(message, ?) > 0", part)
+		where.add("position(lowerUTF8(message), lowerUTF8(?)) > 0", part)
 		if pattern := wholeWords(part); pattern != "" {
-			where.add("match(message, ?)", pattern)
+			where.add("match(message, ?)", "(?i)"+pattern)
 		}
 		// The index finds rows by whole words.
 		for _, word := range words {
@@ -89,7 +89,8 @@ func addSearch(where *clause, text string, mode SearchMode) error {
 		}
 	}
 	for _, token := range tokens {
-		where.add("hasToken(message, ?)", token)
+		// The expression of idx_message_lower, or the index is not used.
+		where.add("hasToken(lowerUTF8(message), lowerUTF8(?))", token)
 	}
 	return nil
 }

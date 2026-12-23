@@ -161,3 +161,11 @@ func TestSecurityHeaders_HSTS(t *testing.T) {
 		t.Error("Strict-Transport-Security header not set for secure requests")
 	}
 }
+
+func TestCSPAllowsNoOtherServer(t *testing.T) {
+	for _, nonce := range []string{"abc", ""} {
+		if csp := buildCSPHeader(nonce); strings.Contains(csp, "http") {
+			t.Errorf("policy names another server: %s", csp)
+		}
+	}
+}

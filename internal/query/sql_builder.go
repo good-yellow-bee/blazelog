@@ -504,6 +504,15 @@ func (v *sqlVisitor) handleStringMethod(n *ast.BinaryNode) (string, error) {
 		return "", err
 	}
 
+	// A pattern is not lowered: \D, \S and \W would turn into their opposites.
+	if pattern, ok := n.Right.(*ast.StringNode); ok && n.Operator == "matches" {
+		if reDoSPattern.MatchString(pattern.Value) {
+			return "", fmt.Errorf("potentially dangerous regex pattern: nested quantifiers detected")
+		}
+		v.args = append(v.args, "(?i)"+pattern.Value)
+		return fmt.Sprintf("match(%s, ?)", left), nil
+	}
+
 	right, err := v.visit(&n.Right)
 	if err != nil {
 		return "", err
@@ -517,12 +526,6 @@ func (v *sqlVisitor) handleStringMethod(n *ast.BinaryNode) (string, error) {
 	case "endsWith":
 		return fmt.Sprintf("endsWith(lowerUTF8(%s), %s)", left, right), nil
 	case "matches":
-		// Validate regex for ReDoS before using
-		if strNode, ok := n.Right.(*ast.StringNode); ok {
-			if reDoSPattern.MatchString(strNode.Value) {
-				return "", fmt.Errorf("potentially dangerous regex pattern: nested quantifiers detected")
-			}
-		}
 		return fmt.Sprintf("match(lowerUTF8(%s), %s)", left, right), nil
 	default:
 		return "", fmt.Errorf("unknown string method: %s", n.Operator)
