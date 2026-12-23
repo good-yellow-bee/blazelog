@@ -287,16 +287,9 @@ Example:
 			return fmt.Errorf("hash password: %w", err)
 		}
 
-		// Update user and bump token version so existing sessions and tokens end on next request
-		user.PasswordHash = string(hash)
-		if user.TokenVersion <= 0 {
-			user.TokenVersion = 1
-		}
-		user.TokenVersion++
-		user.UpdatedAt = time.Now()
-
-		if err := store.Users().Update(ctx, user); err != nil {
-			return fmt.Errorf("update user: %w", err)
+		// Atomically update password and bump token_version so existing sessions and tokens end on next request
+		if err := store.Users().UpdatePassword(ctx, user.ID, string(hash)); err != nil {
+			return fmt.Errorf("update user password: %w", err)
 		}
 
 		// Revoke all refresh tokens for this user (force re-login)
@@ -361,6 +354,10 @@ func openDatabase(path string) (*storage.SQLiteStorage, error) {
 	store := storage.NewSQLiteStorage(path, masterKey, []byte(dbKey))
 	if err := store.Open(); err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
+	}
+	if err := store.Migrate(); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
 	}
 
 	return store, nil

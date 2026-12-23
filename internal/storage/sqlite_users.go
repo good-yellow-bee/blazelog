@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
@@ -91,15 +92,12 @@ func (r *sqliteUserRepo) GetByEmail(ctx context.Context, email string) (*models.
 }
 
 func (r *sqliteUserRepo) Update(ctx context.Context, user *models.User) error {
-	if user.TokenVersion <= 0 {
-		user.TokenVersion = 1
-	}
 	query := `
-		UPDATE users SET username = ?, email = ?, password_hash = ?, role = ?, token_version = ?, updated_at = ?
+		UPDATE users SET username = ?, email = ?, role = ?, updated_at = ?
 		WHERE id = ?
 	`
 	result, err := r.db.ExecContext(ctx, query,
-		user.Username, user.Email, user.PasswordHash, user.Role, user.TokenVersion, user.UpdatedAt,
+		user.Username, user.Email, user.Role, user.UpdatedAt,
 		user.ID,
 	)
 	if err != nil {
@@ -108,6 +106,22 @@ func (r *sqliteUserRepo) Update(ctx context.Context, user *models.User) error {
 	rows, _ := result.RowsAffected()
 	if rows == 0 {
 		return fmt.Errorf("user not found: %s", user.ID)
+	}
+	return nil
+}
+
+func (r *sqliteUserRepo) UpdatePassword(ctx context.Context, id, passwordHash string) error {
+	query := `
+		UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ?
+		WHERE id = ?
+	`
+	result, err := r.db.ExecContext(ctx, query, passwordHash, time.Now(), id)
+	if err != nil {
+		return fmt.Errorf("update password: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return fmt.Errorf("user not found: %s", id)
 	}
 	return nil
 }

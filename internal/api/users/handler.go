@@ -459,14 +459,7 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user.PasswordHash = string(hash)
-	if user.TokenVersion <= 0 {
-		user.TokenVersion = 1
-	}
-	user.TokenVersion++
-	user.UpdatedAt = time.Now()
-
-	if err := h.storage.Users().Update(ctx, user); err != nil {
+	if err := h.storage.Users().UpdatePassword(ctx, userID, string(hash)); err != nil {
 		log.Printf("change password error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
@@ -548,15 +541,7 @@ func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Update password
-	user.PasswordHash = string(hash)
-	if user.TokenVersion <= 0 {
-		user.TokenVersion = 1
-	}
-	user.TokenVersion++
-	user.UpdatedAt = time.Now()
-
-	if err := h.storage.Users().Update(ctx, user); err != nil {
+	if err := h.storage.Users().UpdatePassword(ctx, userID, string(hash)); err != nil {
 		log.Printf("reset password error: update: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return

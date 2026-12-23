@@ -186,10 +186,11 @@ func (m *mockAuthUserRepo) GetByUsername(ctx context.Context, username string) (
 func (m *mockAuthUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	return nil, nil
 }
-func (m *mockAuthUserRepo) Update(ctx context.Context, user *models.User) error { return nil }
-func (m *mockAuthUserRepo) Delete(ctx context.Context, id string) error         { return nil }
-func (m *mockAuthUserRepo) List(ctx context.Context) ([]*models.User, error)    { return nil, nil }
-func (m *mockAuthUserRepo) Count(ctx context.Context) (int64, error)            { return 0, nil }
+func (m *mockAuthUserRepo) Update(ctx context.Context, user *models.User) error       { return nil }
+func (m *mockAuthUserRepo) UpdatePassword(ctx context.Context, id, hash string) error { return nil }
+func (m *mockAuthUserRepo) Delete(ctx context.Context, id string) error               { return nil }
+func (m *mockAuthUserRepo) List(ctx context.Context) ([]*models.User, error)          { return nil, nil }
+func (m *mockAuthUserRepo) Count(ctx context.Context) (int64, error)                  { return 0, nil }
 
 type mockAuthStorage struct {
 	users *mockAuthUserRepo

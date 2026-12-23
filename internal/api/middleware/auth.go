@@ -17,10 +17,11 @@ import (
 type contextKey string
 
 const (
-	userIDKey   contextKey = "user_id"
-	usernameKey contextKey = "username"
-	roleKey     contextKey = "role"
-	claimsKey   contextKey = "claims"
+	userIDKey       contextKey = "user_id"
+	usernameKey     contextKey = "username"
+	roleKey         contextKey = "role"
+	claimsKey       contextKey = "claims"
+	tokenVersionKey contextKey = "token_version"
 )
 
 // jsonUnauthorized writes an unauthorized error response.
@@ -90,6 +91,7 @@ func resolveJWTContext(w http.ResponseWriter, r *http.Request, claims *auth.Clai
 	ctx = context.WithValue(ctx, usernameKey, username)
 	ctx = context.WithValue(ctx, roleKey, role)
 	ctx = context.WithValue(ctx, claimsKey, claims)
+	ctx = context.WithValue(ctx, tokenVersionKey, claims.TokenVersion)
 	return ctx, true
 }
 
@@ -176,6 +178,7 @@ func JWTOrSessionAuth(jwtService *auth.JWTService, sessions *session.Store, stor
 						ctx = context.WithValue(ctx, userIDKey, sess.UserID)
 						ctx = context.WithValue(ctx, usernameKey, username)
 						ctx = context.WithValue(ctx, roleKey, role)
+						ctx = context.WithValue(ctx, tokenVersionKey, sess.TokenVersion)
 						next.ServeHTTP(w, r.WithContext(ctx))
 						return
 					}
@@ -230,6 +233,16 @@ func GetClaims(ctx context.Context) *auth.Claims {
 		}
 	}
 	return nil
+}
+
+// GetTokenVersion returns the account token version bound to the authenticated JWT or session.
+func GetTokenVersion(ctx context.Context) int {
+	if v := ctx.Value(tokenVersionKey); v != nil {
+		if ver, ok := v.(int); ok {
+			return ver
+		}
+	}
+	return 0
 }
 
 // WithUserContext adds user info to context (for testing).

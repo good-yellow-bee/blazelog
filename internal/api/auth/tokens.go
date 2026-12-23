@@ -27,10 +27,16 @@ func NewTokenService(store storage.Storage, ttl time.Duration) *TokenService {
 // CreateRefreshToken creates and stores a new refresh token for the user.
 // Returns the plaintext token to send to the client.
 func (s *TokenService) CreateRefreshToken(ctx context.Context, userID string) (string, error) {
+	return s.CreateRefreshTokenWithVersion(ctx, userID, 0)
+}
+
+// CreateRefreshTokenWithVersion creates and stores a refresh token bound to a user's token version.
+func (s *TokenService) CreateRefreshTokenWithVersion(ctx context.Context, userID string, tokenVersion int) (string, error) {
 	token, plainToken, err := models.NewRefreshToken(userID, s.ttl)
 	if err != nil {
 		return "", fmt.Errorf("generate refresh token: %w", err)
 	}
+	token.TokenVersion = tokenVersion
 
 	if err := s.storage.Tokens().Create(ctx, token); err != nil {
 		return "", fmt.Errorf("store refresh token: %w", err)
@@ -63,6 +69,9 @@ func (s *TokenService) ValidateRefreshToken(ctx context.Context, plainToken stri
 	if user == nil {
 		return nil, fmt.Errorf("user not found")
 	}
+	if token.TokenVersion > 0 && user.TokenVersion > 0 && token.TokenVersion != user.TokenVersion {
+		return nil, fmt.Errorf("token version mismatch")
+	}
 
 	return user, nil
 }
@@ -81,13 +90,18 @@ func (s *TokenService) RevokeAllUserTokens(ctx context.Context, userID string) e
 // RotateRefreshToken revokes the old token and creates a new one.
 // Returns the new plaintext token.
 func (s *TokenService) RotateRefreshToken(ctx context.Context, oldPlainToken string, userID string) (string, error) {
+	return s.RotateRefreshTokenWithVersion(ctx, oldPlainToken, userID, 0)
+}
+
+// RotateRefreshTokenWithVersion revokes the old token and creates a new one bound to tokenVersion.
+func (s *TokenService) RotateRefreshTokenWithVersion(ctx context.Context, oldPlainToken string, userID string, tokenVersion int) (string, error) {
 	// Revoke old token (log error but continue - we still want to issue new token)
 	if err := s.RevokeRefreshToken(ctx, oldPlainToken); err != nil {
 		log.Printf("token rotation: failed to revoke old token for user %s: %v", userID, err)
 	}
 
 	// Create new token
-	return s.CreateRefreshToken(ctx, userID)
+	return s.CreateRefreshTokenWithVersion(ctx, userID, tokenVersion)
 }
 
 // CleanupExpiredTokens removes expired tokens from storage.

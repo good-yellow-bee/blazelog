@@ -186,10 +186,11 @@ func (m *mockSessionUserRepo) GetByUsername(ctx context.Context, username string
 func (m *mockSessionUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	return nil, nil
 }
-func (m *mockSessionUserRepo) Update(ctx context.Context, user *models.User) error { return nil }
-func (m *mockSessionUserRepo) Delete(ctx context.Context, id string) error         { return nil }
-func (m *mockSessionUserRepo) List(ctx context.Context) ([]*models.User, error)    { return nil, nil }
-func (m *mockSessionUserRepo) Count(ctx context.Context) (int64, error)            { return 0, nil }
+func (m *mockSessionUserRepo) Update(ctx context.Context, user *models.User) error       { return nil }
+func (m *mockSessionUserRepo) UpdatePassword(ctx context.Context, id, hash string) error { return nil }
+func (m *mockSessionUserRepo) Delete(ctx context.Context, id string) error               { return nil }
+func (m *mockSessionUserRepo) List(ctx context.Context) ([]*models.User, error)          { return nil, nil }
+func (m *mockSessionUserRepo) Count(ctx context.Context) (int64, error)                  { return 0, nil }
 
 type mockSessionStorage struct {
 	users *mockSessionUserRepo

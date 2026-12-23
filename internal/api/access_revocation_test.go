@@ -475,18 +475,10 @@ func TestPasswordChange_EndsSessionsAccessAndRefreshTokens(t *testing.T) {
 
 		// Simulate blazelog user passwd running in a separate process (writes SQLite only, no access to server's in-memory session store).
 		ctx := context.Background()
-		u, err := f.store.Users().GetByID(ctx, target.ID)
-		if err != nil || u == nil {
-			t.Fatalf("load user: %v", err)
+		if err := f.store.Users().UpdatePassword(ctx, target.ID, "new-bcrypt-hash"); err != nil {
+			t.Fatalf("update user password: %v", err)
 		}
-		u.TokenVersion++
-		u.UpdatedAt = time.Now()
-		if err := f.store.Users().Update(ctx, u); err != nil {
-			t.Fatalf("update user token_version: %v", err)
-		}
-		if err := f.store.Tokens().RevokeAllForUser(ctx, u.ID); err != nil {
-			t.Fatalf("revoke tokens: %v", err)
-		}
+		// Refresh token is also rejected by token_version mismatch even without RevokeAllForUser.
 
 		// Existing JWT, in-memory web session, and refresh token all fail on the very next request.
 		if rec := f.doBearer(http.MethodGet, "/api/v1/logs?start="+start, accessTok, ""); rec.Code != http.StatusUnauthorized {
@@ -500,6 +492,46 @@ func TestPasswordChange_EndsSessionsAccessAndRefreshTokens(t *testing.T) {
 		}
 		if rec := f.refreshAPI(refreshTok); rec.Code != http.StatusUnauthorized {
 			t.Errorf("post-cli-passwd refresh status = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("session-authenticated API log stream closes on password change", func(t *testing.T) {
+		target := createTestUser(t, f.store, "pw-stream-sess", "ValidPassword123!", models.RoleOperator)
+		if err := f.store.Projects().AddUser(context.Background(), "proj-a", target.ID, models.RoleOperator); err != nil {
+			t.Fatalf("add user to proj-a: %v", err)
+		}
+		sess, err := f.srv.Sessions().CreateWithVersion(target.ID, target.Username, string(target.Role), target.TokenVersion, time.Hour)
+		if err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+
+		jwtSvc := auth.NewJWTService([]byte("test-jwt-secret-32-bytes-long!!"), 15*time.Minute)
+		logsHandler := logs.NewHandlerWithStorageAndConfig(f.logStore, f.store, logs.HandlerConfig{
+			StreamMaxDuration:  2 * time.Second,
+			StreamPollInterval: 20 * time.Millisecond,
+		})
+		streamHandler := middleware.JWTOrSessionAuth(jwtSvc, f.srv.Sessions(), f.store)(http.HandlerFunc(logsHandler.Stream))
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/logs/stream?project_id=proj-a", nil).WithContext(ctx)
+		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
+
+		rec := &midStreamRecorder{
+			ResponseRecorder: httptest.NewRecorder(),
+			onFirstFlush: func() {
+				_ = f.store.Users().UpdatePassword(context.Background(), target.ID, "new-bcrypt-hash")
+			},
+		}
+
+		streamHandler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("stream status = %d, want 200", rec.Code)
+		}
+		if !bytes.Contains(rec.Body.Bytes(), []byte(`"reason":"unauthorized"`)) {
+			t.Errorf("expected session stream to close with unauthorized after password change, got body: %s", rec.Body.String())
 		}
 	})
 }
