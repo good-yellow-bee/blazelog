@@ -21,7 +21,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/api/projects"
 )
 
-// apiTimeout is longer than the server's own limit for deleting logs.
+// apiTimeout outlasts a usual deletion of logs; a longer one goes on at the server.
 const apiTimeout = 10 * time.Minute
 
 var (

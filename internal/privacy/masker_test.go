@@ -667,3 +667,18 @@ func TestRemoteUser(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteUserOfAnUnparsedLine(t *testing.T) {
+	t.Parallel()
+	const when = "[23/Dec/2026:10:00:00 +0100]"
+	for line, want := range map[string]string{
+		"2001:db8::7 - jsmith " + when:                         "2001:db8::7 - [name] " + when,
+		"worker job - retry of import for " + when + " failed": "worker job - retry of import for " + when + " failed",
+	} {
+		text := line
+		MaskRemoteUser(nil, &text)
+		if text != want {
+			t.Errorf("%q: got %q", line, text)
+		}
+	}
+}

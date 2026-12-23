@@ -250,7 +250,7 @@ func (m *Masker) MaskLabels(labels map[string]string) map[string]string {
 
 // reAccessUser finds the sign-in name of an access line the parser rejected, for example one
 // with a log format of its own: address, dash, name, time.
-var reAccessUser = regexp.MustCompile(`^((?:\S+ )?\S+ - )(.+?)( \[?\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\]? )`)
+var reAccessUser = regexp.MustCompile(`^((?:\S+ )?[0-9a-fA-F]*[.:][0-9a-fA-F.:]+ - )(.+?)( \[?\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\]?(?:\s|$))`)
 
 // MaskRemoteUser masks the sign-in name of an access log entry in its fields and in texts: in front
 // of the bracketed time (nginx, Apache) or after the dash (PHP-FPM). "-" and empty names stay.

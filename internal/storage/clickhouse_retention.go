@@ -230,8 +230,7 @@ func (r *clickhouseLogRepo) collectErasureIDs(ctx context.Context, projectID, te
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, "INSERT INTO erasure_ids SELECT id "+textMatchFrom, projectID)
-	return err
+	return r.insertSelect(ctx, "INSERT INTO erasure_ids SELECT id "+textMatchFrom, projectID)
 }
 
 // deleteAndRebuildSummaries deletes the entries matching where and reports how many. The summaries
@@ -305,6 +304,17 @@ func (r *clickhouseLogRepo) mutate(ctx context.Context, query string, args ...an
 	return err
 }
 
+// insertSelect is mutate for an insert: after an error the next call waits until it has ended.
+func (r *clickhouseLogRepo) insertSelect(ctx context.Context, query string, args ...any) error {
+	r.settled = false
+	ctx = clickhouse.Context(ctx, clickhouse.WithQueryID(insertQueryPrefix+uuid.NewString()))
+	if err := r.mutate(ctx, query, args...); err != nil {
+		return err
+	}
+	r.settled = true
+	return nil
+}
+
 func (r *clickhouseLogRepo) affectedRanges(ctx context.Context, where string, args []any) ([]affectedAgentRange, error) {
 	//nolint:gosec // G202: where is one of two constant conditions, values are arguments
 	rows, err := r.db.QueryContext(ctx,
@@ -349,7 +359,7 @@ func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, ranges []af
 			); err != nil {
 				return fmt.Errorf("delete logs_hourly_errors_mv: %w", err)
 			}
-			if err := r.mutate(ctx,
+			if err := r.insertSelect(ctx,
 				fmt.Sprintf(`INSERT INTO %s
 					SELECT agent_id, type, level, toStartOfHour(timestamp) AS hour, count() AS count
 					FROM logs
@@ -373,7 +383,7 @@ func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, ranges []af
 			); err != nil {
 				return fmt.Errorf("delete logs_daily_volume_mv: %w", err)
 			}
-			if err := r.mutate(ctx,
+			if err := r.insertSelect(ctx,
 				fmt.Sprintf(`INSERT INTO %s
 					SELECT agent_id, type, toDate(timestamp) AS day,
 					       count() AS total_count,
@@ -400,7 +410,7 @@ func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, ranges []af
 			); err != nil {
 				return fmt.Errorf("delete logs_http_stats_mv: %w", err)
 			}
-			if err := r.mutate(ctx,
+			if err := r.insertSelect(ctx,
 				fmt.Sprintf(`INSERT INTO %s
 					SELECT agent_id, toStartOfHour(timestamp) AS hour, http_status, count() AS count
 					FROM logs

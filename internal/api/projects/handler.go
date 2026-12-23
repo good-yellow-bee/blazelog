@@ -320,7 +320,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		log.Printf("deleted %d logs for project %s (%s)", deleted, project.Name, project.ID)
 	}
 
-	if err := h.storage.Projects().Delete(ctx, id); err != nil {
+	// The logs are gone: the record follows even if the client has stopped waiting.
+	if err := h.storage.Projects().Delete(context.WithoutCancel(ctx), id); err != nil {
 		log.Printf("delete project error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
