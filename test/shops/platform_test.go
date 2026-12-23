@@ -81,9 +81,9 @@ func TestWrappedSource(t *testing.T) {
 	if got := p.Sources["fpm"].unwrap(text); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	want2 := map[string]string{"fpm": "info"}
-	if got := p.levels("text", "fpm"); !maps.Equal(got, want2) {
-		t.Errorf("levels: got %v, want %v", got, want2)
+	levels := map[string]string{"fpm": "info"}
+	if got := p.levels("text", "fpm"); !maps.Equal(got, levels) {
+		t.Errorf("levels: got %v, want %v", got, levels)
 	}
 }
 
