@@ -1,0 +1,80 @@
+# What the driver has to know about this shop, see ../README.md.
+versions:
+  "7.2": {SHOP_IMAGE: "wordpress:7.2-php8.3-apache", DOWNLOAD: "https://downloads.wordpress.org/plugin/woocommerce.11.4.1.zip"}
+  "6.4": {SHOP_IMAGE: "wordpress:6.4-php8.3-apache", DOWNLOAD: "https://downloads.wordpress.org/plugin/woocommerce.8.9.3.zip"}
+download: woocommerce.zip
+
+# Volumes of the shop that the agent reads, at the same place as in the shop.
+volumes: {html: /var/www/html, logs: /logs}
+
+# path: for the agent. files: every file the entries may be in after a rotation.
+# place: the entries have the fields php_file and php_line.
+# head: all that stands before the message; its group "time" is read with the layout and the zone.
+sources:
+  debug:
+    type: wordpress
+    path: /var/www/html/wp-content/debug.log
+    files: "/var/www/html/wp-content/debug.log*"
+    start: '^\[\d{2}-[A-Z][a-z]{2}-\d{4} [\d:]{8} '
+    head: '^\[(?P<time>[\w-]+ [\d:]{8}) (?P<zone>[^\]]+)\] (?:PHP [A-Z][a-z]+(?: error)?: +)?'
+    layout: "02-Jan-2006 15:04:05"
+    place: true
+  php:
+    type: php
+    path: /logs/php/error.log
+    files: "/logs/php/error.log*"
+    start: '^\[\d{2}-[A-Z][a-z]{2}-\d{4} [\d:]{8} '
+    head: '^\[(?P<time>[\w-]+ [\d:]{8}) (?P<zone>[^\]]+)\] (?:PHP [A-Z][a-z]+(?: error)?: +)?'
+    layout: "02-Jan-2006 15:04:05"
+    place: true
+  woocommerce:
+    type: woocommerce
+    path: "/var/www/html/wp-content/uploads/wc-logs/*.log"
+    files: "/var/www/html/wp-content/uploads/wc-logs/*.log*"
+    start: '^\d{4}-\d{2}-\d{2}T[\d:]{8}[+-][\d:]{5} [A-Z]+ '
+    head: '^(?P<time>\S+) [A-Z]+ '
+    layout: "2006-01-02T15:04:05Z07:00"
+    place: true
+  apache-error:
+    type: apache-error
+    path: /logs/apache/error.log
+    files: "/logs/apache/error.log*"
+    timezone: Europe/Warsaw
+    start: '^\[[A-Z][a-z]{2} [A-Z][a-z]{2} '
+    head: '^\[[A-Z][a-z]{2} (?P<time>[^\]]+)\] \[[^\]]+\] \[pid [^\]]+\] (?:\[client [^\]]+\] )?'
+    layout: "Jan _2 15:04:05.000000 2006"
+  apache-access:
+    type: apache-access
+    path: /logs/apache/access.log
+    files: "/logs/apache/access.log*"
+    head: '^\S+ \S+ \S+ \[(?P<time>[^\]]+)\] '
+    layout: "02/Jan/2006:15:04:05 -0700"
+
+# Where PHP errors can go, by the parameter "to" of a request. The first one is the default.
+outputs: {"": debug, php: php, apache: apache-error}
+
+# The kinds of errors: the level each source must show. "output" stands for the source chosen by "to".
+kinds:
+  exception:  {output: fatal, woocommerce: fatal}
+  deep:       {output: fatal, woocommerce: fatal}
+  polish:     {output: fatal, woocommerce: fatal}
+  latin2:     {output: fatal, woocommerce: fatal}
+  warning:    {output: warning}
+  deprecated: {output: warning}
+  database:   {output: error}
+  payment:    {woocommerce: error}
+  big:        {woocommerce: error}
+  chunk:      {woocommerce: error}
+  debug:      {woocommerce: debug}
+  info:       {woocommerce: info}
+  text:       {output: unknown}
+  cron:       {output: fatal, woocommerce: fatal}
+  cli:        {output: fatal} # WooCommerce does not log errors of the command line tool
+  plain:      {php: fatal}
+  half:       {debug: fatal}
+  raw:        {woocommerce: unknown}
+# Apache has levels of its own for the messages of PHP.
+apache_error_levels: {fatal: error, warning: warning, error: info, unknown: info}
+
+# Texts the trigger uses as personal data; masking them is right.
+personal: ["600 100 200", "tel. 600 100 200"]

@@ -1,0 +1,71 @@
+# Trials on real shops
+
+A real shop writes errors, an install of BlazeLog made with the steps of
+[First Run](../../docs/guides/first-run.md) reads them, and per case and log file the driver compares:
+
+- **caused**: what its trigger in the shop was asked for and noted, outside the logs
+- **written**: the entries with these IDs in the shop's own files, rotated ones included
+- **read**: the entries `GET /api/v1/logs` returns for them, from all pages
+
+Lost, doubled and damaged count as in the [test bench](../bench/README.md), which has the many small
+cases with a log writer. Here an entry is damaged when any of this differs from the log: message,
+trace, context, level, type, time, file and line. Masking is on, so a placeholder is right where
+personal data stood, and damage where a class name, a path or a number did.
+
+## Run
+
+Needs Docker, Go and about 4 GB of memory. Not part of CI: a run takes up to 30 minutes.
+
+```bash
+go run ./test/shops woocommerce 7.2                       # all cases
+go run ./test/shops -only 'T1|T5' woocommerce 6.4         # some cases
+go run ./test/shops -keep -only T2 woocommerce 7.2        # leaves everything running
+```
+
+The report, the copied log files and the logs of agent, server and shop are in
+`build/shops/<time>-<platform>-<version>/`. Every port is on 127.0.0.1 (`-port`), the networks have
+fixed addresses (`-subnet`), and all names begin with `-prefix`. The exit code is 1 when anything was
+lost, doubled or damaged, or when a caused error never reached the log.
+
+Read more often than written, together with "not logged", means that the shop itself removed a file
+after the agent had read it.
+
+## Cases
+
+| Case | Situation |
+|---|---|
+| T10 | log files missing when the agent starts |
+| T1 | all kinds of errors, with previous exceptions, blank lines, personal data |
+| T2 | one error, then silence |
+| T3 | 20 errors at the same time |
+| T4, T4-line | an entry written in two parts, by the driver |
+| T12 | Polish letters in text, path and product name; ISO 8859-2 |
+| T14-spring, T14-autumn | a shop in Europe/Warsaw while the clock changes |
+| T15 | debug, info and access lines and lines of no known format in between |
+| T5 | rotation by rename |
+| T6, T6-grow | rotation by copy and truncate |
+| T7 | midnight, and the 5 MB limit of a log |
+| T8-stop, T8-kill | agent stopped or killed |
+| T9, T9-server, T9-agent | 5 minutes without network, with a restart of the server or the agent |
+| T11 | a log of 2 GB before the first start of the agent, a message of 1 MB, a trace of 5,000 lines |
+
+T13, the versions, is a run for each version.
+
+## Add a platform
+
+Make a folder with:
+
+- `platform.yaml`: versions, sources, kinds of errors with the level each log must show. The
+  [one of WooCommerce](woocommerce/platform.yaml) explains the keys.
+- `compose.yml`: a service `shop` on `127.0.0.1:${SHOP_PORT}` in the network `${SHOP_SUBNET}`, with
+  memory limits, its logs in volumes, and a service `cli` with the profile `cli`. All variables come
+  from the driver and from `versions`.
+- `install.sh`: runs once in `cli` and installs the shop and the trigger.
+- a trigger that fails in the ways the platform's own code does for `/index.php/<id>?blz=<kind>&to=<output>`,
+  and appends `{"id","time","class","file","line"}` to `/state/caused.jsonl` first. The ID is in the
+  path since masking hides the values of a query.
+
+`/state/clock` holds the seconds by which the shop's clock is moved (T7, T14); `clock.c` does that for
+every program in the container.
+
+Only invented data and throwaway shops: this repository is public.

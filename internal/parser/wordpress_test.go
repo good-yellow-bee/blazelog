@@ -831,3 +831,39 @@ func TestWordPressParser_MonthParsing(t *testing.T) {
 		})
 	}
 }
+
+func TestPHPLocation(t *testing.T) {
+	tests := []struct{ message, file, line string }{
+		{"Uncaught Exception: x in /srv/a.php:3", "/srv/a.php", "3"},
+		{"Undefined variable $x in /srv/a.php on line 7", "/srv/a.php", "7"},
+		{"Uncaught Exception: x in /srv/zażółć gęślą/jaźń.php:3", "/srv/zażółć gęślą/jaźń.php", "3"},
+		{"Undefined variable $x in /srv/my shop/a.php on line 7", "/srv/my shop/a.php", "7"},
+		{`Uncaught Exception: x in C:\my shop\a.php:3`, `C:\my shop\a.php`, "3"},
+		{"cannot read in /srv/a.txt, failed in /srv/my shop/b.php:4", "/srv/my shop/b.php", "4"},
+		{"no place in this text.php", "", ""},
+		{"stock in the shop index.php:3", "", ""},
+	}
+	for _, tt := range tests {
+		entry, err := NewWordPressParser(nil).Parse("[23-Dec-2026 10:00:00 UTC] PHP Fatal error:  " + tt.message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file, line := entry.GetFieldString("php_file"), entry.GetFieldString("php_line"); file != tt.file || line != tt.line {
+			t.Errorf("%s: got %q:%q", tt.message, file, line)
+		}
+	}
+}
+
+// Without WP_DEBUG_LOG the errors of WordPress are in the log of PHP.
+func TestPHPLogWithWordPressDatabaseError(t *testing.T) {
+	const text = "WordPress database error Unknown column 'a' in 'SELECT' for query SELECT a"
+	for _, line := range []string{"[23-Dec-2026 10:00:00 UTC] " + text, "NOTICE: PHP message: " + text} {
+		entry, err := NewPHPParser(nil).Parse(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entry.Level != models.LevelError || entry.Message != text {
+			t.Errorf("got %s %q", entry.Level, entry.Message)
+		}
+	}
+}

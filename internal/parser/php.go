@@ -11,7 +11,10 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
 
-const phpTimeFormat = "02-Jan-2006 15:04:05"
+const (
+	phpTimeFormat          = "02-Jan-2006 15:04:05"
+	wordPressDatabaseError = "WordPress database error"
+)
 
 var (
 	// [15-Jan-2024 10:23:45 Europe/Warsaw] text; PHP-FPM names no zone
@@ -20,6 +23,9 @@ var (
 
 	phpInLine = regexp.MustCompile(` in (\S+\.php) on line (\d+)`)
 	phpColon  = regexp.MustCompile(` in (\S+\.php):(\d+)`)
+	// The same for a whole path with spaces in it. The greedy start finds the last " in /".
+	phpSpaceInLine = regexp.MustCompile(`^.* in ((?:/|[A-Za-z]:\\).*?\.php) on line (\d+)`)
+	phpSpaceColon  = regexp.MustCompile(`^.* in ((?:/|[A-Za-z]:\\).*?\.php):(\d+)`)
 
 	fpmLevel = regexp.MustCompile(`^(DEBUG|NOTICE|WARNING|ERROR|ALERT): (.*)$`)
 	// fpmCaller is what log_level = debug puts before a text: "pid 8, fpm_init(), line 83: "
@@ -91,7 +97,7 @@ func parsePHPLevel(message string) (models.LogLevel, string) {
 // setPHPLocation stores the first "in file.php on line 12" or "in file.php:12" of the lines.
 func setPHPLocation(entry *models.LogEntry, lines []string) {
 	for _, line := range lines {
-		for _, regex := range []*regexp.Regexp{phpInLine, phpColon} {
+		for _, regex := range []*regexp.Regexp{phpInLine, phpColon, phpSpaceInLine, phpSpaceColon} {
 			if m := regex.FindStringSubmatch(line); m != nil {
 				entry.SetField("php_file", m[1])
 				entry.SetField("php_line", m[2])
@@ -209,6 +215,8 @@ func setPHPMessage(entry *models.LogEntry, text string) {
 		if level, message := parsePHPLevel(message); level != models.LevelUnknown {
 			entry.Level, text = level, message
 		}
+	} else if strings.HasPrefix(text, wordPressDatabaseError) {
+		entry.Level = models.LevelError
 	}
 	entry.Message = text
 }

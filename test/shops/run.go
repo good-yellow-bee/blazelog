@@ -1,0 +1,344 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/good-yellow-bee/blazelog/test/bench/ledger"
+)
+
+// driver runs cases against one shop and one install.
+type driver struct {
+	platform *platform
+	blazelog *blazelog
+	shop     *shop
+	work     string
+	tag      string           // tells the IDs of this run from others
+	missing  map[string]bool  // sources without a file when the agent started
+	skip     map[string]int64 // bytes at the begin of a file that hold no entry of a case
+	results  []*result
+}
+
+// result is one line of the report.
+type result struct {
+	Case, Source string // without a source: notes of the whole case
+	ledger.Result
+	Notes []string
+}
+
+func (r *result) ok() bool {
+	return r.Lost+r.Doubled+r.Damaged+r.Silent == 0 && r.Caused > 0
+}
+
+// request is one error the driver asked for.
+type request struct {
+	kind, to string
+	status   int // of the answer; 0: not caused by a request
+	fact     fact
+}
+
+// run is one case while it runs.
+type run struct {
+	*driver
+	name     string
+	patience time.Duration // how long a missing entry is waited for
+	windows  []window      // times the errors may have; empty: now
+	notes    []string
+
+	mu       sync.Mutex
+	number   int
+	requests map[string]*request
+}
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func must[T any](value T, err error) T {
+	check(err)
+	return value
+}
+
+func (c *run) note(format string, args ...any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.notes = append(c.notes, fmt.Sprintf(format, args...))
+}
+
+// add registers one error under a new ID.
+func (c *run) add(kind, to string) (string, *request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.number++
+	id := ledger.ID(c.tag+strings.ToLower(strings.ReplaceAll(c.name, "-", "")), c.number)
+	req := &request{kind: kind, to: to}
+	c.requests[id] = req
+	return id, req
+}
+
+// cause makes the shop fail once. An answer that does not come is noted: what counts is the log.
+func (c *run) cause(kind, to string) {
+	id, req := c.add(kind, to)
+	switch kind {
+	case "cli":
+		if _, err := c.shop.compose("run", "--rm", "-T", "cli", "wp", "eval", `do_action("blz_job", "`+id+`");`); err == nil {
+			c.note("%s: the command did not fail", id)
+		}
+		return
+	case "plain":
+		c.request(req, "/blz-plain.php/"+id)
+		return
+	}
+	c.request(req, "/index.php/"+id+"?blz="+kind+"&to="+to)
+	if kind == "cron" {
+		for range 20 { // WP-Cron waits up to a minute after a job that crashed
+			must(c.shop.get("/wp-cron.php?to=" + to))
+			if _, ran := must(c.shop.facts())[id]; ran {
+				return
+			}
+			time.Sleep(5 * time.Second)
+		}
+		c.note("%s: the job did not run", id)
+	}
+}
+
+func (c *run) request(req *request, path string) {
+	status, err := c.shop.get(path)
+	if err != nil {
+		c.note("no answer: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	req.status = status
+}
+
+// many causes n errors, at most parallel at once.
+func (c *run) many(n, parallel int, kind, to string) { c.steady(n, parallel, 0, kind, to) }
+
+// steady causes n errors spread over a time.
+func (c *run) steady(n, parallel int, over time.Duration, kind, to string) {
+	slots, failed := make(chan struct{}, parallel), make(chan any, n)
+	var wg sync.WaitGroup
+	begin := time.Now()
+	for i := range n {
+		time.Sleep(time.Until(begin.Add(over * time.Duration(i) / time.Duration(n))))
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					failed <- p
+				}
+				<-slots
+			}()
+			c.cause(kind, to)
+		})
+	}
+	wg.Wait()
+	if len(failed) > 0 {
+		panic(<-failed)
+	}
+}
+
+// meanwhile causes errors in the background; the returned function waits for the last one.
+func (c *run) meanwhile(n, parallel int, over time.Duration, kind, to string) (wait func()) {
+	done := make(chan any)
+	go func() {
+		defer func() { done <- recover() }()
+		c.steady(n, parallel, over, kind, to)
+	}()
+	return func() {
+		if p := <-done; p != nil {
+			panic(p)
+		}
+	}
+}
+
+// at moves the clock of the shop for the errors that follow.
+func (c *run) at(t time.Time, length time.Duration) {
+	check(c.shop.setClock(t))
+	c.windows = append(c.windows, window{t.Add(-time.Minute), t.Add(length)})
+}
+
+// written reads the shop's own files.
+func (c *run) written() map[string]map[string]ledger.Written {
+	out := map[string]map[string]ledger.Written{}
+	for name, src := range c.platform.Sources {
+		out[name] = map[string]ledger.Written{}
+		folder := filepath.Join(c.work, "written", c.name, name)
+		check(os.MkdirAll(folder, 0o755))
+		for i, path := range must(c.shop.files(src)) {
+			local := filepath.Join(folder, fmt.Sprintf("%d-%s", i, filepath.Base(path)))
+			check(c.shop.copyOut("shop", path, c.skip[path], local))
+			check(ledger.ScanFile(local, src.start, out[name]))
+		}
+	}
+	return out
+}
+
+// compare waits until the count of stored entries rests and compares the three sides.
+func (c *run) compare() []*result {
+	facts := must(c.shop.facts())
+	expect := map[string]map[string]string{} // source: ID: level
+	access := c.platform.access()
+	for id, req := range c.requests {
+		if f, ok := facts[id]; ok {
+			req.fact = f
+		} else if req.fact.ID == "" {
+			c.note("%s: the trigger did not note %s", id, req.kind)
+		}
+		levels := c.platform.levels(req.kind, req.to)
+		if access != "" && req.status != 0 {
+			levels[access] = "info"
+			if req.status >= http.StatusInternalServerError {
+				levels[access] = "error"
+			}
+		}
+		for name, level := range levels {
+			if expect[name] == nil {
+				expect[name] = map[string]string{}
+			}
+			expect[name][id] = level
+		}
+	}
+
+	written := c.written()
+	windows := c.windows
+	if len(windows) == 0 {
+		begin := time.Now()
+		for _, req := range c.requests {
+			if t := time.Unix(req.fact.Time, 0); req.fact.Time > 0 && t.Before(begin) {
+				begin = t
+			}
+		}
+		windows = []window{{begin.Add(-5 * time.Minute), time.Now().Add(time.Hour)}}
+	}
+
+	const step, quiet = 5 * time.Second, 15 * time.Second
+	last, resting := -1, time.Now()
+	for begin := time.Now(); ; time.Sleep(step) {
+		rows := must(c.blazelog.rows(windows))
+		results := c.judge(expect, written, rows)
+		if len(rows) != last {
+			last, resting = len(rows), time.Now()
+		}
+		missing := slices.ContainsFunc(results, func(r *result) bool { return r.Lost > 0 })
+		rest := time.Since(resting)
+		if rest >= quiet && !missing || rest >= c.patience || time.Since(begin) > 15*time.Minute {
+			return results
+		}
+	}
+}
+
+func (c *run) judge(expect map[string]map[string]string, written map[string]map[string]ledger.Written, rows []shownRow) []*result {
+	bySource := map[string][]ledger.Row{}
+	for i := range rows {
+		row := &rows[i]
+		bySource[row.source] = append(bySource[row.source], row.Row)
+	}
+	out := make([]*result, 0, len(expect))
+	for _, name := range slices.Sorted(maps.Keys(expect)) {
+		src, levels := c.platform.Sources[name], expect[name]
+		var caused []ledger.Caused
+		for _, id := range slices.Sorted(maps.Keys(levels)) {
+			caused = append(caused, ledger.Caused{ID: id})
+		}
+		problems := map[string]string{}
+		res := ledger.Compare(caused, written[name], bySource[name], ledger.Options{
+			Background: true,
+			Same: func(id, text string, row *ledger.Row) bool {
+				problem := c.problem(src, levels[id], c.requests[id], text, row)
+				if problem != "" && problems[problem] == "" {
+					problems[problem] = id
+				}
+				return problem == ""
+			},
+		})
+		r := &result{Case: c.name, Source: name, Result: res}
+		for _, problem := range slices.Sorted(maps.Keys(problems)) {
+			r.Notes = append(r.Notes, problems[problem]+": "+problem)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// problem says what is wrong with a stored row, if anything.
+func (c *run) problem(src *source, level string, req *request, text string, row *ledger.Row) string {
+	known := src.head.MatchString(text)
+	head := src.head
+	if !known {
+		head = anything
+	}
+	if problem := ledger.SameShown(text, head, row, ledger.PersonalData(c.platform.Personal...)); problem != "" {
+		return problem
+	}
+	if row.Level != level {
+		return fmt.Sprintf("level %s instead of %s", row.Level, level)
+	}
+	if row.Type != src.storedType() {
+		return fmt.Sprintf("type %s instead of %s", row.Type, src.storedType())
+	}
+	if known {
+		at, err := src.writtenTime(text)
+		if err != nil {
+			return err.Error()
+		}
+		if off := at.Truncate(time.Second).Sub(row.Time).Abs(); off > 0 { // the API shows whole seconds
+			return fmt.Sprintf("time %s off", off)
+		}
+	}
+	f := req.fact
+	if off := row.Time.Sub(time.Unix(f.Time, 0)); f.Time > 0 && off.Abs() > 2*time.Minute {
+		return fmt.Sprintf("time %s from when it happened", off.Round(time.Minute))
+	}
+	if !src.Place || f.File == "" {
+		return ""
+	}
+	if f.Class != "" && !strings.Contains(row.Message, f.Class) {
+		return "the class is not in the message"
+	}
+	if row.Fields["php_file"] != f.File || row.Fields["php_line"] != fmt.Sprint(f.Line) {
+		return fmt.Sprintf("place %v:%v instead of %s:%d", row.Fields["php_file"], row.Fields["php_line"], f.File, f.Line)
+	}
+	return ""
+}
+
+// runCase runs a case and adds its results. A case that could not run counts as failed.
+func (d *driver) runCase(tc testCase) {
+	log.Printf("%s: %s", tc.name, tc.what)
+	begin := time.Now()
+	c := &run{driver: d, name: tc.name, patience: time.Minute, requests: map[string]*request{}}
+	var results []*result
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				c.note("the case broke: %v", p)
+			}
+		}()
+		tc.run(c)
+		results = c.compare()
+	}()
+	if len(results) == 0 || len(c.notes) > 0 {
+		results = append(results, &result{Case: tc.name, Notes: c.notes})
+	}
+	for _, r := range results {
+		if r.Source != "" {
+			log.Printf("  %-14s caused %d written %d read %d lost %d doubled %d damaged %d %s", r.Source, r.Caused, r.Written, r.Read, r.Lost, r.Doubled, r.Damaged, r.Example)
+		}
+		for _, note := range r.Notes {
+			log.Printf("    %.400s", note)
+		}
+	}
+	log.Printf("  %s took %s", tc.name, time.Since(begin).Round(time.Second))
+	d.results = append(d.results, results...)
+}
