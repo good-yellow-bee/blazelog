@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/agent"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
@@ -81,12 +82,17 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	// Build agent config
 	sources := make([]agent.SourceConfig, len(cfg.Sources))
 	for i, src := range cfg.Sources {
+		location, err := time.LoadLocation(src.Timezone)
+		if err != nil {
+			return fmt.Errorf("sources[%d].timezone: %w", i, err)
+		}
 		sources[i] = agent.SourceConfig{
-			Name:    src.Name,
-			Type:    src.Type,
-			Path:    src.Path,
-			Follow:  src.Follow,
-			StartAt: src.StartAt,
+			Name:     src.Name,
+			Type:     src.Type,
+			Path:     src.Path,
+			Follow:   src.Follow,
+			StartAt:  src.StartAt,
+			Location: location,
 		}
 	}
 

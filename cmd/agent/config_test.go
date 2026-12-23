@@ -87,6 +87,23 @@ sources:
 	}
 }
 
+func TestLoadConfigTimezone(t *testing.T) {
+	for value, ok := range map[string]bool{"": true, "Europe/Warsaw": true, "Local": true, "Europe/Warszawa": false} {
+		configFile := filepath.Join(t.TempDir(), "agent.yaml")
+		content := `
+server: {address: "localhost:9443", tls: {enabled: false}}
+sources:
+  - {name: "shop", type: "nginx-error", path: "/var/log/x.log", timezone: "` + value + `"}
+`
+		if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(configFile); (err == nil) != ok {
+			t.Errorf("timezone %q: error %v", value, err)
+		}
+	}
+}
+
 func TestLoadConfigDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	configFile := filepath.Join(tmpDir, "agent.yaml")

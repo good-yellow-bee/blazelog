@@ -11,6 +11,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/good-yellow-bee/blazelog/internal/batch"
+	"github.com/good-yellow-bee/blazelog/internal/parser"
 	"github.com/spf13/cobra"
 )
 
@@ -60,7 +61,7 @@ func init() {
 	analyzeCmd.Flags().StringVar(&analyzeFrom, "from", "", "filter entries after date (YYYY-MM-DD or RFC3339)")
 	analyzeCmd.Flags().StringVar(&analyzeTo, "to", "", "filter entries before date (YYYY-MM-DD or RFC3339)")
 	analyzeCmd.Flags().IntVar(&analyzeWorkers, "workers", 0, "number of parallel workers (0 = auto)")
-	analyzeCmd.Flags().StringVarP(&analyzeParser, "parser", "p", "auto", "parser type (nginx, apache, magento, prestashop, wordpress, auto)")
+	analyzeCmd.Flags().StringVarP(&analyzeParser, "parser", "p", "auto", "parser type ("+parser.Names()+", auto)")
 	analyzeCmd.Flags().StringVar(&analyzeExport, "export", "", "export format (json, csv)")
 	analyzeCmd.Flags().StringVar(&analyzeExportTo, "export-to", "", "export file path (default: stdout)")
 	analyzeCmd.Flags().IntVarP(&analyzeLimit, "limit", "n", 0, "limit entries per file (0 = no limit)")

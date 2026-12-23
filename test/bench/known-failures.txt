@@ -6,19 +6,10 @@
 # Stops of the agent
 agent-buffer-cut              lost # cuts bytes that were synced, which no crash does
 
-# Content of the lines
-unreadable-lines              damaged
-
-# Entries of several lines
-multiline-nginx-error         doubled damaged
-multiline-nginx-error-named   doubled damaged
-multiline-apache-error-named  doubled damaged
+# Entries of one line
 one-line-prestashop-iso-time  damaged
 
 # Time zones
 time-prestashop-local         damaged
 time-wordpress-short-name     damaged
 time-wordpress-zone-name      damaged
-
-# Full part
-web-nginx-error               doubled damaged
