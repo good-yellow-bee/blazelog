@@ -1,0 +1,21 @@
+{
+  "type": "php",
+  "entries": [
+    {"lines": [1, 1], "time": "2026-12-22T22:18:58.000Z", "level": "info"},
+    {"lines": [2, 2], "time": "2026-12-22T22:18:58.000Z", "level": "info"},
+    {"lines": [3, 7], "time": "2026-12-22T22:18:58.000Z", "level": "fatal"},
+    {"lines": [8, 15], "time": "2026-12-22T22:18:58.000Z", "level": "fatal"},
+    {"lines": [16, 16], "time": "2026-12-22T22:18:58.000Z", "level": "info"},
+    {"lines": [17, 21], "time": "2026-12-22T22:18:58.000Z", "level": "fatal"},
+    {"lines": [22, 22], "time": "2026-12-22T22:19:01.000Z", "level": "warning"},
+    {"lines": [23, 23], "time": "2026-12-22T22:19:01.000Z", "level": "warning"},
+    {"lines": [24, 24], "time": "2026-12-22T22:19:01.000Z", "level": "warning"},
+    {"lines": [25, 25], "time": "2026-12-22T22:19:01.000Z", "level": "warning"},
+    {"lines": [26, 26], "time": "2026-12-22T22:19:01.000Z", "level": "info"},
+    {"lines": [27, 27], "time": "2026-12-22T22:19:01.000Z", "level": "info"},
+    {"lines": [28, 28], "time": "2026-12-22T22:19:01.000Z", "level": "warning"},
+    {"lines": [29, 29], "time": "2026-12-22T22:19:01.000Z", "level": "info"},
+    {"lines": [30, 30], "time": "2026-12-22T22:19:02.000Z", "level": "info"},
+    {"lines": [31, 31], "time": "2026-12-22T22:19:02.000Z", "level": "info"}
+  ]
+}

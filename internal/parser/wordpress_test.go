@@ -753,12 +753,12 @@ func TestWordPressPHPLevelParsing(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			level, msg := parseWordPressPHPLevel(tt.input)
+			level, msg := parsePHPLevel(tt.input)
 			if level != tt.level {
-				t.Errorf("parseWordPressPHPLevel(%q) level = %v, want %v", tt.input, level, tt.level)
+				t.Errorf("parsePHPLevel(%q) level = %v, want %v", tt.input, level, tt.level)
 			}
 			if msg != tt.cleanedMsg {
-				t.Errorf("parseWordPressPHPLevel(%q) msg = %q, want %q", tt.input, msg, tt.cleanedMsg)
+				t.Errorf("parsePHPLevel(%q) msg = %q, want %q", tt.input, msg, tt.cleanedMsg)
 			}
 		})
 	}

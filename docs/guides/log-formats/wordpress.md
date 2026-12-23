@@ -9,8 +9,11 @@ BlazeLog parses WordPress debug.log and PHP error logs.
 ### WordPress debug.log
 
 ```
-[DD-Mon-YYYY HH:MM:SS UTC] PHP message
+[DD-Mon-YYYY HH:MM:SS Zone] PHP message
 ```
+
+The zone can be `UTC`, a name such as `Europe/Warsaw` or an offset such as `+01:00`. Without one, or
+with a name that does not exist, the `timezone` of the source counts (default: UTC).
 
 Example:
 ```
@@ -61,7 +64,13 @@ sources:
   # If PHP errors go to separate file
   - name: "php-errors"
     path: "/var/log/php_errors.log"
-    type: "wordpress"
+    type: "php"
+    follow: true
+
+  # WooCommerce writes its own logs
+  - name: "woocommerce"
+    path: "/var/www/html/wp-content/uploads/wc-logs/*.log"
+    type: "woocommerce"
     follow: true
 
 labels:
@@ -75,19 +84,20 @@ labels:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `php_level` | string | PHP error level |
-| `file` | string | Source file path |
-| `line` | int | Line number |
-| `php_message` | string | Full PHP message |
+| `source_type` | string | `php`, `wordpress_database`, `wordpress` or `unknown` |
+| `timezone` | string | Zone named in the log |
+| `php_file` | string | File of the PHP error |
+| `php_line` | string | Line in that file |
+| `stack_trace` | string | Lines after the first one |
 
 ### Log Level Mapping
 
 | PHP Level | BlazeLog Level |
 |-----------|----------------|
-| Notice, Deprecated | `info` |
-| Warning | `warning` |
-| Error, Fatal error | `error` |
-| Parse error | `fatal` |
+| Notice, Strict Standards | `info` |
+| Warning, Deprecated | `warning` |
+| Error, WordPress database error | `error` |
+| Fatal error, Parse error, Recoverable fatal error | `fatal` |
 
 ---
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"regexp"
@@ -233,7 +234,7 @@ func sameLines(written, raw string) bool {
 var messageStart = regexp.MustCompile(`(^|[\]:"][ \t]*|\*\d+ |\b(DEBUG|INFO|NOTICE|WARNING|ERROR|CRITICAL|ALERT|EMERGENCY) )$`)
 
 // messageEnd matches what may follow a whole message in its log line.
-var messageEnd = regexp.MustCompile(`^(\s*$|\s*\n|\s+[\[{]|"\s*[,}]|"? while |, (client|server|referer|upstream|request): |\s+in /| CONTEXT: )`)
+var messageEnd = regexp.MustCompile(`^(\s*$|\s*\n|\s+[\[{]|"\s*(?:$|[,}\n])|"? while |, (client|server|referer|upstream|request): |\s+in /| CONTEXT: )`)
 
 // wholeMessage reports whether the message belongs to the written entry and is not cut.
 func wholeMessage(written, message string) bool {
@@ -251,7 +252,7 @@ func wholeMessage(written, message string) bool {
 		written += "\n" + unescape(written)
 	} else {
 		// A parser may take the client out of the text around it.
-		written += "\n" + clientPattern.ReplaceAllString(unescapeApache(written), "")
+		written += "\n" + clientPattern.ReplaceAllString(unescapeApache(written), "") + "\n" + html.UnescapeString(written)
 	}
 
 	found := false
@@ -270,7 +271,7 @@ func wholeMessage(written, message string) bool {
 	return !found && composed(written, message)
 }
 
-var requestPattern = regexp.MustCompile(`"([^"]*)" (\d{3}) `)
+var requestPattern = regexp.MustCompile(`"([^"]*)" (\d{3})(?: |$)`)
 
 // composed reports whether the message is the one the parsers build for a line of an access log.
 func composed(written, message string) bool {
@@ -300,6 +301,7 @@ func wholeTrace(written, trace string) bool {
 	// Some formats hold the trace in one line: escaped, or as a JSON list.
 	split := unescape(strings.ReplaceAll(written, `","`, "\"\n"))
 	return holds(lines(written), got) || holds(lines(unescapeApache(written)), got) ||
+		holds(lines(workerPattern.ReplaceAllString(written, "$1")), got) || holds(lines(html.UnescapeString(written)), got) ||
 		holds(lines(quotedFrame.ReplaceAllString(split, "\"\n$1")), got)
 }
 
@@ -329,6 +331,8 @@ func sameTraceLine(want, got string) bool {
 }
 
 var (
+	// workerPattern matches a line of a PHP-FPM worker, which is wrapped by itself.
+	workerPattern = regexp.MustCompile(`(?m)^\[[^\]]+\] WARNING: \[pool [^\]]+\] child \d+ said into stderr: "(.*)"$`)
 	clientPattern = regexp.MustCompile(` \[client [^\]]+\]`)
 	apacheEscape  = regexp.MustCompile(`\\x[0-9a-f]{2}|\\[nt"\\]`)
 )
