@@ -1,0 +1,96 @@
+# What the driver has to know about Shopware 6, see ../README.md.
+versions:
+  "6.7.17.1": {SHOPWARE_VERSION: "6.7.17.1"}
+  "6.6.10.34": {SHOPWARE_VERSION: "6.6.10.34"}
+
+# Volumes of the shop that the agent reads, at the same place as in the shop.
+volumes: {var: /var/www/html/var, logs: /logs}
+
+# path: for the agent. files: every file the entries may be in after a rotation.
+# place: the entries have php_file/php_line or exception_file/exception_line.
+# head: all that stands before the message; its group "time" is read with the layout and the zone.
+sources:
+  shopware:
+    type: shopware
+    path: "/var/www/html/var/log/prod-*.log"
+    files: "/var/www/html/var/log/prod-*.log*"
+    start: '^\[(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})'
+    head: '^\[(?P<time>[^\]]+)\] [\w.-]+\.\w+: '
+    layout: "2006-01-02T15:04:05.000000Z07:00"
+    place: true
+  elasticsearch:
+    type: shopware
+    path: "/var/www/html/var/log/elasticsearch_prod-*.log"
+    files: "/var/www/html/var/log/elasticsearch_prod-*.log*"
+    start: '^\[(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})'
+    head: '^\[(?P<time>[^\]]+)\] [\w.-]+\.\w+: '
+    layout: "2006-01-02T15:04:05.000000Z07:00"
+  php:
+    type: php
+    path: /logs/php/error.log
+    files: "/logs/php/error.log*"
+    start: '^\[\d{2}-[A-Z][a-z]{2}-\d{4} [\d:]{8} '
+    head: '^\[(?P<time>[\w-]+ [\d:]{8}) (?P<zone>[^\]]+)\] (?:PHP [A-Z][a-z]+(?: error)?: +)?'
+    layout: "02-Jan-2006 15:04:05"
+    place: true
+  nginx-error:
+    type: nginx-error
+    path: /logs/nginx/error.log
+    files: "/logs/nginx/error.log*"
+    timezone: Europe/Warsaw
+    start: '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[\w+\] \d+#\d+: '
+    head: '^(?P<time>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[\w+\] \d+#\d+: (?:\*\d+ )?'
+    layout: "2006/01/02 15:04:05"
+    levels: {fatal: error, warning: error, error: error, unknown: error}
+  nginx-access:
+    type: nginx-access
+    path: /logs/nginx/access.log
+    files: "/logs/nginx/access.log*"
+    head: '^\S+ - \S.*? \[(?P<time>[^\]]+)\] '
+    layout: "02/Jan/2006:15:04:05 -0700"
+
+# Where PHP errors can go, by the parameter "to" of a request. The first one is the default.
+outputs: {"": php, nginx: nginx-error}
+
+# The kinds of errors: the level each source must show. "output" stands for the source chosen by "to".
+kinds:
+  exception:  {output: fatal, shopware: fatal}
+  deep:       {output: fatal, shopware: fatal}
+  polish:     {output: fatal, shopware: fatal}
+  latin2:     {output: fatal, shopware: fatal}
+  warning:    {output: warning}
+  deprecated: {output: warning}
+  database:   {shopware: fatal}
+  twig:       {shopware: fatal}
+  es:         {elasticsearch: error, shopware: error}
+  queue:      {shopware: fatal}
+  big:        {shopware: error}
+  debug:      {shopware: debug}
+  info:       {shopware: info}
+  text:       {output: unknown}
+  cli:        {shopware: fatal}
+  plain:      {php: fatal}
+  half:       {php: fatal}
+  raw:        {shopware: unknown}
+
+# Texts the trigger uses as personal data; masking them is right.
+personal: ["600 100 200", "jan.kowalski@example.com", "anna.nowak@example.com"]
+
+# Request paths and CLI command used by the trigger.
+trigger:
+  request: "/blz/{id}?blz={kind}&to={to}"
+  plain: "/blz-plain.php/{id}"
+  cli: ["php", "bin/console", "blz:fail", "{id}"]
+  static: "/robots.txt"
+
+# Mapping of the shared cases to this platform's kinds, outputs and daily log.
+cases:
+  t1: [warning, deprecated, database, twig, es, queue, plain]
+  t12_per_output: []
+  t12_extra: [database, es]
+  t15: [debug, info, text, exception, raw, es]
+  t15_source: shopware
+  other_output: nginx
+  daily:
+    source: shopware
+    extra_kind: es

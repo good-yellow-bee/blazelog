@@ -1,0 +1,21 @@
+{
+  "name": "blz/trigger",
+  "description": "Throwaway error trigger plugin for BlazeLog trials",
+  "type": "shopware-platform-plugin",
+  "version": "1.0.0",
+  "license": "MIT",
+  "require": {
+    "shopware/core": "~6.6.0 || ~6.7.0"
+  },
+  "extra": {
+    "shopware-plugin-class": "Blz\\Trigger\\BlzTrigger",
+    "label": {
+      "en-GB": "BlzTrigger"
+    }
+  },
+  "autoload": {
+    "psr-4": {
+      "Blz\\Trigger\\": "src/"
+    }
+  }
+}
