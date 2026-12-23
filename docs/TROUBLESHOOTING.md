@@ -105,7 +105,7 @@ The agent's other projects go on.
 
 **Message:** `the server does not store entries of ... now` in the agent's log, with the server's reason.
 
-ClickHouse is away or does not keep up. The server's log says more (`log buffer flush error`). The agent tries again by itself.
+ClickHouse is away or does not keep up. The server's log says more (`log buffer flush error`). With the reason `log storage is off`, set `clickhouse.enabled: true` in the server's config and restart it. The agent tries again by itself.
 
 ### Agent Buffer Full
 
@@ -197,7 +197,6 @@ An account sees the logs of its projects. An admin adds it to them under Setting
 
 ### Searches Fail or Are Slow
 
-- **`The server could not complete the request` after you typed a search:** the search modes Token and Phrase take only whole words, see [Filters](guides/web-ui.md#filters). For anything else use Substring.
 - **`query needs too much memory, choose a shorter time range`:** shorten the range, or filter by project, level or source.
 - **`Log storage cannot be reached`:** ClickHouse is away, see [Where to look first](#where-to-look-first).
 

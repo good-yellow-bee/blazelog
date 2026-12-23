@@ -145,7 +145,22 @@ func handleStorageError(w http.ResponseWriter, err error, contextMsg string) {
 		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "query needs too much memory, narrow the time range or filter")
 		return
 	}
+	if msg := badSearch(err); msg != "" {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, msg)
+		return
+	}
 	jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+}
+
+// badSearch returns what is wrong with a search the storage cannot run, or "".
+func badSearch(err error) string {
+	switch {
+	case errors.Is(err, storage.ErrSearchText), errors.Is(err, storage.ErrLogID):
+		return err.Error()
+	case errors.Is(err, storage.ErrFilter):
+		return storage.ErrFilter.Error()
+	}
+	return ""
 }
 
 // LogResponse represents a log entry in API responses.
@@ -740,6 +755,11 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if projectID != "" {
 		baseFilter.ProjectID = projectID
+	}
+
+	if err := storage.CheckSearchText(baseFilter.MessageContains, baseFilter.SearchMode); err != nil {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, err.Error())
+		return
 	}
 
 	// Set SSE headers

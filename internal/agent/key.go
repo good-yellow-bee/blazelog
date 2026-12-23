@@ -45,7 +45,7 @@ func (k Key) read() (string, error) {
 	}
 	key = strings.TrimSpace(key)
 	if key == "" {
-		return "", errors.New("the agent has no key: set agent.key_file or BLAZELOG_AGENT_KEY to the key from \"blazectl agent create\"")
+		return "", errors.New("the agent has no key: set agent.key_file or BLAZELOG_AGENT_KEY to the key from \"blazelog agent create\"")
 	}
 	if strings.ContainsFunc(key, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return "", errors.New("the agent key contains characters no key has")

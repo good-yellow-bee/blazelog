@@ -481,6 +481,11 @@ const (
 	maxReadQuerySize = 4_000_000
 
 	clickhouseMemoryLimitExceeded = 241
+	clickhouseIllegalArgument     = 43
+	clickhouseNotACondition       = 59
+	clickhouseTypeMismatch        = 53
+	clickhouseNoCommonType        = 386
+	clickhouseBadRegexp           = 427
 )
 
 // read runs a read query within the memory limits and calls scan for each row.
@@ -521,6 +526,21 @@ func readError(err error) error {
 	if errors.As(err, &exception) && exception.Code == clickhouseMemoryLimitExceeded &&
 		!strings.Contains(exception.Message, "(total)") {
 		return fmt.Errorf("%w: %w", ErrQueryTooLarge, err)
+	}
+	return err
+}
+
+// filterError marks errors that a filter expression causes by comparing values
+// of kinds that cannot be compared, or by a pattern that does not compile.
+func filterError(filter *LogFilter, err error) error {
+	var exception *clickhouse.Exception
+	if filter.FilterSQL == "" || !errors.As(err, &exception) {
+		return err
+	}
+	switch exception.Code {
+	case clickhouseIllegalArgument, clickhouseNotACondition, clickhouseTypeMismatch,
+		clickhouseNoCommonType, clickhouseBadRegexp:
+		return fmt.Errorf("%w: %w", ErrFilter, err)
 	}
 	return err
 }
@@ -627,10 +647,13 @@ func normalizePage(limit, offset int) (int, int) {
 func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQueryResult, error) {
 	limit, offset := normalizePage(filter.Limit, filter.Offset)
 
-	prewhere, where := r.buildConditions(filter)
+	prewhere, where, err := r.buildConditions(filter)
+	if err != nil {
+		return nil, err
+	}
 	entries, hasMore, err := r.queryPage(ctx, prewhere, where, orderOf(filter), limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("query: %w", err)
+		return nil, fmt.Errorf("query: %w", filterError(filter, err))
 	}
 
 	// Compute Total for accurate pagination
@@ -655,15 +678,18 @@ func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQ
 
 // Count returns the count of logs matching the filter.
 func (r *clickhouseLogRepo) Count(ctx context.Context, filter *LogFilter) (int64, error) {
-	prewhere, where := r.buildConditions(filter)
+	prewhere, where, err := r.buildConditions(filter)
+	if err != nil {
+		return 0, err
+	}
 	query := "SELECT count() FROM logs" + prewhere.sql("PREWHERE") + where.sql("WHERE")
 
 	var count int64
-	err := r.read(ctx, query, slices.Concat(prewhere.args, where.args), func(rows *sql.Rows) error {
+	err = r.read(ctx, query, slices.Concat(prewhere.args, where.args), func(rows *sql.Rows) error {
 		return rows.Scan(&count)
 	})
 	if err != nil {
-		return 0, fmt.Errorf("count: %w", err)
+		return 0, fmt.Errorf("count: %w", filterError(filter, err))
 	}
 
 	return count, nil
@@ -688,7 +714,7 @@ func (r *clickhouseLogRepo) DeleteBefore(ctx context.Context, before time.Time) 
 }
 
 // buildConditions constructs the PREWHERE and WHERE clauses based on filter.
-func (r *clickhouseLogRepo) buildConditions(filter *LogFilter) (prewhere, where clause) {
+func (r *clickhouseLogRepo) buildConditions(filter *LogFilter) (prewhere, where clause, err error) {
 
 	// Build PREWHERE clause for indexed columns (timestamp optimization)
 	if !filter.StartTime.IsZero() {
@@ -746,23 +772,13 @@ func (r *clickhouseLogRepo) buildConditions(filter *LogFilter) (prewhere, where 
 			where.add("file_path = ?", filter.FilePath)
 		}
 
-		// Full-text search on message with search mode support (Milestone 21)
+		// Full-text search on message
 		if filter.MessageContains != "" {
-			switch filter.SearchMode {
-			case SearchModeSubstring:
-				where.add("position(message, ?) > 0", filter.MessageContains)
-			case SearchModePhrase:
-				words := strings.Fields(filter.MessageContains)
-				for _, word := range words {
-					where.add("hasToken(message, ?)", word)
-				}
-			default: // SearchModeToken
-				where.add("hasToken(message, ?)", filter.MessageContains)
-			}
+			err = addSearch(&where, filter.MessageContains, filter.SearchMode)
 		}
 	}
 
-	return prewhere, where
+	return prewhere, where, err
 }
 
 // orderOf returns the filter's order: newest first by default, and only by allowed columns.
@@ -1024,7 +1040,11 @@ func (r *clickhouseLogRepo) GetByID(ctx context.Context, id string) (*LogRecord,
 		LIMIT 1
 	`
 
-	entries, err := r.queryRecords(ctx, query, []interface{}{id})
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return nil, ErrLogID
+	}
+	entries, err := r.queryRecords(ctx, query, []interface{}{parsed.String()})
 	if err != nil {
 		return nil, fmt.Errorf("get by id: %w", err)
 	}
@@ -1061,7 +1081,7 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 	}
 	result.Target = target
 
-	anchor := LogPosition{Timestamp: filter.Timestamp, ID: filter.TargetID}
+	anchor := LogPosition{Timestamp: filter.Timestamp, ID: target.ID}
 	contextPage := func(from, to time.Time, comparison string, cursor LogPosition, order string, limit int) ([]*LogRecord, bool, error) {
 		var prewhere, where clause
 		prewhere.add("timestamp >= "+millisParam, from.UnixMilli())
