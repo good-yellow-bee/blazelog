@@ -250,6 +250,7 @@ This version refuses weak secrets and unencrypted connections. Before you upgrad
 
 Also changed:
 
+- Non-admin accounts must be assigned to at least one project to view logs and project data.
 - `BLAZELOG_CSRF_SECRET` is required, unless `BLAZELOG_WEB_UI_ENABLED=false`. Without it the web UI used to be missing silently.
 - `server.grpc_address` from the config file is used. It used to be ignored in favour of `:9443`; check that yours is right.
 - ClickHouse (9000, 8123) is no longer published, and metrics (9090) answer on the server machine only.

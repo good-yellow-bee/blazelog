@@ -17,6 +17,7 @@ var staticFS embed.FS
 
 type Server struct {
 	handler          *handlers.Handler
+	storage          storage.Storage
 	sessions         *session.Store
 	csrfKey          []byte
 	useSecureCookies bool
@@ -33,6 +34,7 @@ func NewServer(storage storage.Storage, logStorage storage.LogStorage, csrfKey s
 func NewServerWithSessions(storage storage.Storage, logStorage storage.LogStorage, csrfKey string, _ []string, sessions *session.Store, useSecureCookies bool) *Server {
 	return &Server{
 		handler:          handlers.NewHandler(storage, logStorage, sessions, csrfKey),
+		storage:          storage,
 		sessions:         sessions,
 		csrfKey:          []byte(csrfKey),
 		useSecureCookies: useSecureCookies,

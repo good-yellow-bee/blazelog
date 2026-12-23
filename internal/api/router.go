@@ -68,13 +68,13 @@ func (s *Server) setupRouter() *chi.Mux {
 
 			// Protected routes
 			r.Group(func(r chi.Router) {
-				r.Use(middleware.JWTAuth(jwtService))
+				r.Use(middleware.JWTAuth(jwtService, s.storage))
 				r.Post("/logout", authHandler.Logout)
 			})
 		})
 
 		// Hybrid auth middleware that accepts both JWT and session cookies
-		hybridAuth := middleware.JWTOrSessionAuth(jwtService, s.sessions)
+		hybridAuth := middleware.JWTOrSessionAuth(jwtService, s.sessions, s.storage)
 
 		// User routes (protected)
 		r.Route("/users", func(r chi.Router) {

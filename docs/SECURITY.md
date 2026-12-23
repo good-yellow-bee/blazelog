@@ -58,7 +58,7 @@ Entries that an agent still holds on its disk are stored later and are not cover
 
 ## Accounts
 
-**Passwords** have 12 to 72 characters with an upper case letter, a lower case letter, a digit and a special character. They are stored as bcrypt hashes. A new password ends the sessions of that user. After `blazelog user passwd`, restart the server too: open web sessions end only then.
+**Passwords** have 12 to 72 characters with an upper case letter, a lower case letter, a digit and a special character. They are stored as bcrypt hashes. A new password ends existing web sessions, API access tokens and refresh tokens on the next request, whether changed in the UI, API or CLI.
 
 **Lockout.** Wrong passwords in a row lock the account for a while. Numbers and limits: [Login and Request Limits](CONFIGURATION.md#login-and-request-limits).
 
@@ -68,11 +68,11 @@ Entries that an agent still holds on its disk are stored later and are not cover
 
 | Role | Sees logs of | Can change |
 |------|--------------|------------|
-| `admin` | All projects | Projects, users, agents, erasing logs |
-| `operator` | Own projects and entries without a project; all projects if added to none | Own password and email |
-| `viewer` | Own projects; if added to none, only entries without a project | Own password and email |
+| `admin` | All projects and entries without a project | Projects, users, agents, erasing logs |
+| `operator` | Own projects only | Own password and email |
+| `viewer` | Own projects only | Own password and email |
 
-Add every operator and viewer to the projects they should see, under Settings, Projects.
+Add every operator and viewer to the projects they should see, under Settings, Projects. Non-admin accounts without a project see no logs or project data (`GET /api/v1/logs` returns `403` with error code `no_project_access`).
 
 ---
 
@@ -130,4 +130,4 @@ With a new `BLAZELOG_MASTER_KEY`, SSH credentials saved by an earlier version ca
 
 ### Reporting a vulnerability
 
-Do not describe it in a public issue. Open an [issue](https://github.com/good-yellow-bee/blazelog/issues) that only asks for a private contact.
+Report it privately at https://github.com/good-yellow-bee/blazelog/security/advisories/new ("Report a vulnerability" in the Security tab), not in a public issue.

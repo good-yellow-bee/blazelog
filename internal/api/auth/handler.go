@@ -152,7 +152,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Generate refresh token
-	refreshToken, err := h.tokenService.CreateRefreshToken(ctx, user.ID)
+	refreshToken, err := h.tokenService.CreateRefreshTokenWithVersion(ctx, user.ID, user.TokenVersion)
 	if err != nil {
 		log.Printf("login error: generate refresh token: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
@@ -201,7 +201,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rotate refresh token (revoke old, create new)
-	newRefreshToken, err := h.tokenService.RotateRefreshToken(ctx, req.RefreshToken, user.ID)
+	newRefreshToken, err := h.tokenService.RotateRefreshTokenWithVersion(ctx, req.RefreshToken, user.ID, user.TokenVersion)
 	if err != nil {
 		log.Printf("refresh error: rotate refresh token: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")

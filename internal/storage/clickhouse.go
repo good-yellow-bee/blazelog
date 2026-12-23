@@ -983,7 +983,11 @@ func (r *clickhouseLogRepo) buildProjectFilter(filter *LogFilter) (string, []int
 	}
 
 	if len(conditions) == 0 {
-		return "", nil // No project filter (admin sees all)
+		// Non-nil empty ProjectIDs denotes an explicit empty scope; nil means unrestricted.
+		if filter.ProjectIDs != nil {
+			return "1 = 0", nil
+		}
+		return "", nil
 	}
 
 	return "(" + strings.Join(conditions, " OR ") + ")", args
@@ -1015,6 +1019,10 @@ func (r *clickhouseLogRepo) buildAggregationProjectFilter(filter *AggregationFil
 	}
 
 	if len(conditions) == 0 {
+		// Non-nil empty ProjectIDs denotes an explicit empty scope; nil means unrestricted.
+		if filter.ProjectIDs != nil {
+			return "1 = 0", nil
+		}
 		return "", nil
 	}
 

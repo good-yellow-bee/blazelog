@@ -124,7 +124,10 @@ func TestMigrate_AddsAgentsToADatabaseWithData(t *testing.T) {
 	addProjects(t, old, "a", "b")
 	user := models.NewUser("anna", "anna@example.com", models.RoleViewer)
 	user.ID = "u"
-	if err := old.Users().Create(ctx, user); err != nil {
+	if _, err := old.DB().ExecContext(ctx,
+		"INSERT INTO users (id, username, email, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		user.ID, user.Username, user.Email, user.PasswordHash, user.Role, user.CreatedAt, user.UpdatedAt,
+	); err != nil {
 		t.Fatal(err)
 	}
 	if err := old.Projects().AddUser(ctx, "a", "u", models.RoleViewer); err != nil {

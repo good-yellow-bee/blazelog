@@ -10,12 +10,13 @@ import (
 const maxSessions = 10000
 
 type Session struct {
-	ID        string
-	UserID    string
-	Username  string
-	Role      string
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	ID           string
+	UserID       string
+	Username     string
+	Role         string
+	TokenVersion int
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
 }
 
 type Store struct {
@@ -41,18 +42,27 @@ func (s *Store) Create(userID, username, role string) (*Session, error) {
 
 // CreateWithTTL creates a session with a custom TTL.
 func (s *Store) CreateWithTTL(userID, username, role string, ttl time.Duration) (*Session, error) {
+	return s.CreateWithVersion(userID, username, role, 1, ttl)
+}
+
+// CreateWithVersion creates a session bound to a specific account token version and TTL.
+func (s *Store) CreateWithVersion(userID, username, role string, tokenVersion int, ttl time.Duration) (*Session, error) {
 	id, err := generateSessionID()
 	if err != nil {
 		return nil, err
 	}
+	if tokenVersion <= 0 {
+		tokenVersion = 1
+	}
 
 	session := &Session{
-		ID:        id,
-		UserID:    userID,
-		Username:  username,
-		Role:      role,
-		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(ttl),
+		ID:           id,
+		UserID:       userID,
+		Username:     username,
+		Role:         role,
+		TokenVersion: tokenVersion,
+		CreatedAt:    time.Now(),
+		ExpiresAt:    time.Now().Add(ttl),
 	}
 
 	s.mu.Lock()
