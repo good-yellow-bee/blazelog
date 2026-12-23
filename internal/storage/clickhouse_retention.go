@@ -233,10 +233,33 @@ func (r *clickhouseLogRepo) collectErasureIDs(ctx context.Context, projectID, te
 	return r.insertSelect(ctx, "INSERT INTO erasure_ids SELECT id "+textMatchFrom, projectID)
 }
 
+// ErrIndexBuilding is returned for a deletion asked for while the search index
+// is being built: it would queue behind the build and could time out, leaving
+// the summary tables behind.
+var ErrIndexBuilding = errors.New("the search index is still being built, try again later")
+
+// ErrLogsChanging is returned for a deletion asked for while an earlier change of the table runs.
+var ErrLogsChanging = errors.New("an earlier change of the logs table is still running, try again later")
+
 // deleteAndRebuildSummaries deletes the entries matching where and reports how many. The summaries
 // are recounted without them first, so after an error the entries are still there to find, and
 // repeating the call corrects both.
 func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where string, args []any, prepare func(context.Context) error) (int64, error) {
+	var building uint64
+	err := r.db.QueryRowContext(ctx, `SELECT count() FROM system.mutations
+		WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done
+		AND command LIKE '%MATERIALIZE INDEX idx_message_lower%'`).Scan(&building)
+	var exception *clickhouse.Exception
+	if errors.As(err, &exception) && exception.Code == codeAccessDenied {
+		log.Printf("warning: cannot see whether the search index is being built; "+
+			"grant SELECT ON system.mutations to the ClickHouse user: %v", err)
+	} else if err != nil {
+		return 0, fmt.Errorf("read mutations: %w", err)
+	}
+	if building > 0 {
+		return 0, ErrIndexBuilding
+	}
+
 	r.insertMu.Lock()
 	defer r.insertMu.Unlock()
 
@@ -248,13 +271,17 @@ func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where
 
 	// A deletion that outlived its request still selects from erasure_ids and changes the logs.
 	var running int64
-	if err := r.db.QueryRowContext(ctx,
+	err = r.db.QueryRowContext(ctx,
 		"SELECT toInt64(count()) FROM system.mutations WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done",
-	).Scan(&running); err != nil {
-		return 0, fmt.Errorf("look for running mutations: %w", err)
+	).Scan(&running)
+	if errors.As(err, &exception) && exception.Code == codeAccessDenied {
+		log.Printf("warning: cannot see whether a change of the logs table is running; "+
+			"grant SELECT ON system.mutations to the ClickHouse user: %v", err)
+	} else if err != nil {
+		return 0, fmt.Errorf("read mutations: %w", err)
 	}
 	if running > 0 {
-		return 0, fmt.Errorf("an earlier change of the logs table is still running, see system.mutations")
+		return 0, ErrLogsChanging
 	}
 
 	if prepare != nil {

@@ -425,6 +425,8 @@ test.describe('Log Viewer', () => {
 
 test('an account without a project is told so', async ({ page, loginAsViewer }) => {
   await page.route('**/logs/projects', (route) => route.fulfill({ json: [] }));
+  // Without ClickHouse the server answers that it has no log storage.
+  await page.route('**/dashboard/stats?*', (route) => route.fulfill({ json: { total_logs: 0 } }));
   await loginAsViewer();
   await expect(page.getByText('Your account has no project yet.')).toBeVisible();
   await page.goto('/logs');

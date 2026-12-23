@@ -173,3 +173,25 @@ func TestSQLBuilder_TimeFunctions(t *testing.T) {
 		})
 	}
 }
+
+// A pattern of "matches" keeps its capitals, or \D would become \d.
+func TestBuildMatchesKeepsPattern(t *testing.T) {
+	build := func(expression string) (*BuildResult, error) {
+		parsed, err := NewQueryDSL(DefaultFields).Parse(expression)
+		if err != nil {
+			t.Fatalf("%s: %v", expression, err)
+		}
+		return NewSQLBuilder(DefaultFields).Build(parsed)
+	}
+
+	built, err := build(`message matches "\\D+ Ab"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if built.SQL != "match(message, ?)" || len(built.Args) != 1 || built.Args[0] != `(?i)\D+ Ab` {
+		t.Errorf("SQL = %q, args = %q", built.SQL, built.Args)
+	}
+	if _, err := build(`message matches "(a+)+"`); err == nil {
+		t.Error("nested quantifiers were accepted")
+	}
+}

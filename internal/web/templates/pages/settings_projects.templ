@@ -43,6 +43,7 @@ templ SettingsProjects(user *session.Session, csrfToken string, cspNonce string)
 			</div>
 
 			@components.ErrorText("loadError")
+			@components.ErrorText("usersError")
 
 			<!-- Projects Table -->
 			<div class="table-shell overflow-hidden">
@@ -245,6 +246,7 @@ templ ProjectsScript(cspNonce string) {
 				allUsers: [],
 				loading: false,
 				loadError: '',
+				usersError: '',
 				loadingMembers: false,
 
 				// Filters
@@ -301,7 +303,7 @@ templ ProjectsScript(cspNonce string) {
 						const res = await request('/api/v1/users');
 						this.allUsers = (await res.json()).data || [];
 					} catch (e) {
-						this.loadError = e.message;
+						this.usersError = 'The list of users could not be loaded: ' + e.message;
 					}
 				},
 
