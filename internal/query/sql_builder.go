@@ -245,8 +245,6 @@ func listItems(node ast.Node) ([]any, bool) {
 		switch list := n.Value.(type) {
 		case []any:
 			return list, true
-		case []int:
-			return anySlice(list), true
 		case map[int]struct{}:
 			return anySlice(slices.Sorted(maps.Keys(list))), true
 		case map[string]struct{}:
