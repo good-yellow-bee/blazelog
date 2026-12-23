@@ -11,6 +11,7 @@ import (
 
 	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
 	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 )
 
@@ -201,5 +202,23 @@ func TestSourceLocationAppliesToTimesWithoutZone(t *testing.T) {
 	want := time.Date(2026, 12, 22, 19, 50, 4, 0, time.UTC)
 	if e := <-c.Entries(); e == nil || !e.Timestamp.Equal(want) {
 		t.Errorf("got %v, want time %v", e, want)
+	}
+}
+
+func TestAccessLogSignInNameIsMasked(t *testing.T) {
+	const tail = ` [23/Dec/2026:10:00:00 +0100] "GET /jsmith HTTP/1.1" 200 5 "-" "curl"`
+	for name, line := range map[string]string{
+		"nginx":   "203.0.113.7 - jsmith" + tail,
+		"apache":  "203.0.113.7 ident1 jsmith" + tail,
+		"php-fpm": `203.0.113.7 - jsmith 23/Dec/2026:10:00:00 +0100 "GET /jsmith" 200`,
+	} {
+		entry := models.NewLogEntry()
+		entry.Raw, entry.Message = line, line
+		entry.SetField("remote_user", "jsmith")
+		maskEntry(privacy.Default(), entry, 0)
+		if entry.Fields["remote_user"] != privacy.Name || entry.Message != entry.Raw ||
+			!strings.Contains(entry.Raw, " [name] ") || !strings.Contains(entry.Raw, "GET /jsmith") {
+			t.Errorf("%s: %v, %q, %q", name, entry.Fields, entry.Raw, entry.Message)
+		}
 	}
 }

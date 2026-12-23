@@ -23,10 +23,10 @@ Masking is on by default and covers the message, the raw text, the URI, all fiel
 | `[phone]` | International, Polish, UK and US phone numbers, numbers after a word like `tel.`, and phone fields |
 | `[order]` | Order numbers in fields like `order_id` or `increment_id`, after a word like `order`, or in order URLs |
 | `[ip]` | IPv4 and IPv6 addresses |
-| `[token]` | JWTs, values after `Bearer`, `Basic` or `Token`, API keys with a known prefix (`sk-`, `ghp_`, `xoxb-`, `AKIA`), and long random strings of letters and digits |
+| `[token]` | JWTs, values after `Bearer`, `Basic` or `Token`, API keys with a known prefix (`sk-`, `ghp_`, `xoxb-`, `AKIA`), and long random strings of letters and digits. Table and index names stay: at least three words of small letters joined by `_`, such as `catalog_category_product_index_store1` |
 | `[secret]` | Values of fields like `password`, `secret`, `token`, `api_key`, `session`, `form_key`; `Cookie` and `Set-Cookie` headers; `user:pass@` in URLs |
 | `[card]` | Card numbers |
-| `[name]` | Names in fields like `firstname` or `nazwisko`, before `<email>`, after `Mr`, `Pan` or a word like `customer`, and common Polish and English first names followed by a surname |
+| `[name]` | The sign-in name (`remote_user`) in nginx, Apache and PHP-FPM access logs; names in fields like `firstname` or `nazwisko`, before `<email>`, after `Mr`, `Pan` or a word like `customer`, and common Polish and English first names followed by a surname |
 | `[address]` | Polish and English street addresses, Polish and UK postcodes, and address fields |
 | `[query]` | Values in the query part of a URL; the parameter names stay |
 
@@ -48,9 +48,11 @@ In the agent's config you can add patterns of your own under `masking.patterns`,
 An admin can delete, for good:
 
 - **A project with all its logs**, in the web UI under Settings, Projects, or with `blazelog project delete`.
-- **The entries of a project that contain a text**, with `blazelog logs erase`. Search for something the entry still shows: a masked email address can't be found.
+- **The entries of a project that contain a text**, with `blazelog logs erase`. Search for something the entry still shows: a masked email address can't be found. This also works for the logs of a project deleted with `--skip-logs`, by its ID.
 
 Both show the number of entries and ask before they delete. Commands: [CLI Reference](CLI.md#deleting-logs).
+
+If a deletion fails, run it again: it finishes what was left. The text you search for is sent to ClickHouse as data, not as part of a query, so ClickHouse does not keep it in its logs or system tables.
 
 Entries that an agent still holds on its disk are stored later and are not covered. Repeat the erasure once they have arrived.
 
