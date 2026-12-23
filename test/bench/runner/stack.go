@@ -237,8 +237,8 @@ type source struct{ typ, path string }
 type agent struct {
 	dir, server string
 	sources     []source
-	batch       int    // 0: the product default
-	reconnect   bool   // reconnect fast, so a short outage does not need a long wait
+	batch       int  // 0: the product default
+	reconnect   bool // reconnect fast, so a short outage does not need a long wait
 	parsers     string
 	startAt     string // empty: the product default
 	proc        *process
