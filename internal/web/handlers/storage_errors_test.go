@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -24,6 +26,7 @@ type brokenLogStorage struct {
 	mockLogStorage
 	down   bool
 	filter *storage.LogFilter // of the last query
+	err    error              // of queries, errStorage if unset
 }
 
 func (s *brokenLogStorage) Ping(context.Context) error {
@@ -43,7 +46,7 @@ type brokenLogRepo struct {
 func (r *brokenLogRepo) Query(_ context.Context, filter *storage.LogFilter) (*storage.LogQueryResult, error) {
 	copied := *filter
 	r.store.filter = &copied
-	return nil, errStorage
+	return nil, cmp.Or(r.store.err, errStorage)
 }
 
 func (r *brokenLogRepo) GetErrorRates(context.Context, *storage.AggregationFilter) (*storage.ErrorRateResult, error) {
@@ -142,5 +145,33 @@ func TestQueryErrorAfterTheClientLeftIsNotLogged(t *testing.T) {
 	h.queryError(ctx, httptest.NewRecorder(), context.Canceled)
 	if logged.Len() > 0 {
 		t.Errorf("logged: %s", logged)
+	}
+}
+
+func TestStreamAppliesFilterExpression(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	logs := &brokenLogStorage{down: true}
+	h := NewHandler(nil, logs, nil, "csrf")
+	h.StreamLogs(httptest.NewRecorder(), signedIn(ctx, "/logs/stream?level=info&q=x&filter="+url.QueryEscape(`level == "error"`)))
+	if f := logs.filter; f == nil || f.FilterSQL == "" || f.Level != "" || f.MessageContains != "" {
+		t.Errorf("filter = %+v, want only the expression", f)
+	}
+
+	rec := httptest.NewRecorder()
+	h.StreamLogs(rec, signedIn(ctx, "/logs/stream?filter=nonsense"))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, body = %q", rec.Code, rec.Body)
+	}
+}
+
+func TestStreamStopsOnAFilterStorageRefuses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	rec := httptest.NewRecorder()
+	h := NewHandler(nil, &brokenLogStorage{err: storage.ErrFilter}, nil, "csrf")
+	h.StreamLogs(rec, signedIn(ctx, "/logs/stream?filter="+url.QueryEscape(`level == "error"`)))
+	if ctx.Err() != nil || !strings.Contains(rec.Body.String(), "event: close") {
+		t.Errorf("body = %q", rec.Body)
 	}
 }

@@ -192,21 +192,7 @@ func parseLogFilter(q url.Values) (*storage.LogFilter, error) {
 
 	// A filter expression takes precedence over the single filters.
 	if expr := q.Get("filter"); expr != "" {
-		if len(expr) > maxFilterLength {
-			return nil, fmt.Errorf("filter too long (max %d chars)", maxFilterLength)
-		}
-		parsed, err := query.NewQueryDSL(query.DefaultFields).Parse(expr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid filter: %w", err)
-		}
-		built, err := query.NewSQLBuilder(query.DefaultFields).Build(parsed)
-		if err != nil {
-			return nil, fmt.Errorf("filter error: %w", err)
-		}
-		filter.FilterExpr = expr
-		filter.FilterSQL = built.SQL
-		filter.FilterArgs = built.Args
-		return filter, nil
+		return filter, setExpression(filter, expr)
 	}
 
 	filter.SearchMode = searchMode(q)
@@ -215,6 +201,26 @@ func parseLogFilter(q url.Values) (*storage.LogFilter, error) {
 	filter.Source = q.Get("source")
 	filter.MessageContains = q.Get("q")
 	return filter, nil
+}
+
+// setExpression puts the filter expression into the filter. Its errors can be
+// shown to the user.
+func setExpression(filter *storage.LogFilter, expr string) error {
+	if len(expr) > maxFilterLength {
+		return fmt.Errorf("filter too long (max %d chars)", maxFilterLength)
+	}
+	parsed, err := query.NewQueryDSL(query.DefaultFields).Parse(expr)
+	if err != nil {
+		return fmt.Errorf("invalid filter: %w", err)
+	}
+	built, err := query.NewSQLBuilder(query.DefaultFields).Build(parsed)
+	if err != nil {
+		return fmt.Errorf("filter error: %w", err)
+	}
+	filter.FilterExpr = expr
+	filter.FilterSQL = built.SQL
+	filter.FilterArgs = built.Args
+	return nil
 }
 
 // searchMode reads how the search text of a request is to be matched.
@@ -615,14 +621,21 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 	// Build base filter
 	projectID := q.Get("project_id")
 	baseFilter := &storage.LogFilter{
-		Level:           strings.ToLower(q.Get("level")),
-		Type:            strings.ToLower(q.Get("type")),
-		Source:          q.Get("source"),
-		MessageContains: q.Get("q"),
-		SearchMode:      searchMode(q),
-		Limit:           100,
-		OrderBy:         "timestamp",
-		OrderDesc:       false, // ASC for streaming
+		Limit:     100,
+		OrderBy:   "timestamp",
+		OrderDesc: false, // ASC for streaming
+	}
+	if expr := q.Get("filter"); expr != "" {
+		if err := setExpression(baseFilter, expr); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	} else {
+		baseFilter.Level = strings.ToLower(q.Get("level"))
+		baseFilter.Type = strings.ToLower(q.Get("type"))
+		baseFilter.Source = q.Get("source")
+		baseFilter.MessageContains = q.Get("q")
+		baseFilter.SearchMode = searchMode(q)
 	}
 
 	// Apply project access filtering
@@ -729,6 +742,12 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				log.Printf("streaming logs query error: %v", err)
 				if errors.Is(err, storage.ErrQueryTooLarge) {
 					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"query needs too much memory, choose a shorter time range\"}\n\n")
+					flusher.Flush()
+					return
+				}
+				// The same filter would be refused again every second.
+				if errors.Is(err, storage.ErrFilter) {
+					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"%s\"}\n\n", storage.ErrFilter)
 					flusher.Flush()
 					return
 				}
