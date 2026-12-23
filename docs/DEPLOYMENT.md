@@ -513,6 +513,8 @@ Example response:
 
 ## Upgrading
 
+**Project assignment requirement:** Non-admin accounts must be assigned to at least one project to view logs and project data.
+
 ### Binary Upgrade
 
 ```bash

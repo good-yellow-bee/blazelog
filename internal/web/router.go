@@ -58,7 +58,7 @@ func (s *Server) Routes() chi.Router {
 
 	// Protected routes
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.RequireSession(s.sessions))
+		r.Use(middleware.RequireSession(s.sessions, s.storage))
 
 		r.Get("/", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/dashboard", http.StatusFound)

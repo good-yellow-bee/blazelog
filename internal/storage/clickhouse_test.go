@@ -60,6 +60,108 @@ func TestLogFilter_TimeRange(t *testing.T) {
 	}
 }
 
+func TestClickHouseBuildProjectFilter(t *testing.T) {
+	repo := &clickhouseLogRepo{}
+
+	tests := []struct {
+		name      string
+		filter    *LogFilter
+		wantSQL   string
+		wantCount int
+	}{
+		{
+			name:      "admin unrestricted nil ProjectIDs",
+			filter:    &LogFilter{},
+			wantSQL:   "",
+			wantCount: 0,
+		},
+		{
+			name:      "single project filter",
+			filter:    &LogFilter{ProjectID: "proj-a"},
+			wantSQL:   "project_id = ?",
+			wantCount: 1,
+		},
+		{
+			name:      "assigned projects without unassigned",
+			filter:    &LogFilter{ProjectIDs: []string{"proj-a", "proj-b"}, IncludeUnassigned: false},
+			wantSQL:   "(project_id IN (?, ?))",
+			wantCount: 2,
+		},
+		{
+			name:      "non-nil empty project list returns false predicate",
+			filter:    &LogFilter{ProjectIDs: []string{}, IncludeUnassigned: false},
+			wantSQL:   "1 = 0",
+			wantCount: 0,
+		},
+		{
+			name:      "include unassigned only",
+			filter:    &LogFilter{ProjectIDs: []string{}, IncludeUnassigned: true},
+			wantSQL:   "(project_id = '')",
+			wantCount: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotSQL, gotArgs := repo.buildProjectFilter(tt.filter)
+			if gotSQL != tt.wantSQL {
+				t.Errorf("buildProjectFilter SQL = %q, want %q", gotSQL, tt.wantSQL)
+			}
+			if len(gotArgs) != tt.wantCount {
+				t.Errorf("buildProjectFilter args len = %d, want %d", len(gotArgs), tt.wantCount)
+			}
+		})
+	}
+}
+
+func TestClickHouseBuildAggregationProjectFilter(t *testing.T) {
+	repo := &clickhouseLogRepo{}
+
+	tests := []struct {
+		name      string
+		filter    *AggregationFilter
+		wantSQL   string
+		wantCount int
+	}{
+		{
+			name:      "admin unrestricted nil ProjectIDs",
+			filter:    &AggregationFilter{},
+			wantSQL:   "",
+			wantCount: 0,
+		},
+		{
+			name:      "single project filter",
+			filter:    &AggregationFilter{ProjectID: "proj-a"},
+			wantSQL:   "project_id = ?",
+			wantCount: 1,
+		},
+		{
+			name:      "assigned projects without unassigned",
+			filter:    &AggregationFilter{ProjectIDs: []string{"proj-a"}, IncludeUnassigned: false},
+			wantSQL:   "(project_id IN (?))",
+			wantCount: 1,
+		},
+		{
+			name:      "non-nil empty project list returns false predicate",
+			filter:    &AggregationFilter{ProjectIDs: []string{}, IncludeUnassigned: false},
+			wantSQL:   "1 = 0",
+			wantCount: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotSQL, gotArgs := repo.buildAggregationProjectFilter(tt.filter)
+			if gotSQL != tt.wantSQL {
+				t.Errorf("buildAggregationProjectFilter SQL = %q, want %q", gotSQL, tt.wantSQL)
+			}
+			if len(gotArgs) != tt.wantCount {
+				t.Errorf("buildAggregationProjectFilter args len = %d, want %d", len(gotArgs), tt.wantCount)
+			}
+		})
+	}
+}
+
 // LogBuffer unit tests
 
 func TestLogBuffer_AddBatch(t *testing.T) {

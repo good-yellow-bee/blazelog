@@ -1,17 +1,21 @@
 package middleware
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
 )
 
 func TestRequireSession_NoSession(t *testing.T) {
 	store := session.NewStore(time.Hour)
-	mw := RequireSession(store)
+	mw := RequireSession(store, nil)
 
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("handler should not be called")
@@ -34,7 +38,7 @@ func TestRequireSession_ValidSession(t *testing.T) {
 	store := session.NewStore(time.Hour)
 	sess, _ := store.Create("user-1", "admin", "admin")
 
-	mw := RequireSession(store)
+	mw := RequireSession(store, nil)
 
 	called := false
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +104,7 @@ func TestRequireRole_Hierarchy(t *testing.T) {
 			sess, _ := store.Create("user-1", "test", tt.userRole)
 
 			// First apply RequireSession to add session to context
-			sessionMW := RequireSession(store)
+			sessionMW := RequireSession(store, nil)
 			roleMW := RequireRole(store, tt.requiredRole)
 
 			called := false
@@ -162,4 +166,95 @@ func TestHasRole(t *testing.T) {
 			}
 		})
 	}
+}
+
+type mockSessionUserRepo struct {
+	users map[string]*models.User
+	err   error
+}
+
+func (m *mockSessionUserRepo) Create(ctx context.Context, user *models.User) error { return nil }
+func (m *mockSessionUserRepo) GetByID(ctx context.Context, id string) (*models.User, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.users[id], nil
+}
+func (m *mockSessionUserRepo) GetByUsername(ctx context.Context, username string) (*models.User, error) {
+	return nil, nil
+}
+func (m *mockSessionUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
+	return nil, nil
+}
+func (m *mockSessionUserRepo) Update(ctx context.Context, user *models.User) error { return nil }
+func (m *mockSessionUserRepo) Delete(ctx context.Context, id string) error         { return nil }
+func (m *mockSessionUserRepo) List(ctx context.Context) ([]*models.User, error)    { return nil, nil }
+func (m *mockSessionUserRepo) Count(ctx context.Context) (int64, error)            { return 0, nil }
+
+type mockSessionStorage struct {
+	users *mockSessionUserRepo
+}
+
+func (m *mockSessionStorage) Open() error                                  { return nil }
+func (m *mockSessionStorage) Close() error                                 { return nil }
+func (m *mockSessionStorage) Migrate() error                               { return nil }
+func (m *mockSessionStorage) EnsureAdminUser() error                       { return nil }
+func (m *mockSessionStorage) Users() storage.UserRepository                { return m.users }
+func (m *mockSessionStorage) Projects() storage.ProjectRepository          { return nil }
+func (m *mockSessionStorage) Alerts() storage.AlertRepository              { return nil }
+func (m *mockSessionStorage) Connections() storage.ConnectionRepository    { return nil }
+func (m *mockSessionStorage) Tokens() storage.TokenRepository              { return nil }
+func (m *mockSessionStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
+
+func TestRequireSession_AccountValidation(t *testing.T) {
+	store := session.NewStore(time.Hour)
+	t.Cleanup(func() { store.Close() })
+
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	t.Run("storage error returns 500", func(t *testing.T) {
+		sess, _ := store.Create("u-1", "alice", "admin")
+		db := &mockSessionStorage{users: &mockSessionUserRepo{err: errors.New("db down")}}
+		req := httptest.NewRequest("GET", "/dashboard", nil)
+		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
+		rec := httptest.NewRecorder()
+		RequireSession(store, db)(okHandler).ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("status = %d, want 500", rec.Code)
+		}
+	})
+
+	t.Run("deleted account redirects to login and removes session", func(t *testing.T) {
+		sess, _ := store.Create("u-del", "alice", "admin")
+		db := &mockSessionStorage{users: &mockSessionUserRepo{users: map[string]*models.User{}}}
+		req := httptest.NewRequest("GET", "/dashboard", nil)
+		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
+		rec := httptest.NewRecorder()
+		RequireSession(store, db)(okHandler).ServeHTTP(rec, req)
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
+			t.Errorf("status=%d location=%q, want 302 /login", rec.Code, rec.Header().Get("Location"))
+		}
+		if _, ok := store.Get(sess.ID); ok {
+			t.Error("expected session to be deleted")
+		}
+	})
+
+	t.Run("role change redirects to login and removes session", func(t *testing.T) {
+		sess, _ := store.Create("u-role", "alice", "admin")
+		db := &mockSessionStorage{users: &mockSessionUserRepo{users: map[string]*models.User{
+			"u-role": {ID: "u-role", Username: "alice", Role: models.RoleViewer},
+		}}}
+		req := httptest.NewRequest("GET", "/dashboard", nil)
+		req.AddCookie(&http.Cookie{Name: "session_id", Value: sess.ID})
+		rec := httptest.NewRecorder()
+		RequireSession(store, db)(okHandler).ServeHTTP(rec, req)
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
+			t.Errorf("status=%d location=%q, want 302 /login", rec.Code, rec.Header().Get("Location"))
+		}
+		if _, ok := store.Get(sess.ID); ok {
+			t.Error("expected session to be deleted")
+		}
+	})
 }

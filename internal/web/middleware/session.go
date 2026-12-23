@@ -2,13 +2,16 @@ package middleware
 
 import (
 	"context"
+	"log"
 	"net/http"
 
+	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/handlers"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
 )
 
-func RequireSession(store *session.Store) func(http.Handler) http.Handler {
+func RequireSession(store *session.Store, db storage.Storage) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cookie, err := r.Cookie("session_id")
@@ -28,6 +31,27 @@ func RequireSession(store *session.Store) func(http.Handler) http.Handler {
 				})
 				http.Redirect(w, r, "/login", http.StatusFound)
 				return
+			}
+
+			if db != nil && db.Users() != nil {
+				user, err := db.Users().GetByID(r.Context(), sess.UserID)
+				if err != nil {
+					log.Printf("session user lookup failed for %s: %v", sess.UserID, err)
+					http.Error(w, "internal server error", http.StatusInternalServerError)
+					return
+				}
+				if user == nil || user.Role != models.Role(sess.Role) {
+					store.Delete(cookie.Value)
+					http.SetCookie(w, &http.Cookie{
+						Name:     "session_id",
+						Value:    "",
+						Path:     "/",
+						MaxAge:   -1,
+						HttpOnly: true,
+					})
+					http.Redirect(w, r, "/login", http.StatusFound)
+					return
+				}
 			}
 
 			// Add session to context
