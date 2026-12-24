@@ -250,32 +250,44 @@ func TestSignInNameIsMaskedInAccessLinesTheParserRejects(t *testing.T) {
 
 func TestSignInNameIsMaskedInTheTextOfACustomFormat(t *testing.T) {
 	for name, test := range map[string]struct {
-		cfg        parser.CustomParserConfig
-		line, want string
+		cfg                 parser.CustomParserConfig
+		line, want, message string
 	}{
 		"regex": {
 			parser.CustomParserConfig{Pattern: `^user=(?P<remote_user>\S+) (?P<msg>.*)$`, MessageField: "msg"},
-			"user=jsmith opened /home", "user=[name] opened /home",
+			"user=jsmith opened /home", "user=[name] opened /home", "opened /home",
 		},
 		"message holds the name": {
 			parser.CustomParserConfig{Pattern: `^(?P<msg>as (?P<remote_user>\S+): .*)$`, MessageField: "msg"},
-			"as jsmith: saved", "as [name]: saved",
+			"as jsmith: saved", "as [name]: saved", "as [name]: saved",
 		},
 		"nobody signed in": {
 			parser.CustomParserConfig{Pattern: `^user=(?P<remote_user>\S+) .*$`},
-			"user=- opened /home", "user=- opened /home",
+			"user=- opened /home", "user=- opened /home", "",
 		},
 		"nested json": {
 			parser.CustomParserConfig{JSONMode: true},
-			`{"ctx":{"remote_user":"jsmith"}}`, `{"ctx":{"remote_user":"[name]"}}`,
+			`{"ctx":{"remote_user":"jsmith"}}`, `{"ctx":{"remote_user":"[name]"}}`, "",
 		},
 		"json over several lines": {
 			parser.CustomParserConfig{JSONMode: true},
-			"{\n\"remote_user\": \"jsmith\"\n}", "{\n\"remote_user\": \"[name]\"\n}",
+			"{\n\"remote_user\": \"jsmith\"\n}", "{\n\"remote_user\": \"[name]\"\n}", "{",
 		},
 		"json": {
 			parser.CustomParserConfig{JSONMode: true, MessageField: "msg"},
-			`{"remote_user" : "j\"smith","msg":"saved"}`, `{"remote_user" : "[name]","msg":"saved"}`,
+			`{"remote_user" : "j\"smith","msg":"saved"}`, `{"remote_user" : "[name]","msg":"saved"}`, "saved",
+		},
+		"several lines": {
+			parser.CustomParserConfig{Pattern: `^user=(?P<remote_user>\S+) (?P<msg>.*)$`, MessageField: "msg"},
+			"user=jsmith failed\n  at save()", "user=[name] failed\n  at save()", "failed",
+		},
+		"time that cannot be read": {
+			parser.CustomParserConfig{Pattern: `^(?P<timestamp>\S+) user=(?P<remote_user>\S+) .*$`},
+			"yesterday user=jsmith saved", "yesterday user=[name] saved", "yesterday user=[name] saved",
+		},
+		"number in json": {
+			parser.CustomParserConfig{JSONMode: true, MessageField: "msg"},
+			`{"remote_user":900142,"msg":"saved"}`, `{"remote_user":"[name]","msg":"saved"}`, "saved",
 		},
 	} {
 		test.cfg.Name = "own"
@@ -284,14 +296,14 @@ func TestSignInNameIsMaskedInTheTextOfACustomFormat(t *testing.T) {
 			t.Fatal(err)
 		}
 		e := newJoiner(p, privacy.Default()).entry(&openEntry{lines: []string{test.line}}).entry
-		if strings.Contains(fmt.Sprint(e.Fields), "smith") {
+		if strings.Contains(fmt.Sprint(e.Fields), "smith") || strings.Contains(fmt.Sprint(e.Fields), "900142") {
 			t.Errorf("%s: fields = %v", name, e.Fields)
 		}
 		if e.Raw != test.want {
 			t.Errorf("%s: raw = %q, want %q", name, e.Raw, test.want)
 		}
-		if strings.Contains(e.Message, "smith") {
-			t.Errorf("%s: message = %q", name, e.Message)
+		if e.Message != test.message {
+			t.Errorf("%s: message = %q, want %q", name, e.Message, test.message)
 		}
 	}
 }

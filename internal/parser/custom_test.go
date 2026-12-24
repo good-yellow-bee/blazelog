@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -295,6 +296,7 @@ func TestCustomParser_Multiline(t *testing.T) {
 	cfg := CustomParserConfig{
 		Name:         "multiline",
 		Pattern:      `^(?P<timestamp>\d{4}-\d{2}-\d{2}) (?P<level>\w+) (?P<message>.*)$`,
+		TimestampFormat: "2006-01-02",
 		StartPattern: `^\d{4}-\d{2}-\d{2}`,
 		LevelField:   "level",
 		MessageField: "message",
@@ -446,6 +448,35 @@ func TestCustomParser_DefaultLevel(t *testing.T) {
 		entry, err := p.Parse(`{}`)
 		if err != nil || entry.Level != want {
 			t.Errorf("%q: %v, %v, want %s", configured, entry, err, want)
+		}
+	}
+}
+
+// Like the built-in formats, a format of the user rejects a time it cannot read.
+func TestCustomParser_UnreadableTime(t *testing.T) {
+	for name, test := range map[string]struct {
+		cfg       CustomParserConfig
+		bad, none string
+	}{
+		"regex": {
+			CustomParserConfig{Pattern: `^(?:at=(?P<timestamp>\S+) )?(?P<message>.*)$`},
+			"at=yesterday saved", "saved",
+		},
+		"json": {
+			CustomParserConfig{JSONMode: true},
+			`{"timestamp":"yesterday"}`, `{"timestamp":""}`,
+		},
+	} {
+		test.cfg.Name = "own"
+		p, err := NewCustomParser(&test.cfg, DefaultParserOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entry, err := p.Parse(test.bad); !errors.Is(err, ErrInvalidFormat) {
+			t.Errorf("%s: %q: %+v, %v", name, test.bad, entry, err)
+		}
+		if _, err := p.Parse(test.none); err != nil {
+			t.Errorf("%s: %q without a time: %v", name, test.none, err)
 		}
 	}
 }
