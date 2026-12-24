@@ -47,9 +47,9 @@ sources:
     # project_id: ""  # needed for each source when the agent has several projects
 
   # More examples. A missing file is waited for.
-  # - name: "magento-system"
+  # - name: "magento"
   #   type: "magento"
-  #   path: "/var/www/html/var/log/system.log"
+  #   path: "/var/www/html/var/log/*.log"  # exception.log, system.log, cron.log and the rest
   # - name: "prestashop"
   #   type: "prestashop"
   #   path: "/var/www/prestashop/var/logs/prod.log"

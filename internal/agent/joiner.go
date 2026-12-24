@@ -38,10 +38,12 @@ type joiner struct {
 }
 
 type openEntry struct {
-	lines []string
-	bytes int
-	cut   int64
-	last  tailer.Line
+	// origin sees every line, also those left out of lines.
+	origin parser.Origin
+	lines  []string
+	bytes  int
+	cut    int64
+	last   tailer.Line
 }
 
 type joined struct {
@@ -101,6 +103,7 @@ func (j *joiner) add(line *tailer.Line) []joined {
 func (o *openEntry) add(text string, line *tailer.Line) {
 	o.last = *line
 	o.cut += line.Cut
+	o.origin.Add(text, line.Cut > 0)
 	if o.bytes > MaxEntryBytes {
 		o.cut += int64(len(text)) + 1
 		return
@@ -155,6 +158,9 @@ func (j *joiner) entry(open *openEntry) joined {
 		}
 	}
 	entry.Raw = raw
+	if wasCut {
+		open.origin.Apply(entry)
+	}
 	if j.masker != nil {
 		// Only the format knows where in its lines the sign-in name stands.
 		if own, ok := j.parser.(parser.SignInMasker); ok {

@@ -417,6 +417,85 @@ func setOrigin(entry *models.LogEntry, exception interface{}) {
 	}
 }
 
+const (
+	originMark = `"exception":"[object] (`
+	// Origin skips a longer class and looks for the place only that far from the end of a line.
+	maxClassBytes = 512
+	maxPlaceBytes = 4096
+)
+
+var originPlace = regexp.MustCompile(`^.* at ([^\n]+):(\d+)\)$`)
+
+// Origin follows the lines of one Monolog entry, those it has no room for too, and keeps class,
+// file and line of the outer exception. Magento writes them behind the whole trace.
+type Origin struct {
+	class, file string
+	line        int
+	done        bool
+}
+
+// Add takes the next line. cut says that the end of the line is missing.
+func (o *Origin) Add(text string, cut bool) {
+	if o.done {
+		return
+	}
+	if o.class == "" {
+		_, after, found := strings.Cut(text, originMark)
+		if !found {
+			return
+		}
+		class, rest, found := strings.Cut(after, "(code: ")
+		if !found || len(class) > maxClassBytes {
+			return
+		}
+		o.class, text = unescapeJSON(class), rest
+	} else if strings.HasPrefix(text, "[stacktrace]") || strings.HasPrefix(text, "[previous exception]") {
+		o.done = true
+		return
+	}
+	// Only the line that ends the exception names its place.
+	o.file, o.line = "", 0
+	// A quote of the message is escaped, so this one closes the exception.
+	if end := strings.Index(text, `)"`); end >= 0 {
+		text, o.done = text[:end+1], true
+	} else if cut {
+		return
+	}
+	if previous := monolog1Prev.FindStringSubmatchIndex(text); previous != nil {
+		text, o.done = text[:previous[2]]+")", true
+	}
+	m := originPlace.FindStringSubmatch(text[max(0, len(text)-maxPlaceBytes):])
+	if m == nil {
+		return
+	}
+	if number, err := strconv.Atoi(m[2]); err == nil {
+		o.file, o.line = unescapeJSON(m[1]), number
+	}
+}
+
+// Apply stores what was found on an entry of a Monolog format.
+func (o *Origin) Apply(entry *models.LogEntry) {
+	if _, monolog := entry.GetField("channel"); !monolog || o.class == "" {
+		return
+	}
+	entry.SetField("is_exception", true)
+	entry.SetField("exception_class", o.class)
+	// Without its end, the last line may be one of the message.
+	if o.done && o.file != "" {
+		entry.SetField("exception_file", o.file)
+		entry.SetField("exception_line", o.line)
+	}
+}
+
+// unescapeJSON reads a part of a JSON string. A part that is none is kept as it is written.
+func unescapeJSON(part string) string {
+	var whole string
+	if json.Unmarshal([]byte(`"`+part+`"`), &whole) != nil {
+		return strings.Clone(part)
+	}
+	return whole
+}
+
 // Name returns the parser name.
 func (p *monologParser) Name() string { return p.name }
 
