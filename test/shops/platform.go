@@ -166,7 +166,7 @@ func loadPlatform(dir string) (*platform, error) {
 	return p, nil
 }
 
-// validateLevels finds a misspelt level name, which would fail every entry of its kind.
+// validateLevels finds a misspelled level name, which would fail every entry of its kind.
 func (p *platform) validateLevels() error {
 	known := []models.LogLevel{models.LevelDebug, models.LevelInfo, models.LevelWarning, models.LevelError, models.LevelFatal, models.LevelUnknown}
 	bad := func(level string) bool { return !slices.Contains(known, models.LogLevel(level)) }
