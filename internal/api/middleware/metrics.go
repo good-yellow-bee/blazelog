@@ -20,6 +20,9 @@ func (w *metricsWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// Unwrap lets http.ResponseController reach the connection.
+func (w *metricsWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // Flush passes on http.Flusher, which streaming handlers need.
 func (w *metricsWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {

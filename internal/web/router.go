@@ -13,7 +13,8 @@ import (
 	"github.com/gorilla/csrf"
 )
 
-func (s *Server) Routes() chi.Router {
+// Routes returns the web UI routes; stream wraps the live log stream.
+func (s *Server) Routes(stream ...func(http.Handler) http.Handler) chi.Router {
 	r := chi.NewRouter()
 
 	// Redirect trailing slashes (preserving query string)
@@ -91,7 +92,7 @@ func (s *Server) Routes() chi.Router {
 		r.Get("/logs/data", s.handler.GetLogsData)
 		r.Get("/logs/projects", s.handler.GetProjects)
 		r.Get("/logs/export", s.handler.ExportLogs)
-		r.Get("/logs/stream", s.handler.StreamLogs)
+		r.With(stream...).Get("/logs/stream", s.handler.StreamLogs)
 		r.Get("/logs/{id}/context", s.handler.Context)
 
 		// Settings routes

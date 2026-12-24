@@ -832,6 +832,9 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 				if h.store.Users() != nil {
 					user, userErr := h.store.Users().GetByID(ctx, userID)
 					if userErr != nil {
+						if ctx.Err() != nil {
+							return
+						}
 						log.Printf("stream user lookup error: %v", userErr)
 						sse.SendEvent("close", `{"reason":"access_error"}`)
 						return
@@ -846,6 +849,9 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 				}
 				access, accErr := middleware.GetProjectAccess(ctx, userID, role, h.store)
 				if accErr != nil {
+					if ctx.Err() != nil {
+						return
+					}
 					log.Printf("stream project access error: %v", accErr)
 					sse.SendEvent("close", `{"reason":"access_error"}`)
 					return
@@ -869,6 +875,9 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 				}
 				log.Printf("stream query error: %v", err)
 				if !errors.Is(err, storage.ErrQueryTooLarge) && !storage.Reachable(ctx, h.logStorage) {
+					if ctx.Err() != nil { // the ping was cut off, not refused
+						return
+					}
 					sse.SendEvent("close", `{"reason":"storage_unreachable"}`)
 					return
 				}

@@ -705,6 +705,9 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				if h.storage.Users() != nil {
 					user, userErr := h.storage.Users().GetByID(ctx, sess.UserID)
 					if userErr != nil {
+						if ctx.Err() != nil {
+							return
+						}
 						log.Printf("streaming logs user lookup error: %v", userErr)
 						fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"access_error\"}\n\n")
 						flusher.Flush()
@@ -718,6 +721,9 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				}
 				access, accErr := middleware.GetProjectAccess(ctx, sess.UserID, role, h.storage)
 				if accErr != nil {
+					if ctx.Err() != nil {
+						return
+					}
 					log.Printf("streaming logs project access error: %v", accErr)
 					fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"access_error\"}\n\n")
 					flusher.Flush()
@@ -751,6 +757,9 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if !storage.Reachable(ctx, h.logStorage) {
+					if ctx.Err() != nil { // the ping was cut off, not refused
+						return
+					}
 					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"%s\"}\n\n", logStorageUnreachable)
 					flusher.Flush()
 					return

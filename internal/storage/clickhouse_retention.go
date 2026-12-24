@@ -279,9 +279,14 @@ func (r *clickhouseLogRepo) refuseWhileChanging(ctx context.Context, only string
 // deleteAndRebuildSummaries deletes the entries matching where and reports how many. The summaries
 // are recounted without them first, so after an error the entries are still there to find, and
 // repeating the call corrects both.
-func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where string, args []any, prepare func(context.Context) error) (int64, error) {
+func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where string, args []any, prepare func(context.Context) error) (deleted int64, err error) {
 	ctx, done := r.interruptible(ctx)
 	defer done()
+	defer func() {
+		if errors.Is(err, context.Canceled) && r.stopping.Err() != nil {
+			err = fmt.Errorf("the server's stop interrupted the deletion, repeat the request to finish it: %w", err)
+		}
+	}()
 
 	if err := r.refuseWhileChanging(ctx, "%MATERIALIZE INDEX idx_message_lower%", ErrIndexBuilding); err != nil {
 		return 0, err
