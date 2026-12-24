@@ -181,7 +181,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
-// endAtStop ends a log stream when the server stops: the client sees a normal end and reconnects.
+// endAtStop ends a log stream when the server stops: the client sees a normal end.
 func (s *Server) endAtStop(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
