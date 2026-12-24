@@ -54,6 +54,10 @@ func TestCutEntryKeepsTheOuterException(t *testing.T) {
 			"failed at /srv/no.php:1)\nand then at /srv/a.php:5)\n[stacktrace]\n#0 {main}\n\"} []\n", "Boom", "/srv/a.php", 5},
 		"previous exception of Monolog 1": {originStart + frames(1000) + header +
 			`one at /srv/a.php:5, Inner(code: 0): x at /srv/b.php:6)"} []` + "\n", "Boom", "/srv/a.php", 5},
+		"at in the message": {originStart + frames(1000) + header +
+			`error at line 1, query was: x at /srv/a.php:5)"} []` + "\n", "Boom", "/srv/a.php", 5},
+		"the exception has no end": {originStart + frames(1000) + header +
+			"failed at /srv/no.php:1)\nand more\n", "Boom", nil, nil},
 		"the end of the line is left out": {originStart + frames(1000) + header + "at /srv/no.php:1)\n" + long +
 			" at /srv/a.php:5)\n[stacktrace]\n#0 {main}\n\"} []\n", "Boom", nil, nil},
 	} {
@@ -87,7 +91,7 @@ func TestRestartInTheMiddleOfALongEntry(t *testing.T) {
 	path := filepath.Join(dir, "x.log")
 	entry := magentoEntry(3000)
 	half := strings.Index(entry, `{"exception"`) + 100
-	if err := os.WriteFile(path, []byte(entry[:half]), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(originStart+"before\n"+entry[:half]), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	start := func() *Collector {
@@ -106,15 +110,23 @@ func TestRestartInTheMiddleOfALongEntry(t *testing.T) {
 		return c
 	}
 
+	// The first run stops after the entry before the long one, whose start it has read.
 	first := start()
 	select {
 	case e := <-first.Entries():
-		t.Fatalf("an entry before its end: %.80s", e.Raw)
-	case <-time.After(entryQuiet / 3):
+		store, err := position.Open(filepath.Join(dir, "positions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Commit(*e.Position); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no first entry")
 	}
 	first.Stop()
-	for range first.Entries() {
-		t.Fatal("an entry at the stop")
+	for e := range first.Entries() {
+		t.Fatalf("an entry before its end: %.80s", e.Raw)
 	}
 
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)

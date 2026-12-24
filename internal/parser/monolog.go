@@ -419,12 +419,12 @@ func setOrigin(entry *models.LogEntry, exception interface{}) {
 
 const (
 	originMark = `"exception":"[object] (`
-	// An exception whose class or place is longer than this is not read by Origin.
+	// Origin reads no longer class, and no file of a longer place.
 	maxClassBytes = 512
 	maxPlaceBytes = 4096
 )
 
-var originPlace = regexp.MustCompile(` at ([^\n]+):(\d+)\)$`)
+var originPlace = regexp.MustCompile(`^.* at ([^\n]+):(\d+)\)$`)
 
 // Origin follows the lines of one Monolog entry, those it has no room for too, and keeps class,
 // file and line of the outer exception. Magento writes them behind the whole trace.
@@ -453,11 +453,12 @@ func (o *Origin) Add(text string, cut bool) {
 		o.done = true
 		return
 	}
+	// Only the line that ends the exception names its place.
+	o.file, o.line = "", 0
 	// A quote of the message is escaped, so this one closes the exception.
 	if end := strings.Index(text, `)"`); end >= 0 {
 		text, o.done = text[:end+1], true
 	} else if cut {
-		o.file, o.line = "", 0 // what an earlier line of the message named is not the place
 		return
 	}
 	if previous := monolog1Prev.FindStringSubmatchIndex(text); previous != nil {
@@ -479,7 +480,8 @@ func (o *Origin) Apply(entry *models.LogEntry) {
 	}
 	entry.SetField("is_exception", true)
 	entry.SetField("exception_class", o.class)
-	if o.file != "" {
+	// Without its end, the last line may be one of the message.
+	if o.done && o.file != "" {
 		entry.SetField("exception_file", o.file)
 		entry.SetField("exception_line", o.line)
 	}

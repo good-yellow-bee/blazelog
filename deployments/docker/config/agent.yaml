@@ -29,7 +29,7 @@ sources:
   # More examples. A missing file is waited for.
   # - name: "magento"
   #   type: "magento"
-  #   path: "/var/log/app/*.log"  # Magento's var/log: exception.log, system.log, cron.log and the rest
+  #   path: "/var/log/app/*.log"  # with Magento's var/log as BLAZELOG_LOG_DIR
   # - name: "prestashop"
   #   type: "prestashop"
   #   path: "/var/log/app/prod.log"
