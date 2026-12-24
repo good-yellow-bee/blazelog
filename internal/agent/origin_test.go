@@ -57,7 +57,7 @@ func TestCutEntryKeepsTheOuterException(t *testing.T) {
 		"at in the message": {originStart + frames(1000) + header +
 			`error at line 1, query was: x at /srv/a.php:5)"} []` + "\n", "Boom", "/srv/a.php", 5},
 		"the exception has no end": {originStart + frames(1000) + header +
-			"failed at /srv/no.php:1)\nand more\n", "Boom", nil, nil},
+			"failed\nat /srv/no.php:1)\nand more at /srv/no.php:2)\n", "Boom", nil, nil},
 		"the end of the line is left out": {originStart + frames(1000) + header + "at /srv/no.php:1)\n" + long +
 			" at /srv/a.php:5)\n[stacktrace]\n#0 {main}\n\"} []\n", "Boom", nil, nil},
 	} {

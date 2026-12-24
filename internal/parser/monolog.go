@@ -419,7 +419,7 @@ func setOrigin(entry *models.LogEntry, exception interface{}) {
 
 const (
 	originMark = `"exception":"[object] (`
-	// Origin reads no longer class, and no file of a longer place.
+	// Origin skips a longer class and looks for the place only that far from the end of a line.
 	maxClassBytes = 512
 	maxPlaceBytes = 4096
 )
