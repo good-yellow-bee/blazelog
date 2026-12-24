@@ -196,6 +196,12 @@ func TestFailedErasureCanBeRepeated_Integration(t *testing.T) {
 }
 
 func TestFailingChangeIsNamedToTheOperator_Integration(t *testing.T) {
+	t.Run("logs table", func(t *testing.T) { testFailingChange(t, "") })
+	t.Run("summary table", func(t *testing.T) { testFailingChange(t, "logs_daily_volume_mv") })
+}
+
+// testFailingChange checks a failing change of the logs table, or of the table behind view.
+func testFailingChange(t *testing.T, view string) {
 	ctx := context.Background()
 	s := openEmptyDatabase(t)
 	if err := s.Migrate(); err != nil {
@@ -205,7 +211,15 @@ func TestFailingChangeIsNamedToTheOperator_Integration(t *testing.T) {
 	if err := s.Logs().InsertBatch(ctx, []*LogRecord{entry}); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, s, "ALTER TABLE logs DELETE WHERE throwIf(project_id != '') SETTINGS mutations_sync = 0")
+	table, column := "logs", "project_id"
+	if view != "" {
+		_, quoted, err := innerTableName(ctx, s.db, view)
+		if err != nil || quoted == "" {
+			t.Fatalf("table behind %s = %q, %v", view, quoted, err)
+		}
+		table, column = quoted, "agent_id"
+	}
+	mustExec(t, s, "ALTER TABLE "+table+" DELETE WHERE throwIf("+column+" != '') SETTINGS mutations_sync = 0")
 	deadline := time.Now().Add(time.Minute)
 	for failed := 0; failed == 0; {
 		if err := s.db.QueryRowContext(ctx, "SELECT toInt64(count()) FROM system.mutations WHERE database = currentDatabase() AND latest_fail_reason != ''").Scan(&failed); err != nil {

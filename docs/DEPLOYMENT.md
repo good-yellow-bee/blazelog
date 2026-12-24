@@ -165,7 +165,7 @@ split the load, give each server its own database (`clickhouse.database`).
 
 After a crash the server also waits for the inserts it left running, for which it must be
 able to see them. The ClickHouse user of the Docker install is. If the server's log says
-"cannot see running inserts" or "cannot see whether the search index is being built", run this as a ClickHouse administrator, with the user from
+"cannot see running inserts" or "cannot see whether a change of the logs table is running", run this as a ClickHouse administrator, with the user from
 `clickhouse.username`:
 
 ```sql
