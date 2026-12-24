@@ -217,6 +217,8 @@ func (r *clickhouseLogRepo) collectErasureIDs(ctx context.Context, projectID, te
 	// An insert left behind by a client that went away could add its ids to the next erasure.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mutationTimeout)
 	defer cancel()
+	ctx, done := r.interruptible(ctx)
+	defer done()
 
 	for _, query := range []string{
 		"CREATE TABLE IF NOT EXISTS erasure_ids (id UUID) ENGINE = MergeTree ORDER BY id",

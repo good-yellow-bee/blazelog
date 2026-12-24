@@ -216,7 +216,7 @@ func TestLogBuffer_FailedFlushSaysWhetherEntriesAreLost(t *testing.T) {
 	if got := run(batchOf("1")); !strings.Contains(got, "nothing is lost") || strings.Contains(got, "ERROR") {
 		t.Errorf("entries of an agent that resends: %s", got)
 	}
-	if got := run([]*LogRecord{{Message: "old agent"}}); strings.Contains(got, "nothing is lost") || !strings.Contains(got, "ERROR: 1 entries") {
+	if got := run([]*LogRecord{{Message: "old agent"}}); strings.Contains(got, "nothing is lost") || strings.Contains(got, "stored again") || !strings.Contains(got, "ERROR: 1 entries") {
 		t.Errorf("entries lost at the stop: %s", got)
 	}
 }
