@@ -13,6 +13,10 @@ sources:
     timezone: "Europe/Warsaw"  # the PHP-FPM log names no zone
 ```
 
+PHP-FPM creates its own log for root alone (mode `0600`). Give the agent's user read access, also
+in logrotate (`create 0640 root <group>`), or the agent reports `permission denied` in its log and
+reads nothing from it.
+
 Without `error_log`, PHP writes to the log of the web server: use [`nginx-error`](nginx.md) or
 [`apache-error`](apache.md).
 
@@ -65,6 +69,7 @@ The first of these lines has no time: such entries get the time of reading.
 | PHP Warning, Deprecated | `warning` |
 | PHP Notice, Strict Standards | `info` |
 | PHP-FPM ALERT, ERROR, WARNING, NOTICE, DEBUG | `fatal`, `error`, `warning`, `info`, `debug` |
+| WordPress database error | `error` |
 | own text from `error_log()` | `unknown` in the error log, `info` in PHP-FPM output |
 | PHP-FPM access log | [by HTTP status](README.md#levels-by-http-status) |
 

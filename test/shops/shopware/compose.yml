@@ -1,0 +1,70 @@
+# A throwaway Shopware 6 shop. Started by the driver in test/shops, which sets the variables.
+services:
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: shopware
+      MARIADB_USER: shopware
+      MARIADB_PASSWORD: shopware
+      MARIADB_ROOT_PASSWORD: throwaway
+    command: ["--innodb-buffer-pool-size=128M"]
+    mem_limit: 400m
+    healthcheck: {test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"], interval: 2s, retries: 90}
+
+  shop:
+    image: ${SHOP_IMAGE_TAG:-blz-shopware}:${SHOPWARE_VERSION:?}
+    build:
+      context: .
+      args:
+        SHOPWARE_VERSION: "${SHOPWARE_VERSION:?}"
+        SHOP_BASE_IMAGE: "${SHOP_BASE_IMAGE:-shopware-dist}"
+    depends_on: {db: {condition: service_healthy}}
+    entrypoint: ["/blz/start.sh"]
+    ports: ["127.0.0.1:${SHOP_PORT:?}:8000"]
+    mem_limit: 1200m
+    environment: &shopware
+      TZ: Europe/Warsaw
+      APP_ENV: prod
+      APP_DEBUG: "0"
+      APP_URL: "http://127.0.0.1:${SHOP_PORT:?}"
+      APP_SECRET: throwaway-0123456789abcdef0123456789abcdef
+      INSTANCE_ID: throwaway-blz-shopware
+      DATABASE_URL: "mysql://shopware:shopware@db:3306/shopware"
+      MAILER_DSN: "null://null"
+      SHOPWARE_HTTP_CACHE_ENABLED: "0"
+      SHOPWARE_DISABLE_UPDATE_CHECK: "1"
+      FPM_PM_MAX_CHILDREN: "10"
+      FPM_PM_START_SERVERS: "2"
+      FPM_PM_MIN_SPARE_SERVERS: "1"
+      FPM_PM_MAX_SPARE_SERVERS: "4"
+      PHP_ERROR_REPORTING: "32767"
+      PHP_DISPLAY_ERRORS: "0"
+    volumes: &files
+      - var:/var/www/html/var
+      - custom:/var/www/html/custom
+      - jwt:/var/www/html/config/jwt
+      - logs:/logs
+      - state:/state
+      - .:/blz:ro
+      - ./php.ini:/usr/local/etc/php/conf.d/zz-blz.ini:ro
+      - ./blz_monolog.yaml:/var/www/html/config/packages/prod/blz_monolog.yaml:ro
+      - ./plain.php:/var/www/html/public/blz-plain.php:ro
+
+  cli:
+    profiles: [cli]
+    image: ${SHOP_IMAGE_TAG:-blz-shopware}:${SHOPWARE_VERSION:?}
+    entrypoint: []
+    depends_on: {db: {condition: service_healthy}}
+    environment: *shopware
+    volumes: *files
+
+volumes:
+  var:
+  custom:
+  jwt:
+  logs:
+  state:
+
+networks:
+  default:
+    ipam: {config: [{subnet: "${SHOP_SUBNET:?}"}]}

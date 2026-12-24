@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -44,6 +45,7 @@ type Collector struct {
 	labels     map[string]string
 	lineNumber int64
 
+	badTime  bool // a wrong timestamp_format has been logged
 	unparsed atomic.Uint64
 	cut      atomic.Uint64
 
@@ -165,6 +167,10 @@ func (c *Collector) send(ctx context.Context, done []joined) bool {
 	for _, d := range done {
 		if d.unparsed {
 			c.unparsed.Add(1)
+		}
+		if !c.badTime && errors.Is(d.why, parser.ErrTimestamp) {
+			c.badTime = true
+			log.Printf("[agent] source %s: %v", c.source.Name, d.why)
 		}
 		if d.cut {
 			c.cut.Add(1)

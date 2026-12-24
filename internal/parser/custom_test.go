@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -292,11 +294,12 @@ func TestCustomParser_LevelMapping(t *testing.T) {
 
 func TestCustomParser_Multiline(t *testing.T) {
 	cfg := CustomParserConfig{
-		Name:         "multiline",
-		Pattern:      `^(?P<timestamp>\d{4}-\d{2}-\d{2}) (?P<level>\w+) (?P<message>.*)$`,
-		StartPattern: `^\d{4}-\d{2}-\d{2}`,
-		LevelField:   "level",
-		MessageField: "message",
+		Name:            "multiline",
+		Pattern:         `^(?P<timestamp>\d{4}-\d{2}-\d{2}) (?P<level>\w+) (?P<message>.*)$`,
+		TimestampFormat: "2006-01-02",
+		StartPattern:    `^\d{4}-\d{2}-\d{2}`,
+		LevelField:      "level",
+		MessageField:    "message",
 	}
 
 	parser, _ := NewCustomParser(&cfg, nil)
@@ -377,5 +380,107 @@ func TestRegisterCustomParsers_DuplicateName(t *testing.T) {
 	err := RegisterCustomParsers(registry, configs)
 	if err == nil {
 		t.Error("expected error for duplicate names")
+	}
+}
+
+func TestCustomParser_LevelMappingKeyCase(t *testing.T) {
+	cfg := CustomParserConfig{
+		Name:         "level-case",
+		Pattern:      `^(?P<level>\w+): (?P<message>.*)$`,
+		LevelField:   "level",
+		MessageField: "message",
+		LevelMapping: map[string]string{"Severe": "error"},
+	}
+	p, err := NewCustomParser(&cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := p.Parse("severe: Database error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Level != models.LevelError {
+		t.Errorf("Level = %v, want error", entry.Level)
+	}
+
+	cfg.LevelMapping = map[string]string{"Severe": "error", "SEVERE": "debug"}
+	if _, err := NewCustomParser(&cfg, nil); err == nil {
+		t.Error("one level mapped twice was accepted")
+	}
+}
+
+func TestCustomParser_LevelMappingTarget(t *testing.T) {
+	cfg := &CustomParserConfig{Name: "app", JSONMode: true, LevelField: "level",
+		LevelMapping: map[string]string{"SEVERE": "eror"}}
+	if _, err := NewCustomParser(cfg, nil); err == nil || !strings.Contains(err.Error(), `"eror"`) {
+		t.Errorf("error = %v", err)
+	}
+
+	cfg.LevelMapping = map[string]string{"SEVERE": "Error", "ODD": "warn", "NOISE": "unknown"}
+	p, err := NewCustomParser(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for level, want := range map[string]models.LogLevel{
+		"severe": models.LevelError, "odd": models.LevelWarning, "noise": models.LevelUnknown,
+	} {
+		entry, err := p.Parse(`{"level":"` + level + `"}`)
+		if err != nil || entry.Level != want {
+			t.Errorf("%s: %v, %v, want %s", level, entry, err, want)
+		}
+	}
+}
+
+func TestCustomParser_DefaultLevel(t *testing.T) {
+	cfg := &CustomParserConfig{Name: "app", JSONMode: true, LevelField: "level", DefaultLevel: "eror"}
+	if _, err := NewCustomParser(cfg, nil); err == nil || !strings.Contains(err.Error(), `"eror"`) {
+		t.Errorf("error = %v", err)
+	}
+
+	for configured, want := range map[string]models.LogLevel{
+		"": models.LevelInfo, "Warn": models.LevelWarning, "unknown": models.LevelUnknown,
+	} {
+		cfg.DefaultLevel = configured
+		p, err := NewCustomParser(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := p.Parse(`{}`)
+		if err != nil || entry.Level != want {
+			t.Errorf("%q: %v, %v, want %s", configured, entry, err, want)
+		}
+	}
+}
+
+// Like the built-in formats, a format of the user rejects a time it cannot read.
+func TestCustomParser_UnreadableTime(t *testing.T) {
+	for name, test := range map[string]struct {
+		cfg       CustomParserConfig
+		bad, none string
+	}{
+		"regex": {
+			CustomParserConfig{Pattern: `^(?:at=(?P<timestamp>\S+) )?(?P<message>.*)$`},
+			"at=yesterday saved", "saved",
+		},
+		"json": {
+			CustomParserConfig{JSONMode: true},
+			`{"timestamp":"yesterday"}`, `{"timestamp":""}`,
+		},
+		"json of another type": {
+			CustomParserConfig{JSONMode: true},
+			`{"timestamp":true}`, `{"timestamp":null}`,
+		},
+	} {
+		test.cfg.Name = "own"
+		p, err := NewCustomParser(&test.cfg, DefaultParserOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entry, err := p.Parse(test.bad); !errors.Is(err, ErrInvalidFormat) {
+			t.Errorf("%s: %q: %+v, %v", name, test.bad, entry, err)
+		}
+		if _, err := p.Parse(test.none); err != nil {
+			t.Errorf("%s: %q without a time: %v", name, test.none, err)
+		}
 	}
 }

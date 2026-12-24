@@ -46,7 +46,7 @@ blazelog parse magento /var/www/html/var/log/system.log -o json --limit 5
 
 `-o json` shows every field. Unlike the agent, `parse` masks nothing, reads times without a zone
 as UTC, does not know your own formats, leaves out text it does not understand (`-v` names those
-lines) and stops with an error at a line of 64 KB or more.
+lines) and stops with an error at a line of 16 MB or more.
 
 ## Fields of Every Entry
 

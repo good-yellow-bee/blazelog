@@ -26,6 +26,8 @@ test('no page causes a browser error', async ({ page, request, loginAsAdmin }) =
   };
 
   try {
+    // Without ClickHouse the server answers that it has no log storage.
+    await page.route('**/dashboard/stats?*', (route) => route.fulfill({ json: { total_logs: 0 } }));
     await loginAsAdmin();
     await mockLogs(page, [{ id: '1', timestamp: new Date().toISOString(), level: 'error', message: 'm', http_status: 500 }]);
     for (const [path, buttons] of Object.entries(PAGES)) {

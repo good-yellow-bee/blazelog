@@ -18,17 +18,17 @@ import (
 
 // Mock repositories
 type mockProjectRepository struct {
-	projects         []*models.Project
-	members          []*models.ProjectMember
-	getByIDError     error
-	getByNameError   error
-	createError      error
-	updateError      error
-	deleteError      error
-	listError        error
-	addUserError     error
-	removeUserError  error
-	getMembersError  error
+	projects        []*models.Project
+	members         []*models.ProjectMember
+	getByIDError    error
+	getByNameError  error
+	createError     error
+	updateError     error
+	deleteError     error
+	listError       error
+	addUserError    error
+	removeUserError error
+	getMembersError error
 }
 
 func (m *mockProjectRepository) Create(ctx context.Context, project *models.Project) error {
@@ -163,6 +163,10 @@ func (m *mockUserRepository) Update(ctx context.Context, user *models.User) erro
 	return nil
 }
 
+func (m *mockUserRepository) UpdatePassword(ctx context.Context, id, passwordHash string) error {
+	return nil
+}
+
 func (m *mockUserRepository) Delete(ctx context.Context, id string) error {
 	return nil
 }
@@ -180,17 +184,17 @@ type mockStorage struct {
 	userRepo    *mockUserRepository
 }
 
-func (m *mockStorage) Open() error                        { return nil }
-func (m *mockStorage) Close() error                       { return nil }
-func (m *mockStorage) Migrate() error                     { return nil }
-func (m *mockStorage) EnsureAdminUser() error             { return nil }
-func (m *mockStorage) Users() storage.UserRepository      { return m.userRepo }
-func (m *mockStorage) Projects() storage.ProjectRepository { return m.projectRepo }
-func (m *mockStorage) Alerts() storage.AlertRepository     { return nil }
-func (m *mockStorage) Connections() storage.ConnectionRepository { return nil }
-func (m *mockStorage) Tokens() storage.TokenRepository     { return nil }
+func (m *mockStorage) Open() error                                  { return nil }
+func (m *mockStorage) Close() error                                 { return nil }
+func (m *mockStorage) Migrate() error                               { return nil }
+func (m *mockStorage) EnsureAdminUser() error                       { return nil }
+func (m *mockStorage) Users() storage.UserRepository                { return m.userRepo }
+func (m *mockStorage) Projects() storage.ProjectRepository          { return m.projectRepo }
+func (m *mockStorage) Alerts() storage.AlertRepository              { return nil }
+func (m *mockStorage) Connections() storage.ConnectionRepository    { return nil }
+func (m *mockStorage) Tokens() storage.TokenRepository              { return nil }
 func (m *mockStorage) AlertHistory() storage.AlertHistoryRepository { return nil }
-func (m *mockStorage) Agents() storage.AgentRepository { return nil }
+func (m *mockStorage) Agents() storage.AgentRepository              { return nil }
 
 func newMockStorage() (*mockStorage, *mockProjectRepository, *mockUserRepository) {
 	projectRepo := &mockProjectRepository{}
@@ -618,5 +622,26 @@ func TestRemoveUser_Success(t *testing.T) {
 
 	if rec.Code != http.StatusNoContent {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+}
+
+func TestUpdate_Description(t *testing.T) {
+	for body, want := range map[string]string{`{}`: "Old", `{"description": "New"}`: "New", `{"description": ""}`: ""} {
+		mockStore, mockRepo, _ := newMockStorage()
+		mockRepo.projects = []*models.Project{{ID: "proj-1", Name: "Original", Description: "Old"}}
+
+		req := httptest.NewRequestWithContext(context.Background(), "PUT", "/api/v1/projects/proj-1", strings.NewReader(body))
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", "proj-1")
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		rec := httptest.NewRecorder()
+		NewHandler(mockStore).Update(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", body, rec.Code, rec.Body.String())
+		}
+		if got := mockRepo.projects[0].Description; got != want {
+			t.Errorf("%s: description = %q, want %q", body, got, want)
+		}
 	}
 }

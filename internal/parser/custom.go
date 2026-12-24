@@ -47,6 +47,14 @@ type CustomParser struct {
 	regex      *regexp.Regexp
 	startRegex *regexp.Regexp
 	groupNames map[string]int
+	levels     map[string]models.LogLevel
+}
+
+// parseConfigLevel reads a level named in the configuration.
+func parseConfigLevel(value string) (models.LogLevel, bool) {
+	name := strings.ToLower(strings.TrimSpace(value))
+	level := models.ParseLogLevel(name)
+	return level, level != models.LevelUnknown || name == string(models.LevelUnknown)
 }
 
 // NewCustomParser creates a new custom parser from configuration.
@@ -59,7 +67,33 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 		return nil, fmt.Errorf("pattern is required for regex-based parser %q", cfg.Name)
 	}
 
+	// Levels are matched in capitals, so the configured keys must be too.
+	levels := make(map[string]models.LogLevel, len(cfg.LevelMapping))
+	for key, target := range cfg.LevelMapping {
+		upper := strings.ToUpper(strings.TrimSpace(key))
+		level, ok := parseConfigLevel(target)
+		if !ok {
+			return nil, fmt.Errorf("level_mapping of parser %q maps %q to unknown level %q, want debug, info, warning, error, fatal or unknown",
+				cfg.Name, key, target)
+		}
+		if other, ok := levels[upper]; ok && other != level {
+			return nil, fmt.Errorf("level_mapping of parser %q maps %q twice", cfg.Name, upper)
+		}
+		levels[upper] = level
+	}
+
+	if cfg.DefaultLevel == "" {
+		cfg.DefaultLevel = "info"
+	}
+	level, ok := parseConfigLevel(cfg.DefaultLevel)
+	if !ok {
+		return nil, fmt.Errorf("default_level of parser %q is unknown level %q, want debug, info, warning, error, fatal or unknown",
+			cfg.Name, cfg.DefaultLevel)
+	}
+	cfg.DefaultLevel = string(level)
+
 	p := &CustomParser{
+		levels:     levels,
 		BaseParser: NewBaseParser(opts),
 		config:     cfg,
 		groupNames: make(map[string]int),
@@ -96,9 +130,6 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 	}
 	if cfg.TimestampFormat == "" {
 		cfg.TimestampFormat = time.RFC3339
-	}
-	if cfg.DefaultLevel == "" {
-		cfg.DefaultLevel = "info"
 	}
 
 	return p, nil
@@ -145,6 +176,11 @@ func (p *CustomParser) ParseWithContext(_ context.Context, line string) (*models
 	return p.parseRegex(line)
 }
 
+// timestampError names the setting and nothing of the line, so that it can be logged.
+func (p *CustomParser) timestampError() error {
+	return fmt.Errorf("%w: parser %q: %w", ErrInvalidFormat, p.config.Name, ErrTimestamp)
+}
+
 // parseRegex parses a log line using the configured regex pattern.
 func (p *CustomParser) parseRegex(line string) (*models.LogEntry, error) {
 	if p.regex == nil {
@@ -173,10 +209,12 @@ func (p *CustomParser) parseRegex(line string) (*models.LogEntry, error) {
 
 	// Extract timestamp
 	if tsField := p.config.TimestampField; tsField != "" {
-		if idx, ok := p.groupNames[tsField]; ok && idx < len(matches) {
-			if ts, err := p.parseLocal(p.config.TimestampFormat, matches[idx]); err == nil {
-				entry.Timestamp = ts
+		if idx, ok := p.groupNames[tsField]; ok && idx < len(matches) && matches[idx] != "" {
+			ts, err := p.parseLocal(p.config.TimestampFormat, matches[idx])
+			if err != nil {
+				return nil, p.timestampError()
 			}
+			entry.Timestamp = ts
 		}
 	}
 
@@ -234,12 +272,19 @@ func (p *CustomParser) parseJSON(line string) (*models.LogEntry, error) {
 		if ts, ok := data[tsField]; ok {
 			switch v := ts.(type) {
 			case string:
-				if parsed, err := p.parseLocal(p.config.TimestampFormat, v); err == nil {
+				if v != "" {
+					parsed, err := p.parseLocal(p.config.TimestampFormat, v)
+					if err != nil {
+						return nil, p.timestampError()
+					}
 					entry.Timestamp = parsed
 				}
 			case float64:
 				// Unix timestamp (seconds)
 				entry.Timestamp = time.Unix(int64(v), 0)
+			case nil: // no time, like an empty text
+			default:
+				return nil, ErrInvalidFormat
 			}
 		}
 	}
@@ -269,15 +314,96 @@ func (p *CustomParser) parseJSON(line string) (*models.LogEntry, error) {
 	return entry, nil
 }
 
+// reJSONSignIn finds the key with its value, a text or a numeric login.
+var reJSONSignIn = regexp.MustCompile(`("remote_user"\s*:\s*)(?:"((?:[^"\\]|\\.)*)"|(-?\d[\d.eE+-]*))`)
+
+// SignInMasker is a parser that knows where a line of the user's own format holds the sign-in name.
+type SignInMasker interface {
+	// MaskSignIn replaces it in the raw text, message and fields of the entry parsed from line.
+	MaskSignIn(entry *models.LogEntry, line, with string)
+}
+
+func isSignIn(user string) bool { return user != "" && user != "-" && user != `""` }
+
+// MaskSignIn replaces the text of the remote_user group or JSON key.
+func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
+	if p.config.JSONMode {
+		mask := func(text string) string {
+			return reJSONSignIn.ReplaceAllStringFunc(text, func(pair string) string {
+				m := reJSONSignIn.FindStringSubmatch(pair)
+				if !isSignIn(m[2]) && m[3] == "" {
+					return pair
+				}
+				return m[1] + `"` + with + `"`
+			})
+		}
+		entry.Raw, entry.Message = mask(entry.Raw), mask(entry.Message)
+		maskSignInKeys(entry.Fields, with)
+		// The lines after the first of a JSON spread over several.
+		if trace, ok := entry.Fields["stack_trace"].(string); ok {
+			entry.Fields["stack_trace"] = mask(trace)
+		}
+		return
+	}
+
+	group, ok := p.groupNames["remote_user"]
+	if !ok {
+		return
+	}
+	first, _, _ := strings.Cut(line, "\n")
+	loc := p.regex.FindStringSubmatchIndex(first)
+	if len(loc) == 0 || loc[2*group] < 0 || !isSignIn(line[loc[2*group]:loc[2*group+1]]) {
+		return
+	}
+	start, end := loc[2*group], loc[2*group+1]
+	entry.Raw = entry.Raw[:start] + with + entry.Raw[end:]
+	// The message of a rejected line is the whole first line.
+	if entry.Message == first {
+		entry.Message = first[:start] + with + first[end:]
+	}
+	// Other groups can hold the name too: a message around it, for example.
+	for name, i := range p.groupNames {
+		from, to := loc[2*i], loc[2*i+1]
+		if from < 0 || from > start || end > to {
+			continue
+		}
+		masked := line[from:start] + with + line[end:to]
+		if entry.Fields[name] == line[from:to] {
+			entry.Fields[name] = masked
+		}
+		if name == p.config.MessageField && entry.Message == line[from:to] {
+			entry.Message = masked
+		}
+	}
+}
+
+// maskSignInKeys replaces the sign-in names a JSON line holds at any depth.
+func maskSignInKeys(value any, with string) {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, item := range v {
+			user, isText := item.(string)
+			_, isNumber := item.(float64)
+			if key == "remote_user" && (isNumber || isText && isSignIn(user)) {
+				v[key] = with
+			} else {
+				maskSignInKeys(item, with)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			maskSignInKeys(item, with)
+		}
+	}
+}
+
 // mapLevel maps a parsed level string to a standard LogLevel.
 func (p *CustomParser) mapLevel(level string) models.LogLevel {
 	level = strings.ToUpper(strings.TrimSpace(level))
 
 	// Check custom mapping first
-	if p.config.LevelMapping != nil {
-		if mapped, ok := p.config.LevelMapping[level]; ok {
-			return models.LogLevel(strings.ToLower(mapped))
-		}
+	if mapped, ok := p.levels[level]; ok {
+		return mapped
 	}
 
 	// Standard mappings

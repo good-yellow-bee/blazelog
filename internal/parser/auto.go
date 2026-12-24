@@ -2,6 +2,8 @@ package parser
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
@@ -31,14 +33,48 @@ func (p *autoParser) Parse(line string) (*models.LogEntry, error) {
 
 // ParseWithContext parses a single line with context support.
 func (p *autoParser) ParseWithContext(ctx context.Context, line string) (*models.LogEntry, error) {
+	rejected := ErrInvalidFormat
 	for _, member := range p.parsers {
 		if member.CanParse(line) {
-			if entry, err := member.ParseWithContext(ctx, line); err == nil {
+			entry, err := member.ParseWithContext(ctx, line)
+			if err == nil {
 				return entry, nil
+			}
+			if errors.Is(err, ErrTimestamp) {
+				rejected = err
 			}
 		}
 	}
-	return nil, ErrInvalidFormat
+	return nil, rejected
+}
+
+// MaskSignIn asks the format that reads the line, then the others that match it, until one finds the name.
+func (p *autoParser) MaskSignIn(entry *models.LogEntry, line, with string) {
+	first, _, _ := strings.Cut(line, "\n")
+	raw := entry.Raw
+	// First the one that reads it: another may match the line and reject its time.
+	for _, member := range p.parsers {
+		m, ok := member.(SignInMasker)
+		if !ok || !member.CanParse(first) {
+			continue
+		}
+		if _, err := member.Parse(first); err == nil {
+			m.MaskSignIn(entry, line, with)
+			break
+		}
+	}
+	if entry.Raw != raw {
+		return
+	}
+	for _, member := range p.parsers {
+		// CanParse of a format does not say that it parses the line.
+		if m, ok := member.(SignInMasker); ok && member.CanParse(first) {
+			m.MaskSignIn(entry, line, with)
+			if entry.Raw != raw {
+				return
+			}
+		}
+	}
 }
 
 // Name returns the parser name.
@@ -90,13 +126,18 @@ func (p *autoParser) ParseMultiLine(lines []string) (*models.LogEntry, error) {
 	if len(lines) == 0 {
 		return nil, ErrEmptyLine
 	}
+	rejected := ErrInvalidFormat
 	for _, member := range p.parsers {
 		multi, ok := member.(MultiLineParser)
 		if ok && multi.CanParse(lines[0]) {
-			if entry, err := multi.ParseMultiLine(lines); err == nil {
+			entry, err := multi.ParseMultiLine(lines)
+			if err == nil {
 				return entry, nil
+			}
+			if errors.Is(err, ErrTimestamp) {
+				rejected = err
 			}
 		}
 	}
-	return nil, ErrInvalidFormat
+	return nil, rejected
 }

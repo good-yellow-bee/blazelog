@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR cancels its older run; main and other refs never cancel or wait.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   COVERAGE_THRESHOLD: 35
 
@@ -99,7 +104,7 @@ jobs:
         ports:
           - 9000:9000
         options: >-
-          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-cmd "clickhouse-client --host $(hostname) --query 'SELECT 1'"
           --health-interval 5s
           --health-retries 20
     steps:
@@ -197,7 +202,7 @@ jobs:
           - 9000:9000
           - 8123:8123
         options: >-
-          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-cmd "clickhouse-client --host $(hostname) --query 'SELECT 1'"
           --health-interval 5s
           --health-retries 20
     steps:

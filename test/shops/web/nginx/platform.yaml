@@ -1,0 +1,95 @@
+# nginx with PHP-FPM, see ../../README.md. A version is the format of the access log.
+versions:
+  main: {SHOP_IMAGE: "nginx:1.28-bookworm", FPM_IMAGE: "php:8.4.19-fpm-bookworm", ACCESS_FORMAT: main}
+  combined: {SHOP_IMAGE: "nginx:1.28-bookworm", FPM_IMAGE: "php:8.4.19-fpm-bookworm", ACCESS_FORMAT: combined}
+
+volumes: {logs: /logs}
+
+# nginx and PHP-FPM cut a long message, so "deep" and "big" are short entries here.
+# levels: what the source shows instead of the level of the kind.
+# wrapped: the form of each line of a message that PHP-FPM wraps; groups: time, who (pool and
+# child), line (of PHP).
+sources:
+  error:
+    type: nginx-error
+    path: /logs/web/error.log
+    files: "/logs/web/error.log*"
+    timezone: Europe/Warsaw
+    start: '^\d{4}/\d\d/\d\d [\d:]{8} \['
+    head: '^(?P<time>\d{4}/\d\d/\d\d [\d:]{8}) \[\w+\] \d+#\d+: (?:\*\d+ )?'
+    layout: "2006/01/02 15:04:05"
+    levels: {fatal: error, warning: error, info: error, unknown: error}
+  access:
+    type: nginx-access
+    path: /logs/web/access.log
+    files: "/logs/web/access.log*"
+    head: '^\S+ - \S+ \[(?P<time>[^\]]+)\] '
+    layout: "02/Jan/2006:15:04:05 -0700"
+  php:
+    type: php
+    path: /logs/php/error.log
+    files: "/logs/php/error.log*"
+    start: '^\[\d{2}-[A-Z][a-z]{2}-\d{4} [\d:]{8} '
+    head: '^\[(?P<time>[\w-]+ [\d:]{8}) (?P<zone>[^\]]+)\] (?:PHP [A-Z][a-z]+(?: error)?: +)?'
+    layout: "02-Jan-2006 15:04:05"
+    place: true
+  fpm:
+    type: php
+    path: /logs/fpm/php-fpm.log
+    files: "/logs/fpm/php-fpm.log*"
+    timezone: Europe/Warsaw
+    start: '^\[[^\]]+\] (?:NOTICE: |ERROR: |ALERT: |WARNING: \[pool \w+\] (?:server |seems |child \d+(?: exited|, ))|WARNING: [^"]*"NOTICE: PHP message: )'
+    head: '^\[(?P<time>[\w-]+ [\d:]{8})\] (?:WARNING: \[pool \w+\] child \d+ said into stderr: "NOTICE: PHP message: (?:PHP [A-Z][a-z]+(?: error)?: +)?|NOTICE: )'
+    layout: "02-Jan-2006 15:04:05"
+    wrapped: '^\[(?P<time>[\w-]+ [\d:]{8})\] WARNING: (?P<who>\[pool \w+\] child \d+) said into stderr: "(?P<line>.*)"(?:, pipe is closed)?$'
+    levels: {unknown: info}
+    place: true
+  # PHP-FPM as the official Docker image runs it: stderr, kept in a file, and no time on a message.
+  stderr:
+    type: php
+    path: /logs/fpm/stderr.log
+    files: "/logs/fpm/stderr.log*"
+    timezone: Europe/Warsaw # of the master's own lines
+    start: '^(?:NOTICE: PHP message: |\[[^\]]+\] (?:NOTICE|WARNING|ERROR|ALERT): )'
+    head: '^NOTICE: PHP message: (?:PHP [A-Z][a-z]+(?: error)?: +)?'
+    untimed: true
+    levels: {unknown: info}
+    place: true
+
+outputs: {"": error, php: php, fpm: fpm, docker: stderr}
+
+kinds:
+  exception:  {output: fatal}
+  deep:       {output: fatal}
+  polish:     {output: fatal}
+  latin2:     {output: fatal}
+  warning:    {output: warning}
+  deprecated: {output: warning}
+  info:       {output: info}
+  database:   {output: fatal}
+  payment:    {output: unknown}
+  text:       {output: unknown}
+  big:        {output: unknown}
+  plain:      {php: fatal}
+  cli:        {php: fatal}
+  half:       {php: fatal}
+  down:       {error: error} # PHP-FPM is stopped: only nginx knows
+
+personal: ["600 100 200", "jan.kowalski@example.com", "anna.nowak@example.com"]
+
+trigger:
+  plain: "/blz-plain.php/{id}"
+  cli: ["php", "/www/cli.php", "{id}"]
+  static: "/static.txt"
+  outage: {service: fpm, stop: ["/blz/fpm.sh", "stop"], start: ["/blz/fpm.sh", "start"]}
+
+cases:
+  t1: [warning, deprecated, database, payment, plain]
+  t12_per_output: [database]
+  t12_extra: [payment]
+  t15: [info, text, exception, payment]
+  t15_source: error
+  other_output: fpm
+  stderr_output: docker
+  daily:
+    reason: "no log of nginx or PHP has a file per day; a rotation by logrotate is T5"

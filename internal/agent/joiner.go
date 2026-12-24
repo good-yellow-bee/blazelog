@@ -38,15 +38,18 @@ type joiner struct {
 }
 
 type openEntry struct {
-	lines []string
-	bytes int
-	cut   int64
-	last  tailer.Line
+	// origin sees every line, also those left out of lines.
+	origin parser.Origin
+	lines  []string
+	bytes  int
+	cut    int64
+	last   tailer.Line
 }
 
 type joined struct {
 	entry    *models.LogEntry
 	unparsed bool
+	why      error // why it is unparsed
 	cut      bool
 }
 
@@ -100,6 +103,7 @@ func (j *joiner) add(line *tailer.Line) []joined {
 func (o *openEntry) add(text string, line *tailer.Line) {
 	o.last = *line
 	o.cut += line.Cut
+	o.origin.Add(text, line.Cut > 0)
 	if o.bytes > MaxEntryBytes {
 		o.cut += int64(len(text)) + 1
 		return
@@ -154,13 +158,20 @@ func (j *joiner) entry(open *openEntry) joined {
 		}
 	}
 	entry.Raw = raw
+	if wasCut {
+		open.origin.Apply(entry)
+	}
 	if j.masker != nil {
+		// Only the format knows where in its lines the sign-in name stands.
+		if own, ok := j.parser.(parser.SignInMasker); ok {
+			own.MaskSignIn(entry, raw, privacy.Name)
+		}
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
 	}
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
 	entry.Position = &pos
-	return joined{entry: entry, unparsed: err != nil, cut: wasCut}
+	return joined{entry: entry, unparsed: err != nil, why: err, cut: wasCut}
 }
 
 // maskEntry masks every text that came from the log, but not the mark on cut text.
@@ -186,9 +197,11 @@ func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) bool {
 		return body
 	}
 
+	sameText := entry.Message == entry.Raw
+	privacy.MaskRemoteUser(entry.Fields, &entry.Raw, &entry.Message)
 	raw := entry.Raw
 	entry.Raw = mask(raw)
-	if entry.Message == raw {
+	if sameText {
 		entry.Message = entry.Raw
 	} else {
 		entry.Message = mask(entry.Message)

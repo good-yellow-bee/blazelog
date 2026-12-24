@@ -9,13 +9,14 @@ import (
 
 // RefreshToken represents a JWT refresh token stored in the database.
 type RefreshToken struct {
-	ID        string    `json:"id"`
-	UserID    string    `json:"user_id"`
-	TokenHash string    `json:"-"` // SHA-256 hash of the actual token
-	ExpiresAt time.Time `json:"expires_at"`
-	CreatedAt time.Time `json:"created_at"`
-	Revoked   bool      `json:"revoked"`
-	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	ID           string     `json:"id"`
+	UserID       string     `json:"user_id"`
+	TokenHash    string     `json:"-"` // SHA-256 hash of the actual token
+	TokenVersion int        `json:"-"`
+	ExpiresAt    time.Time  `json:"expires_at"`
+	CreatedAt    time.Time  `json:"created_at"`
+	Revoked      bool       `json:"revoked"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
 }
 
 // NewRefreshToken creates a new RefreshToken with generated token.

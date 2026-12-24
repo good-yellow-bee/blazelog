@@ -186,9 +186,7 @@ func (a *Analyzer) analyzeFile(ctx context.Context, path string) (*FileStats, er
 	// Check if this is a multiline parser
 	multiParser, isMultiLine := p.(parser.MultiLineParser)
 
-	scanner := bufio.NewScanner(file)
-	// Increase buffer for potentially long lines
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	scanner := parser.NewLineScanner(file)
 
 	if isMultiLine {
 		stats.ParseErrors, stats.ParsedCount, stats.ErrorCount = a.parseMultiLine(ctx, scanner, multiParser, stats, path)
@@ -358,7 +356,7 @@ func (a *Analyzer) getParser(file *os.File, path string) (parser.Parser, error) 
 	}
 
 	// Auto-detect from first line
-	scanner := bufio.NewScanner(file)
+	scanner := parser.NewLineScanner(file)
 	var firstLine string
 	for scanner.Scan() {
 		line := scanner.Text()

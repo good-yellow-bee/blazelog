@@ -16,8 +16,10 @@ import (
 // Common errors returned by parsers.
 var (
 	ErrInvalidFormat = errors.New("invalid log format")
-	ErrEmptyLine     = errors.New("empty line")
-	ErrParseFailed   = errors.New("failed to parse log line")
+	// ErrTimestamp is for a line whose time a custom format cannot read.
+	ErrTimestamp   = errors.New("the time of a line does not fit timestamp_format")
+	ErrEmptyLine   = errors.New("empty line")
+	ErrParseFailed = errors.New("failed to parse log line")
 )
 
 // Parser is the interface that all log parsers must implement.
@@ -188,6 +190,15 @@ const (
 	scannerInitialBufSize = 64 * 1024   // 64KB initial buffer
 	scannerMaxBufSize     = 1024 * 1024 // 1MB max line size
 )
+
+const maxFileLine = 16 << 20
+
+// NewLineScanner reads a log file line by line, for the commands that read whole files.
+func NewLineScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(nil, maxFileLine)
+	return scanner
+}
 
 // ParseStreamDefault provides a default implementation of stream parsing.
 func ParseStreamDefault(ctx context.Context, p Parser, r io.Reader, entries chan<- *models.LogEntry) error {

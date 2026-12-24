@@ -367,9 +367,12 @@ func jsonValues(text string) ([]interface{}, bool) {
 	return values, len(values) > 0
 }
 
-// monologException matches "[object] (Class(code: 0): message at /file.php:12)". Monolog 1 puts
-// the previous exceptions into the same brackets, behind a comma.
-var monologException = regexp.MustCompile(`(?s)^\[object\] \(([^\s()]+)\(code: .*?\):.*? at (\S+):(\d+)(?:, [^\s()]+\(code: .*)?\)$`)
+// monologException matches "[object] (Class(code: 0): message at /file.php:12)".
+// monolog1Prev matches the inline previous exception that Monolog 1 appends inside the brackets.
+var (
+	monologException = regexp.MustCompile(`(?s)^\[object\] \(([^\s()]+)\(code: .*?\):.* at ([^\n]+):(\d+)\)$`)
+	monolog1Prev     = regexp.MustCompile(`:\d+(, [^\s()]+\(code: )`)
+)
 
 // setOrigin stores class, file and line of the outer exception.
 func setOrigin(entry *models.LogEntry, exception interface{}) {
@@ -382,7 +385,14 @@ func setOrigin(entry *models.LogEntry, exception interface{}) {
 		for _, next := range []string{"\n[previous exception]", "\n[stacktrace]"} {
 			outer, _, _ = strings.Cut(outer, next)
 		}
-		if m := monologException.FindStringSubmatch(outer); m != nil {
+		var m []string
+		if cut := monolog1Prev.FindStringSubmatchIndex(outer); cut != nil {
+			m = monologException.FindStringSubmatch(outer[:cut[2]] + ")")
+		}
+		if m == nil {
+			m = monologException.FindStringSubmatch(outer)
+		}
+		if m != nil {
 			class, file, line = m[1], m[2], m[3]
 		}
 		if _, exists := entry.GetField("stack_trace"); !exists {
@@ -405,6 +415,85 @@ func setOrigin(entry *models.LogEntry, exception interface{}) {
 		entry.SetField("exception_file", file)
 		entry.SetField("exception_line", number)
 	}
+}
+
+const (
+	originMark = `"exception":"[object] (`
+	// Origin skips a longer class and looks for the place only that far from the end of a line.
+	maxClassBytes = 512
+	maxPlaceBytes = 4096
+)
+
+var originPlace = regexp.MustCompile(`^.* at ([^\n]+):(\d+)\)$`)
+
+// Origin follows the lines of one Monolog entry, those it has no room for too, and keeps class,
+// file and line of the outer exception. Magento writes them behind the whole trace.
+type Origin struct {
+	class, file string
+	line        int
+	done        bool
+}
+
+// Add takes the next line. cut says that the end of the line is missing.
+func (o *Origin) Add(text string, cut bool) {
+	if o.done {
+		return
+	}
+	if o.class == "" {
+		_, after, found := strings.Cut(text, originMark)
+		if !found {
+			return
+		}
+		class, rest, found := strings.Cut(after, "(code: ")
+		if !found || len(class) > maxClassBytes {
+			return
+		}
+		o.class, text = unescapeJSON(class), rest
+	} else if strings.HasPrefix(text, "[stacktrace]") || strings.HasPrefix(text, "[previous exception]") {
+		o.done = true
+		return
+	}
+	// Only the line that ends the exception names its place.
+	o.file, o.line = "", 0
+	// A quote of the message is escaped, so this one closes the exception.
+	if end := strings.Index(text, `)"`); end >= 0 {
+		text, o.done = text[:end+1], true
+	} else if cut {
+		return
+	}
+	if previous := monolog1Prev.FindStringSubmatchIndex(text); previous != nil {
+		text, o.done = text[:previous[2]]+")", true
+	}
+	m := originPlace.FindStringSubmatch(text[max(0, len(text)-maxPlaceBytes):])
+	if m == nil {
+		return
+	}
+	if number, err := strconv.Atoi(m[2]); err == nil {
+		o.file, o.line = unescapeJSON(m[1]), number
+	}
+}
+
+// Apply stores what was found on an entry of a Monolog format.
+func (o *Origin) Apply(entry *models.LogEntry) {
+	if _, monolog := entry.GetField("channel"); !monolog || o.class == "" {
+		return
+	}
+	entry.SetField("is_exception", true)
+	entry.SetField("exception_class", o.class)
+	// Without its end, the last line may be one of the message.
+	if o.done && o.file != "" {
+		entry.SetField("exception_file", o.file)
+		entry.SetField("exception_line", o.line)
+	}
+}
+
+// unescapeJSON reads a part of a JSON string. A part that is none is kept as it is written.
+func unescapeJSON(part string) string {
+	var whole string
+	if json.Unmarshal([]byte(`"`+part+`"`), &whole) != nil {
+		return strings.Clone(part)
+	}
+	return whole
 }
 
 // Name returns the parser name.

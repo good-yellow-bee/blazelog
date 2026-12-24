@@ -14,8 +14,9 @@ sources:
 |------|---------|
 | `var/log/system.log` | General messages |
 | `var/log/exception.log` | Exceptions |
+| `var/log/cron.log` | Errors of cron jobs, which stand in no other file |
 | `var/log/debug.log` | Debug messages, if switched on |
-| other files in `var/log` | What modules and cron write; text in another format gets level `unknown` |
+| other files in `var/log` | What modules write; text in another format gets level `unknown` |
 
 The reports in `var/report/` have a format of their own and are not read.
 

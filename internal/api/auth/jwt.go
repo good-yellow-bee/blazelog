@@ -13,9 +13,10 @@ import (
 // Claims represents the JWT claims for access tokens.
 type Claims struct {
 	jwt.RegisteredClaims
-	UserID   string      `json:"uid"`
-	Username string      `json:"usr"`
-	Role     models.Role `json:"role"`
+	UserID       string      `json:"uid"`
+	Username     string      `json:"usr"`
+	Role         models.Role `json:"role"`
+	TokenVersion int         `json:"ver,omitempty"`
 }
 
 // JWTService handles JWT token generation and validation.
@@ -46,9 +47,10 @@ func (s *JWTService) GenerateToken(user *models.User) (string, error) {
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 		},
-		UserID:   user.ID,
-		Username: user.Username,
-		Role:     user.Role,
+		UserID:       user.ID,
+		Username:     user.Username,
+		Role:         user.Role,
+		TokenVersion: user.TokenVersion,
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

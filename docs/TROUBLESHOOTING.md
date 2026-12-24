@@ -105,7 +105,7 @@ The agent's other projects go on.
 
 **Message:** `the server does not store entries of ... now` in the agent's log, with the server's reason.
 
-ClickHouse is away or does not keep up. The server's log says more (`log buffer flush error`). The agent tries again by itself.
+ClickHouse is away or does not keep up. The server's log says more (`log buffer flush error`). With the reason `log storage is off`, set `clickhouse.enabled: true` in the server's config and restart it. The agent tries again by itself.
 
 ### Agent Buffer Full
 
@@ -183,7 +183,7 @@ The text does not fit the `type` of the source. Nothing is lost: message and raw
 | What you see | What to do |
 |--------------|------------|
 | `Invalid credentials` | Set a new password: `docker compose exec server /blazelog user passwd --username admin` |
-| `Account temporarily locked` | Wait 15 minutes or restart the server, see [Accounts](SECURITY.md#accounts) |
+| `Account temporarily locked` | Wait for `auth.lockout_duration` (30 minutes by default, 15 in the shipped configs) or restart the server, see [Accounts](SECURITY.md#accounts) |
 | `The form has expired` | Reload the page. If it stays, open the page over `https://` and allow cookies |
 | 404 on every page | The web UI is off: `BLAZELOG_WEB_UI_ENABLED=false` |
 
@@ -197,7 +197,6 @@ An account sees the logs of its projects. An admin adds it to them under Setting
 
 ### Searches Fail or Are Slow
 
-- **`The server could not complete the request` after you typed a search:** the search modes Token and Phrase take only whole words, see [Filters](guides/web-ui.md#filters). For anything else use Substring.
 - **`query needs too much memory, choose a shorter time range`:** shorten the range, or filter by project, level or source.
 - **`Log storage cannot be reached`:** ClickHouse is away, see [Where to look first](#where-to-look-first).
 

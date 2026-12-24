@@ -72,15 +72,33 @@ func main() {
 	}
 }
 
+// configPath returns the config file named by --config or --profile, empty if neither is given.
+func configPath() (string, error) {
+	if configFile != "" && profile != "" {
+		return "", fmt.Errorf("cannot use both --config and --profile flags; choose one")
+	}
+	if configFile != "" || profile == "" {
+		return configFile, nil
+	}
+	if !profilePattern.MatchString(profile) {
+		return "", fmt.Errorf("invalid profile %q: must contain only letters, numbers, and hyphens", profile)
+	}
+	return fmt.Sprintf("configs/server-%s.yaml", profile), nil
+}
+
 // runHealthCheck asks a running server for its health.
 func runHealthCheck(cmd *cobra.Command, args []string) error {
 	url, _ := cmd.Flags().GetString("url")
-	if url == "" {
+	ownServer := url == ""
+	if ownServer {
 		cfg := &Config{}
 		cfg.setDefaults()
-		var err error
-		if configFile != "" {
-			if cfg, err = LoadConfig(configFile); err != nil {
+		path, err := configPath()
+		if err != nil {
+			return err
+		}
+		if path != "" {
+			if cfg, err = LoadConfig(path); err != nil {
 				return fmt.Errorf("load config: %w", err)
 			}
 		}
@@ -98,7 +116,7 @@ func runHealthCheck(cmd *cobra.Command, args []string) error {
 	}
 
 	client := &http.Client{}
-	if isLoopback(req.URL.Hostname()) {
+	if ownServer || isLoopback(req.URL.Hostname()) {
 		// The certificate names the public address, which this check does not use.
 		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
@@ -145,20 +163,9 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	var cfg *Config
 
-	// Validate flag combinations
-	if configFile != "" && profile != "" {
-		return fmt.Errorf("cannot use both --config and --profile flags; choose one")
-	}
-
-	// Determine config file path
-	cfgPath := configFile
-	if cfgPath == "" && profile != "" {
-		// Validate profile name
-		if !profilePattern.MatchString(profile) {
-			return fmt.Errorf("invalid profile %q: must contain only letters, numbers, and hyphens", profile)
-		}
-		// Use profile-based config: configs/server-{profile}.yaml
-		cfgPath = fmt.Sprintf("configs/server-%s.yaml", profile)
+	cfgPath, err := configPath()
+	if err != nil {
+		return err
 	}
 
 	// Load configuration from file if provided
@@ -228,12 +235,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 	// Initialize ClickHouse storage (if enabled)
 	var logBuffer *storage.LogBuffer
 	var logStore storage.LogStorage
+	interruptDeletions := func() {}
 	if cfg.ClickHouse.Enabled {
-		var chErr error
-		logBuffer, logStore, chErr = initClickHouse(cfg)
+		buffer, clickHouse, chErr := initClickHouse(cfg)
 		if chErr != nil {
 			return fmt.Errorf("init clickhouse: %w", chErr)
 		}
+		logBuffer, logStore, interruptDeletions = buffer, clickHouse, clickHouse.InterruptDeletions
 		defer logStore.Close()
 		defer logBuffer.Close()
 	}
@@ -341,6 +349,8 @@ func runServer(cmd *cobra.Command, args []string) error {
 	// Entries come in over gRPC only: once it has ended, the buffer can be
 	// flushed. The stores close last, in the deferred calls.
 	<-grpcDone
+	// The flush waits for a running deletion of logs, which can take far longer than a stop may.
+	interruptDeletions()
 	if logBuffer != nil {
 		if err := logBuffer.Close(); err != nil {
 			log.Printf("log buffer close error: %v", err)
@@ -421,7 +431,7 @@ func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStora
 const minBufferSize = 15000
 
 // initClickHouse initializes ClickHouse storage and returns a LogBuffer and LogStorage.
-func initClickHouse(cfg *Config) (*storage.LogBuffer, storage.LogStorage, error) {
+func initClickHouse(cfg *Config) (*storage.LogBuffer, *storage.ClickHouseStorage, error) {
 	// Parse flush interval
 	flushInterval, err := time.ParseDuration(cfg.ClickHouse.FlushInterval)
 	if err != nil {

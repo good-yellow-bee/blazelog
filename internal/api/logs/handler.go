@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
+	"github.com/good-yellow-bee/blazelog/internal/jsonlist"
 	"github.com/good-yellow-bee/blazelog/internal/query"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"golang.org/x/sync/errgroup"
@@ -34,15 +35,16 @@ type apiResponse struct {
 }
 
 const (
-	errCodeBadRequest    = "BAD_REQUEST"
-	errCodeForbidden     = "FORBIDDEN"
-	errCodeInternalError = "INTERNAL_ERROR"
-	errCodeTimeout       = "TIMEOUT"
-	maxFilterLength      = 1000
-	defaultMaxQueryRange = 7 * 24 * time.Hour
-	defaultQueryTimeout  = 10 * time.Second
-	defaultStreamMaxDur  = 30 * time.Minute
-	defaultStreamPoll    = time.Second
+	errCodeBadRequest      = "BAD_REQUEST"
+	errCodeForbidden       = "FORBIDDEN"
+	errCodeNoProjectAccess = "no_project_access"
+	errCodeInternalError   = "INTERNAL_ERROR"
+	errCodeTimeout         = "TIMEOUT"
+	maxFilterLength        = 1000
+	defaultMaxQueryRange   = 7 * 24 * time.Hour
+	defaultQueryTimeout    = 10 * time.Second
+	defaultStreamMaxDur    = 30 * time.Minute
+	defaultStreamPoll      = time.Second
 )
 
 func jsonError(w http.ResponseWriter, status int, code, message string) {
@@ -144,7 +146,22 @@ func handleStorageError(w http.ResponseWriter, err error, contextMsg string) {
 		jsonError(w, http.StatusBadRequest, errCodeBadRequest, "query needs too much memory, narrow the time range or filter")
 		return
 	}
+	if msg := badSearch(err); msg != "" {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, msg)
+		return
+	}
 	jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+}
+
+// badSearch returns what is wrong with a search the storage cannot run, or "".
+func badSearch(err error) string {
+	switch {
+	case errors.Is(err, storage.ErrSearchText), errors.Is(err, storage.ErrLogID):
+		return err.Error()
+	case errors.Is(err, storage.ErrFilter):
+		return storage.ErrFilter.Error()
+	}
+	return ""
 }
 
 // LogResponse represents a log entry in API responses.
@@ -416,6 +433,10 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 			return
 		}
+		if projectID == "" && !access.AllProjects && len(access.ProjectIDs) == 0 {
+			jsonError(w, http.StatusForbidden, errCodeNoProjectAccess, "account has no project access")
+			return
+		}
 		if err := access.ApplyToLogFilter(filter, projectID); err != nil {
 			if errors.Is(err, middleware.ErrProjectAccessDenied) {
 				jsonError(w, http.StatusForbidden, errCodeForbidden, "no access to project")
@@ -430,6 +451,16 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 		filter.ProjectID = projectID
 	}
 
+	// The wait for a large page has its own time, so that the query keeps all of its.
+	waitCtx, cancelWait := h.newQueryContext(ctx)
+	defer cancelWait()
+	hold, err := storage.HoldPage(waitCtx, perPage)
+	if err != nil {
+		handleStorageError(w, err, "log query error")
+		return
+	}
+	defer hold.Release()
+
 	// Execute query
 	queryCtx, cancel := h.newQueryContext(ctx)
 	defer cancel()
@@ -439,25 +470,36 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Convert to response
-	items := make([]*LogResponse, len(result.Entries))
-	for i, entry := range result.Entries {
-		items[i] = recordToResponse(entry)
-	}
-
 	// Calculate total pages
 	totalPages := 0
 	if result.Total > 0 {
 		totalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
 	}
 
-	jsonOK(w, &ListResponse{
-		Items:      items,
+	hold.Writing()
+	writeList(w, result.Entries, &ListResponse{
 		Total:      result.Total,
 		Page:       page,
 		PerPage:    perPage,
 		TotalPages: totalPages,
 	})
+}
+
+// writeList answers like jsonOK with list, its items made of the entries one at a
+// time: a page of large entries does not fit in memory twice.
+func writeList(w http.ResponseWriter, entries []*storage.LogRecord, list *ListResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	suffix := fmt.Sprintf(`,"total":%d,"page":%d,"per_page":%d,"total_pages":%d}}`,
+		list.Total, list.Page, list.PerPage, list.TotalPages)
+	err := jsonlist.Write(w, `{"data":{"items":`, len(entries), func(i int) any {
+		entry := entries[i]
+		entries[i] = nil
+		return recordToResponse(entry)
+	}, suffix)
+	if err != nil {
+		log.Printf("json encode error: %v", err)
+	}
 }
 
 // Stats handles GET /api/v1/logs/stats - aggregated statistics.
@@ -715,8 +757,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 
 	// Apply project access filtering
 	projectID := q.Get("project_id")
+	userID := middleware.GetUserID(ctx)
 	if h.store != nil {
-		userID := middleware.GetUserID(ctx)
 		role := middleware.GetRole(ctx)
 		access, err := middleware.GetProjectAccess(ctx, userID, role, h.store)
 		if err != nil {
@@ -735,6 +777,11 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if projectID != "" {
 		baseFilter.ProjectID = projectID
+	}
+
+	if err := storage.CheckSearchText(baseFilter.MessageContains, baseFilter.SearchMode); err != nil {
+		jsonError(w, http.StatusBadRequest, errCodeBadRequest, err.Error())
+		return
 	}
 
 	// Set SSE headers
@@ -775,18 +822,56 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			// Build filter with time range
+			// Build filter with time range and refresh account/project access
 			filter := *baseFilter
 			filter.StartTime = position.Timestamp
 			filter.After = &position
 			filter.EndTime = time.Now()
+			if h.store != nil && userID != "" {
+				role := middleware.GetRole(ctx)
+				if h.store.Users() != nil {
+					user, userErr := h.store.Users().GetByID(ctx, userID)
+					if userErr != nil {
+						log.Printf("stream user lookup error: %v", userErr)
+						sse.SendEvent("close", `{"reason":"access_error"}`)
+						return
+					}
+					tokenVersion := middleware.GetTokenVersion(ctx)
+					isSession := middleware.GetClaims(ctx) == nil
+					if user == nil || (tokenVersion > 0 && user.TokenVersion > 0 && tokenVersion != user.TokenVersion) || (isSession && user.Role != role) {
+						sse.SendEvent("close", `{"reason":"unauthorized"}`)
+						return
+					}
+					role = user.Role
+				}
+				access, accErr := middleware.GetProjectAccess(ctx, userID, role, h.store)
+				if accErr != nil {
+					log.Printf("stream project access error: %v", accErr)
+					sse.SendEvent("close", `{"reason":"access_error"}`)
+					return
+				}
+				filter.ProjectID = ""
+				filter.ProjectIDs = nil
+				filter.IncludeUnassigned = false
+				if err := access.ApplyToLogFilter(&filter, projectID); err != nil {
+					sse.SendEvent("close", `{"reason":"forbidden"}`)
+					return
+				}
+			}
 
 			// Query for new logs
 			queryCtx, cancel := h.newQueryContext(ctx)
 			result, err := h.logStorage.Logs().Query(queryCtx, &filter)
 			cancel()
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Printf("stream query error: %v", err)
+				if !errors.Is(err, storage.ErrQueryTooLarge) && !storage.Reachable(ctx, h.logStorage) {
+					sse.SendEvent("close", `{"reason":"storage_unreachable"}`)
+					return
+				}
 				if isTimeoutError(err) {
 					sse.SendEvent("error", `{"code":"TIMEOUT","message":"stream query timed out"}`)
 				} else if errors.Is(err, storage.ErrQueryTooLarge) {

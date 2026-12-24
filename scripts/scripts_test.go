@@ -1,0 +1,267 @@
+// Package scripts_test runs the shell scripts, Makefile targets and release steps against stand-ins.
+package scripts_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func TestMain(m *testing.M) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func run(dir string, env []string, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(context.Background(), name, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func withPath(dir string) string {
+	return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+// A release tag moves the image tag latest, a pre-release tag does not.
+func TestReleaseImageTags(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				ID   string            `yaml:"id"`
+				Run  string            `yaml:"run"`
+				With map[string]string `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(read(t, "../.github/workflows/release.yml")), &workflow); err != nil {
+		t.Fatal(err)
+	}
+
+	for ref, latest := range map[string]bool{"v1.2.3": true, "v1.2.3-rc.1": false} {
+		output := filepath.Join(t.TempDir(), "output")
+		var pushed []string
+		for _, step := range workflow.Jobs["docker-push"].Steps {
+			if step.ID == "version" {
+				if out, err := run(".", []string{"GITHUB_REF_NAME=" + ref, "GITHUB_OUTPUT=" + output}, "bash", "-euc", step.Run); err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+			}
+			if tags := step.With["tags"]; tags != "" {
+				for _, line := range strings.Split(read(t, output), "\n") {
+					if key, value, ok := strings.Cut(line, "="); ok {
+						tags = strings.ReplaceAll(tags, "${{ steps.version.outputs."+key+" }}", value)
+					}
+				}
+				pushed = append(pushed, strings.Fields(strings.NewReplacer("${{ env.IMAGE_SERVER }}", "server", "${{ env.IMAGE_AGENT }}", "agent").Replace(tags))...)
+			}
+		}
+		all := " " + strings.Join(pushed, " ") + " "
+		for _, image := range []string{"server", "agent"} {
+			if !strings.Contains(all, " "+image+":"+ref[1:]+" ") {
+				t.Errorf("%s: %s is not pushed with its version:%s", ref, image, all)
+			}
+			if got := strings.Contains(all, " "+image+":latest "); got != latest {
+				t.Errorf("%s: %s:latest pushed = %v, want %v", ref, image, got, latest)
+			}
+		}
+		if strings.Contains(all, "${{") {
+			t.Errorf("%s: unresolved tag:%s", ref, all)
+		}
+	}
+}
+
+// An interrupted "setup.sh --agent" can be run again.
+func TestSetupAgentInterrupted(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+	write(t, filepath.Join(dir, "certs", "ca", "ca.crt"), "ca")
+	// docker runs the script of the server image here, in certs/, with stand-ins for its programs.
+	write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+for script; do :; done
+for arg; do case $arg in AGENT=*|OWNER=*) export "$arg" ;; esac; done
+cd certs && sh -euc "$(printf '%s' "$script" | sed 's|/blazelog |blazelog-stub |g')"
+`)
+	write(t, filepath.Join(dir, "bin", "chown"), "#!/bin/sh\n")
+	write(t, filepath.Join(dir, "bin", "blazelog-stub"), `#!/bin/sh
+while [ $# -gt 0 ]; do
+    case $1 in --name) name=$2 ;; --out) out=$2 ;; esac
+    shift
+done
+mkdir -p "$out" && echo cert > "$out/$name.crt"
+[ -z "${INTERRUPT:-}" ] || exit 130
+echo key > "$out/$name.key"
+`)
+	path := withPath(filepath.Join(dir, "bin"))
+
+	if out, err := run(dir, []string{path, "INTERRUPT=1"}, "bash", "setup.sh", "--agent", "web1"); err == nil {
+		t.Fatalf("the interrupted run succeeded: %s", out)
+	}
+	left, err := os.ReadDir(filepath.Join(dir, "certs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 {
+		t.Errorf("certs/ holds %v after the interrupted run, want only ca", left)
+	}
+	if out, err := run(dir, []string{path}, "bash", "setup.sh", "--agent", "web1"); err != nil {
+		t.Fatalf("second run: %v: %s", err, out)
+	}
+	for _, file := range []string{"agent.crt", "agent.key", "ca.crt"} {
+		read(t, filepath.Join(dir, "certs", "web1", file))
+	}
+}
+
+func TestSmokeServerRemovesItsFolder(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "server"), `#!/bin/sh
+if [ "$1" = health ]; then [ -s "$STATE/folder" ]; else pwd > "$STATE/folder"; exec sleep 30 >/dev/null 2>&1; fi
+`)
+	if out, err := run(".", []string{"STATE=" + dir}, "./smoke-server.sh", filepath.Join(dir, "server")); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	folder := strings.TrimSpace(read(t, filepath.Join(dir, "folder")))
+	if _, err := os.Stat(folder); !os.IsNotExist(err) {
+		t.Errorf("%s is left behind (%v)", folder, err)
+		os.RemoveAll(folder)
+	}
+}
+
+func TestLoadTestNeedsPassword(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "curl"), "#!/bin/sh\necho 200\n")
+	write(t, filepath.Join(bin, "k6"), "#!/bin/sh\necho k6 ran\n")
+	out, err := run(".", []string{withPath(bin), "BLAZELOG_PASS="}, "./load-test.sh", "--k6-only")
+	if err == nil || !strings.Contains(out, "BLAZELOG_PASS") || strings.Contains(out, "k6 ran") {
+		t.Errorf("without a password: err = %v, output:\n%s", err, out)
+	}
+}
+
+// Without a password k6 is not run, the Go benchmarks are.
+func TestLoadTestRunsBenchmarksWithoutPassword(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "curl"), "#!/bin/sh\necho 200\n")
+	write(t, filepath.Join(bin, "k6"), "#!/bin/sh\necho k6 ran\n")
+	write(t, filepath.Join(bin, "go"), "#!/bin/sh\necho benchmarks ran\n")
+	// The real tee would overwrite saved results in /tmp.
+	write(t, filepath.Join(bin, "tee"), "#!/bin/sh\ncat\n")
+	out, err := run(".", []string{withPath(bin), "BLAZELOG_PASS="}, "./load-test.sh", "--all")
+	if err == nil || !strings.Contains(out, "BLAZELOG_PASS") || !strings.Contains(out, "benchmarks ran") || strings.Contains(out, "k6 ran") {
+		t.Errorf("err = %v, output:\n%s", err, out)
+	}
+}
+
+// A k6 script run by itself stops without a password. Node runs the start of the
+// script, so no k6 and no server are needed.
+func TestK6ScriptsNeedPassword(t *testing.T) {
+	scripts, err := filepath.Glob(filepath.Join("k6", "*.js"))
+	if err != nil || len(scripts) == 0 {
+		t.Fatalf("no k6 scripts: %v", err)
+	}
+	// CI must run it, a developer without node may not.
+	if _, err := exec.LookPath("node"); err != nil && os.Getenv("CI") == "" {
+		t.Skip("node is not installed: the k6 scripts are not checked")
+	}
+	const start = `const source = require('fs').readFileSync(process.argv[1], 'utf8')
+		.replace(/^import .*$/gm, '').replace(/^export default /gm, 'const main = ').replace(/^export /gm, '');
+	new Function('__ENV', source)({});`
+	for _, script := range scripts {
+		out, err := run(".", nil, "node", "-e", start, script)
+		if err == nil || !strings.Contains(out, "set BLAZELOG_PASS") {
+			t.Errorf("%s: err = %v, output:\n%s", script, err, out)
+		}
+	}
+}
+
+func TestInstallSystemdKeepsConfigs(t *testing.T) {
+	for name, exists := range map[string]bool{"first install": false, "configs present": true} {
+		dir := t.TempDir()
+		log := filepath.Join(dir, "log")
+		status := "1"
+		if exists {
+			status = "0"
+		}
+		// Nothing runs as root: sudo only notes what it was asked to do.
+		write(t, filepath.Join(dir, "sudo"), "#!/bin/sh\necho \"$*\" >> "+log+"\n[ \"$1\" != test ] || exit "+status+"\n")
+		if out, err := run("..", []string{withPath(dir)}, "make", "install-systemd"); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		for _, config := range []string{"configs/server.yaml", "configs/agent.yaml"} {
+			if copied := strings.Contains(read(t, log), "cp "+config); copied == exists {
+				t.Errorf("%s: %s copied = %v", name, config, copied)
+			}
+		}
+	}
+}
+
+// generate-check installs its tools before it deletes the committed proto files.
+func TestGenerateCheckKeepsProtoFilesWithoutTools(t *testing.T) {
+	dir := t.TempDir()
+	for _, file := range []string{"Makefile", "tools.mk", "go.mod"} {
+		write(t, filepath.Join(dir, file), read(t, filepath.Join("..", file)))
+	}
+	generated := filepath.Join(dir, "internal", "proto", "blazelog", "v1", "log.pb.go")
+	write(t, generated, "package v1\n")
+
+	if out, err := run(dir, nil, "make", "generate-check", "GOCMD=false", "TOOLS_DIR="+filepath.Join(dir, "tools")); err == nil {
+		t.Fatalf("succeeded without tools: %s", out)
+	}
+	read(t, generated)
+}
+
+func TestMakeHelp(t *testing.T) {
+	out, err := run("..", nil, "make", "help")
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if strings.Contains(out, "Makefile:") || !strings.Contains(out, "build-agent: Build the agent binary") {
+		t.Errorf("help:\n%s", out)
+	}
+}
+
+// A failed benchmark or k6 run fails the script, and the others still run.
+func TestLoadTestReportsFailedRuns(t *testing.T) {
+	for _, failing := range []string{"go", "k6", ""} {
+		bin := t.TempDir()
+		write(t, filepath.Join(bin, "curl"), "#!/bin/sh\necho 200\n")
+		write(t, filepath.Join(bin, "go"), "#!/bin/sh\necho go ran\n")
+		write(t, filepath.Join(bin, "k6"), "#!/bin/sh\necho k6 ran\n")
+		if failing != "" {
+			write(t, filepath.Join(bin, failing), "#!/bin/sh\necho "+failing+" ran\nexit 1\n")
+		}
+		// The real tee would overwrite saved results in /tmp.
+		write(t, filepath.Join(bin, "tee"), "#!/bin/sh\ncat\n")
+		out, err := run(".", []string{withPath(bin), "BLAZELOG_PASS=secret"}, "./load-test.sh", "--all")
+		if (err != nil) != (failing != "") || strings.Count(out, "go ran") != 3 || strings.Count(out, "k6 ran") != 3 {
+			t.Errorf("failing %q: err = %v, output:\n%s", failing, err, out)
+		}
+	}
+}

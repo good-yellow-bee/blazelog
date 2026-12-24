@@ -294,6 +294,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Update role if provided (admin only)
+	oldRole := user.Role
 	if req.Role != "" {
 		// Only admin can change roles
 		if currentUserRole != models.RoleAdmin {
@@ -317,10 +318,22 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	user.UpdatedAt = time.Now()
 
+	if user.Role != oldRole && h.storage.Tokens() != nil {
+		if err := h.storage.Tokens().RevokeAllForUser(ctx, userID); err != nil {
+			log.Printf("update user error: revoke tokens: %v", err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+			return
+		}
+	}
+
 	if err := h.storage.Users().Update(ctx, user); err != nil {
 		log.Printf("update user error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
+	}
+
+	if user.Role != oldRole && h.sessions != nil {
+		h.sessions.DeleteByUserID(userID)
 	}
 
 	log.Printf("user updated: %s (%s)", user.Username, user.ID)
@@ -357,11 +370,23 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.storage.Tokens() != nil {
+		if err := h.storage.Tokens().RevokeAllForUser(ctx, userID); err != nil {
+			log.Printf("delete user error: revoke tokens: %v", err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+			return
+		}
+	}
+
 	// Delete user
 	if err := h.storage.Users().Delete(ctx, userID); err != nil {
 		log.Printf("delete user error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
+	}
+
+	if h.sessions != nil {
+		h.sessions.DeleteByUserID(userID)
 	}
 
 	log.Printf("user deleted: %s (%s)", user.Username, user.ID)
@@ -434,10 +459,7 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user.PasswordHash = string(hash)
-	user.UpdatedAt = time.Now()
-
-	if err := h.storage.Users().Update(ctx, user); err != nil {
+	if err := h.storage.Users().UpdatePassword(ctx, userID, string(hash)); err != nil {
 		log.Printf("change password error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
@@ -519,11 +541,7 @@ func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Update password
-	user.PasswordHash = string(hash)
-	user.UpdatedAt = time.Now()
-
-	if err := h.storage.Users().Update(ctx, user); err != nil {
+	if err := h.storage.Users().UpdatePassword(ctx, userID, string(hash)); err != nil {
 		log.Printf("reset password error: update: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return

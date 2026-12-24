@@ -204,26 +204,50 @@ func TestEraseLogsErrorsAndDeletePreservesProjectOnLogFailure(t *testing.T) {
 	}
 }
 
-func TestFailedDeletionSaysWhetherEntriesAreGone(t *testing.T) {
+func TestFailedDeletionAsksToRepeat(t *testing.T) {
 	store := &mockStorage{projectRepo: &mockProjectRepository{projects: []*models.Project{{ID: "proj-1", Name: "shop-a"}}}}
-	for deleted, want := range map[int64]string{0: "failed to delete", 4: "4 log entries deleted, but the summary tables were not corrected"} {
-		repo := &stubLogRepo{
-			projectCounts: map[string]int64{"proj-1": deleted},
-			textCounts:    map[string]int64{"proj-1:person": deleted},
-			deleteProjErr: errors.New("clickhouse down"),
+	repo := &stubLogRepo{deleteProjErr: errors.New("clickhouse down")}
+	h := NewHandlerWithLogStorage(store, &stubLogStorage{repo: repo})
+	for name, handler := range map[string]http.HandlerFunc{"erase": h.EraseLogs, "delete": h.Delete} {
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", "proj-1")
+		req := httptest.NewRequestWithContext(context.WithValue(t.Context(), chi.RouteCtxKey, rctx),
+			http.MethodPost, "/", strings.NewReader(`{"text":"person","confirm":true}`))
+		rr := httptest.NewRecorder()
+		handler(rr, req)
+		if rr.Code != http.StatusInternalServerError || !strings.Contains(rr.Body.String(), "repeat the request") {
+			t.Errorf("%s: %d %s", name, rr.Code, rr.Body)
 		}
-		h := NewHandlerWithLogStorage(store, &stubLogStorage{repo: repo})
-		for name, handler := range map[string]http.HandlerFunc{"erase": h.EraseLogs, "delete": h.Delete} {
-			rctx := chi.NewRouteContext()
-			rctx.URLParams.Add("id", "proj-1")
-			req := httptest.NewRequestWithContext(context.WithValue(t.Context(), chi.RouteCtxKey, rctx),
-				http.MethodPost, "/", strings.NewReader(`{"text":"person","confirm":true}`))
-			rr := httptest.NewRecorder()
-			handler(rr, req)
-			if rr.Code != http.StatusInternalServerError || !strings.Contains(rr.Body.String(), want) {
-				t.Errorf("%s with %d deleted: %d %s", name, deleted, rr.Code, rr.Body)
-			}
+	}
+}
+
+func TestErasureRefusedByAFailingChangeIsUnavailable(t *testing.T) {
+	rr := httptest.NewRecorder()
+	deleteLogsError(rr, storage.ErrLogsStuck)
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), ErrCodeLogStorageUnavailable) || !strings.Contains(rr.Body.String(), "server log") {
+		t.Errorf("%d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestEraseLogsOfADeletedProject(t *testing.T) {
+	repo := &stubLogRepo{
+		projectCounts: map[string]int64{"gone": 2},
+		textCounts:    map[string]int64{"gone:person": 1},
+	}
+	h := NewHandlerWithLogStorage(&mockStorage{projectRepo: &mockProjectRepository{}}, &stubLogStorage{repo: repo})
+	for id, want := range map[string]int{"gone": http.StatusOK, "never-there": http.StatusNotFound} {
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", id)
+		req := httptest.NewRequestWithContext(context.WithValue(t.Context(), chi.RouteCtxKey, rctx),
+			http.MethodPost, "/", strings.NewReader(`{"text":"person","confirm":true}`))
+		rr := httptest.NewRecorder()
+		h.EraseLogs(rr, req)
+		if rr.Code != want {
+			t.Errorf("%s: %d %s", id, rr.Code, rr.Body)
 		}
+	}
+	if len(repo.deletedText) != 1 || repo.deletedText[0] != "gone:person" {
+		t.Errorf("erased %v", repo.deletedText)
 	}
 }
 

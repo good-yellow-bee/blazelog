@@ -46,13 +46,33 @@ func (h *Handler) ShowDashboard(w http.ResponseWriter, r *http.Request) {
 
 	// Fetch real stats for initial page render
 	stats := pages.DashboardStats{}
+	var access *middleware.ProjectAccess
+	if h.storage != nil {
+		role := models.ParseRole(sess.Role)
+		var err error
+		access, err = middleware.GetProjectAccess(r.Context(), sess.UserID, role, h.storage)
+		if err != nil {
+			serverError(w, "failed to get project access", err)
+			return
+		}
+	}
+	stats.Unavailable = h.logStorage == nil
 	if h.logStorage != nil {
 		ctx := r.Context()
 		filter := &storage.AggregationFilter{
 			StartTime: time.Now().Add(-24 * time.Hour),
 			EndTime:   time.Now(),
 		}
-		if rates, err := h.logStorage.Logs().GetErrorRates(ctx, filter); err == nil && rates != nil {
+		if access != nil {
+			if err := access.ApplyToAggregationFilter(filter, ""); err != nil {
+				log.Printf("warning: dashboard aggregation filter error: %v", err)
+			}
+		}
+		rates, err := h.logStorage.Logs().GetErrorRates(ctx, filter)
+		if err != nil {
+			log.Printf("dashboard stats error: %v", err)
+			stats.Unavailable = true
+		} else if rates != nil {
 			stats.TotalLogs = int(rates.TotalLogs)
 			stats.ErrorCount = int(rates.ErrorCount)
 			stats.WarningCount = int(rates.WarningCount)
@@ -60,7 +80,15 @@ func (h *Handler) ShowDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.storage != nil {
 		if alerts, err := h.storage.Alerts().ListEnabled(r.Context()); err == nil {
-			stats.ActiveAlerts = len(alerts)
+			if access != nil && !access.AllProjects {
+				for _, a := range alerts {
+					if access.CanAccessProject(a.ProjectID) {
+						stats.ActiveAlerts++
+					}
+				}
+			} else {
+				stats.ActiveAlerts = len(alerts)
+			}
 		}
 	}
 
@@ -124,7 +152,7 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 		var err error
 		access, err = middleware.GetProjectAccess(r.Context(), sess.UserID, role, h.storage)
 		if err != nil {
-			http.Error(w, "failed to get project access", http.StatusInternalServerError)
+			serverError(w, "failed to get project access", err)
 			return
 		}
 		// Validate requested project access
@@ -132,6 +160,11 @@ func (h *Handler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no access to project", http.StatusForbidden)
 			return
 		}
+	}
+
+	if h.logStorage == nil {
+		logStorageError(w, logStorageNotSetUp)
+		return
 	}
 
 	h.renderStatsJSON(w, r, timeRange, projectID, access)
@@ -165,57 +198,55 @@ func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID 
 
 	response := &DashboardStatsResponse{TimeRange: timeRange}
 
-	if h.logStorage != nil {
-		logs := h.logStorage.Logs()
+	logs := h.logStorage.Logs()
 
-		// Fetch all stats in parallel to reduce dashboard latency
-		var wg sync.WaitGroup
-		var (
-			rates     *storage.ErrorRateResult
-			vol       []*storage.VolumePoint
-			src       []*storage.SourceCount
-			httpStats *storage.HTTPStatsResult
-		)
+	// Fetch all stats in parallel to reduce dashboard latency
+	var wg sync.WaitGroup
+	var (
+		rates     *storage.ErrorRateResult
+		vol       []*storage.VolumePoint
+		src       []*storage.SourceCount
+		httpStats *storage.HTTPStatsResult
+	)
 
-		var errs [4]error
-		wg.Add(4)
-		go func() {
-			defer wg.Done()
-			rates, errs[0] = logs.GetErrorRates(ctx, filter)
-		}()
-		go func() {
-			defer wg.Done()
-			vol, errs[1] = logs.GetLogVolume(ctx, filter, interval)
-		}()
-		go func() {
-			defer wg.Done()
-			src, errs[2] = logs.GetTopSources(ctx, filter, 5)
-		}()
-		go func() {
-			defer wg.Done()
-			httpStats, errs[3] = logs.GetHTTPStats(ctx, filter)
-		}()
-		wg.Wait()
-		if err := errors.Join(errs[:]...); err != nil {
-			return nil, err
-		}
+	var errs [4]error
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		rates, errs[0] = logs.GetErrorRates(ctx, filter)
+	}()
+	go func() {
+		defer wg.Done()
+		vol, errs[1] = logs.GetLogVolume(ctx, filter, interval)
+	}()
+	go func() {
+		defer wg.Done()
+		src, errs[2] = logs.GetTopSources(ctx, filter, 5)
+	}()
+	go func() {
+		defer wg.Done()
+		httpStats, errs[3] = logs.GetHTTPStats(ctx, filter)
+	}()
+	wg.Wait()
+	if err := errors.Join(errs[:]...); err != nil {
+		return nil, err
+	}
 
-		if rates != nil {
-			response.TotalLogs = rates.TotalLogs
-			response.ErrorCount = rates.ErrorCount
-			response.WarningCount = rates.WarningCount
-			response.FatalCount = rates.FatalCount
-			response.ErrorRate = rates.ErrorRate
-		}
-		if vol != nil {
-			response.Volume = convertVolume(vol)
-		}
-		if src != nil {
-			response.TopSources = convertSources(src)
-		}
-		if httpStats != nil {
-			response.HTTPStats = convertHTTPStats(httpStats)
-		}
+	if rates != nil {
+		response.TotalLogs = rates.TotalLogs
+		response.ErrorCount = rates.ErrorCount
+		response.WarningCount = rates.WarningCount
+		response.FatalCount = rates.FatalCount
+		response.ErrorRate = rates.ErrorRate
+	}
+	if vol != nil {
+		response.Volume = convertVolume(vol)
+	}
+	if src != nil {
+		response.TopSources = convertSources(src)
+	}
+	if httpStats != nil {
+		response.HTTPStats = convertHTTPStats(httpStats)
 	}
 
 	// Fetch active alerts count

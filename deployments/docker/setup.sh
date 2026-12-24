@@ -30,12 +30,18 @@ if [ "${1:-}" = "--agent" ]; then
         echo "certs/$AGENT exists already" >&2
         exit 1
     fi
+    # Built aside and renamed, so a run that stops half way can be repeated. No agent name has a "_".
     in_server_image '
-        /blazelog cert agent --ca-dir ca --name "$AGENT" --out "$AGENT" >/dev/null
-        mv "$AGENT/$AGENT.crt" "$AGENT/agent.crt"
-        mv "$AGENT/$AGENT.key" "$AGENT/agent.key"
-        cp ca/ca.crt "$AGENT/"
-        chown -R "$OWNER" "$AGENT"'
+        new="_$AGENT"
+        rm -rf "$new"
+        trap "rm -rf \"$new\"" EXIT
+        trap "exit 1" INT TERM
+        /blazelog cert agent --ca-dir ca --name "$AGENT" --out "$new" >/dev/null
+        mv "$new/$AGENT.crt" "$new/agent.crt"
+        mv "$new/$AGENT.key" "$new/agent.key"
+        cp ca/ca.crt "$new/"
+        chown -R "$OWNER" "$new"
+        mv "$new" "$AGENT"'
     echo "certs/$AGENT is ready: copy this folder to the machine of the agent"
     exit 0
 fi

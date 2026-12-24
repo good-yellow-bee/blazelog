@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
-	"strings"
 )
 
 // cspNonceKey stores the request-specific CSP nonce in context.
@@ -32,18 +31,16 @@ func generateCSPNonce() (string, error) {
 }
 
 func buildCSPHeader(nonce string) string {
-	scriptSrc := []string{"'self'", "https://cdn.jsdelivr.net"}
-	if nonce != "" {
-		scriptSrc = append([]string{"'self'", "'nonce-" + nonce + "'"}, "https://cdn.jsdelivr.net")
-	} else {
+	scriptSrc := "'self' 'nonce-" + nonce + "'"
+	if nonce == "" {
 		// Fallback for nonce generation failure to avoid breaking web UI.
-		scriptSrc = append([]string{"'self'", "'unsafe-inline'"}, "https://cdn.jsdelivr.net")
+		scriptSrc = "'self' 'unsafe-inline'"
 	}
 
 	return "default-src 'self'; " +
-		"script-src " + strings.Join(scriptSrc, " ") + "; " +
-		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-		"font-src 'self' https://fonts.gstatic.com; " +
+		"script-src " + scriptSrc + "; " +
+		"style-src 'self' 'unsafe-inline'; " +
+		"font-src 'self'; " +
 		"img-src 'self' data:; " +
 		"connect-src 'self'; " +
 		"object-src 'none'; " +
@@ -94,7 +91,7 @@ func Recoverer(next http.Handler) http.Handler {
 		defer func() {
 			if err := recover(); err != nil {
 				log.Printf("PANIC recovered: %v\nRequest: %s %s\nStack:\n%s",
-					err, r.Method, r.URL.Path, debug.Stack())
+					err, r.Method, r.URL.EscapedPath(), debug.Stack())
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusInternalServerError)
 				if _, writeErr := w.Write([]byte(`{"error":{"code":"INTERNAL_ERROR","message":"Internal server error"}}`)); writeErr != nil {

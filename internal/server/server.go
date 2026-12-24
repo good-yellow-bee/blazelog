@@ -115,6 +115,10 @@ func New(cfg *Config) (*Server, error) {
 		log.Printf("WARNING: gRPC server running in insecure mode (no TLS)")
 	}
 
+	if cfg.LogBuffer == nil {
+		log.Printf("WARNING: %s", storageOffNote)
+	}
+
 	processor := NewProcessor(cfg.Verbose, cfg.LogBuffer)
 	handler := NewHandler(processor, cfg.Agents, cfg.Verbose)
 	grpcServer := grpc.NewServer(opts...)

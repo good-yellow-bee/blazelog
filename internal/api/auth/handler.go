@@ -112,7 +112,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	// Check lockout
 	if h.lockoutTracker.IsLocked(req.Username) {
 		remaining := h.lockoutTracker.RemainingLockoutTime(req.Username)
-		log.Printf("login blocked: account %s locked for %v", req.Username, remaining)
+		log.Printf("login blocked: account %.64q locked for %v", req.Username, remaining)
 		jsonError(w, http.StatusTooManyRequests, errCodeAccountLocked, "account temporarily locked due to too many failed attempts")
 		return
 	}
@@ -126,8 +126,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
-		h.lockoutTracker.RecordFailure(req.Username)
-		log.Printf("login failed: user %s not found", req.Username)
+		h.lockoutTracker.RecordUnknownFailure(req.Username)
+		log.Printf("login failed: user %.64q not found", req.Username)
 		jsonError(w, http.StatusUnauthorized, errCodeUnauthorized, "invalid credentials")
 		return
 	}
@@ -135,7 +135,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	// Verify password
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
 		h.lockoutTracker.RecordFailure(req.Username)
-		log.Printf("login failed: invalid password for user %s", req.Username)
+		log.Printf("login failed: invalid password for user %.64q", req.Username)
 		jsonError(w, http.StatusUnauthorized, errCodeUnauthorized, "invalid credentials")
 		return
 	}
@@ -152,14 +152,14 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Generate refresh token
-	refreshToken, err := h.tokenService.CreateRefreshToken(ctx, user.ID)
+	refreshToken, err := h.tokenService.CreateRefreshTokenWithVersion(ctx, user.ID, user.TokenVersion)
 	if err != nil {
 		log.Printf("login error: generate refresh token: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
 	}
 
-	log.Printf("login success: user %s", req.Username)
+	log.Printf("login success: user %.64q", req.Username)
 
 	jsonOK(w, &LoginResponse{
 		AccessToken:  accessToken,
@@ -201,7 +201,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rotate refresh token (revoke old, create new)
-	newRefreshToken, err := h.tokenService.RotateRefreshToken(ctx, req.RefreshToken, user.ID)
+	newRefreshToken, err := h.tokenService.RotateRefreshTokenWithVersion(ctx, req.RefreshToken, user.ID, user.TokenVersion)
 	if err != nil {
 		log.Printf("refresh error: rotate refresh token: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")

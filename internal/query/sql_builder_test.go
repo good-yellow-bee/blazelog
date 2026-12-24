@@ -19,7 +19,7 @@ func TestSQLBuilder_Build(t *testing.T) {
 		{
 			name:     "simple equality",
 			expr:     `level == "error"`,
-			wantSQL:  "(lower(level) = ?)",
+			wantSQL:  "(lowerUTF8(level) = ?)",
 			wantArgs: []any{"error"},
 		},
 		{
@@ -37,31 +37,31 @@ func TestSQLBuilder_Build(t *testing.T) {
 		{
 			name:     "contains",
 			expr:     `message contains "timeout"`,
-			wantSQL:  "position(lower(message), ?) > 0",
+			wantSQL:  "position(lowerUTF8(message), ?) > 0",
 			wantArgs: []any{"timeout"},
 		},
 		{
 			name:     "startsWith",
 			expr:     `uri startsWith "/api/"`,
-			wantSQL:  "startsWith(lower(uri), ?)",
+			wantSQL:  "startsWith(lowerUTF8(uri), ?)",
 			wantArgs: []any{"/api/"},
 		},
 		{
 			name:     "and logic",
 			expr:     `level == "error" and http_status >= 500`,
-			wantSQL:  "((lower(level) = ?) AND (http_status >= ?))",
+			wantSQL:  "((lowerUTF8(level) = ?) AND (http_status >= ?))",
 			wantArgs: []any{"error", 500},
 		},
 		{
 			name:     "or logic",
 			expr:     `level == "error" or level == "fatal"`,
-			wantSQL:  "((lower(level) = ?) OR (lower(level) = ?))",
+			wantSQL:  "((lowerUTF8(level) = ?) OR (lowerUTF8(level) = ?))",
 			wantArgs: []any{"error", "fatal"},
 		},
 		{
 			name:     "not operator",
 			expr:     `not (level == "debug")`,
-			wantSQL:  "NOT ((lower(level) = ?))",
+			wantSQL:  "NOT ((lowerUTF8(level) = ?))",
 			wantArgs: []any{"debug"},
 		},
 	}
@@ -101,12 +101,12 @@ func TestSQLBuilder_JSONFields(t *testing.T) {
 		{
 			name:    "json field access",
 			expr:    `fields.status == "200"`,
-			wantSQL: "(JSONExtractString(fields, 'status') = ?)",
+			wantSQL: "(lowerUTF8(JSONExtractString(fields, 'status')) = ?)",
 		},
 		{
 			name:    "labels access",
 			expr:    `labels.env == "production"`,
-			wantSQL: "(JSONExtractString(labels, 'env') = ?)",
+			wantSQL: "(lowerUTF8(JSONExtractString(labels, 'env')) = ?)",
 		},
 	}
 
@@ -171,5 +171,27 @@ func TestSQLBuilder_TimeFunctions(t *testing.T) {
 				t.Errorf("SQL = %q, want %q", result.SQL, tt.wantSQL)
 			}
 		})
+	}
+}
+
+// A pattern of "matches" keeps its capitals, or \D would become \d.
+func TestBuildMatchesKeepsPattern(t *testing.T) {
+	build := func(expression string) (*BuildResult, error) {
+		parsed, err := NewQueryDSL(DefaultFields).Parse(expression)
+		if err != nil {
+			t.Fatalf("%s: %v", expression, err)
+		}
+		return NewSQLBuilder(DefaultFields).Build(parsed)
+	}
+
+	built, err := build(`message matches "\\D+ Ab"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if built.SQL != "match(message, ?)" || len(built.Args) != 1 || built.Args[0] != `(?i)\D+ Ab` {
+		t.Errorf("SQL = %q, args = %q", built.SQL, built.Args)
+	}
+	if _, err := build(`message matches "(a+)+"`); err == nil {
+		t.Error("nested quantifiers were accepted")
 	}
 }

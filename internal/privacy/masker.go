@@ -248,6 +248,77 @@ func (m *Masker) MaskLabels(labels map[string]string) map[string]string {
 	return out
 }
 
+// reAccessUser finds the sign-in name of an access line the parser rejected, for example one
+// with a log format of its own: address, dash, name, time.
+var reAccessUser = regexp.MustCompile(`^((?:\S+ )?[0-9a-fA-F]*[.:][0-9a-fA-F.:]+ - )(.+?)( \[?\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\]?(?:\s|$))`)
+
+// reAccessUserElsewhere finds it when something stands before the address, the ident is not "-"
+// or the time is ISO. A request must follow the time, so that ordinary text stays.
+var reAccessUserElsewhere = regexp.MustCompile(`(?:^|[^0-9a-fA-F.:])` +
+	`(?:\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?|(?:[0-9a-fA-F]{1,4}:)+:[0-9a-fA-F:.]*|::[0-9a-fA-F:.]+|(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}) [^\s\[\]]+ ([^\[\]\n]+?)` +
+	`(?: \[(?:` + clfTime + `|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?)\]| ` + clfTime + `) "(?:(?:GET|HEAD|POST|PUT|PATCH|PURGE|DELETE|OPTIONS|CONNECT|TRACE|PROPFIND) |-")`)
+
+const clfTime = `\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}`
+
+// MaskRemoteUser masks the sign-in name of an access log entry in its fields and in texts: in front
+// of the bracketed time (nginx, Apache) or after the dash (PHP-FPM). "-" and empty names stay.
+func MaskRemoteUser(fields map[string]any, texts ...*string) {
+	user, ok := fields["remote_user"].(string)
+	if !ok {
+		for _, text := range texts {
+			if m := reAccessUser.FindStringSubmatchIndex(*text); len(m) > 0 {
+				maskUser(text, m[4], m[5])
+			}
+			maskUserElsewhere(text)
+		}
+		return
+	}
+	if noUser(user) {
+		return
+	}
+	fields["remote_user"] = Name
+	for _, text := range texts {
+		before, after := " ", " ["
+		if !strings.Contains(*text, before+user+after) {
+			before, after = " - ", " " // PHP-FPM
+		}
+		*text = strings.Replace(*text, before+user+after, before+Name+after, 1)
+	}
+}
+
+// accessHead is how far before the request reAccessUserElsewhere looks: address, ident, name and time.
+const accessHead = 512
+
+// maskUserElsewhere runs reAccessUserElsewhere only where a quoted request follows a time:
+// over a whole long entry it takes milliseconds.
+func maskUserElsewhere(text *string) {
+	for from := 0; ; {
+		i := strings.Index((*text)[from:], ` "`)
+		if i < 0 {
+			return
+		}
+		i += from
+		from = i + 2
+		if i == 0 || (*text)[i-1] != ']' && ((*text)[i-1] < '0' || (*text)[i-1] > '9') {
+			continue
+		}
+		start := max(0, i-accessHead)
+		window := (*text)[start:min(len(*text), i+len(` "PROPFIND `))]
+		if m := reAccessUserElsewhere.FindStringSubmatchIndex(window); len(m) > 0 {
+			maskUser(text, start+m[2], start+m[3])
+			return
+		}
+	}
+}
+
+func maskUser(text *string, start, end int) {
+	if user := (*text)[start:end]; !noUser(user) && user != Name {
+		*text = (*text)[:start] + Name + (*text)[end:]
+	}
+}
+
+func noUser(user string) bool { return strings.Trim(user, "- ") == "" || user == `""` }
+
 // sanitizeText removes NUL bytes and replaces invalid UTF-8 sequences.
 func sanitizeText(text string) string {
 	if strings.IndexByte(text, 0) >= 0 {

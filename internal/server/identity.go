@@ -33,7 +33,7 @@ func (h *Handler) authenticate(ctx context.Context) (*models.Agent, error) {
 		key = strings.TrimPrefix(values[0], "Bearer ")
 	}
 	if key == "" {
-		return nil, h.refuse(ctx, "the agent sent no key: create one on the server with \"blazectl agent create\"")
+		return nil, h.refuse(ctx, "the agent sent no key: create one on the server with \"blazelog agent create\"")
 	}
 	agent, err := h.registry.GetByKeyHash(ctx, models.HashAgentKey(key))
 	if err != nil {

@@ -459,7 +459,7 @@ paths:
           in: query
           schema:
             type: string
-          description: Text to find in the message, case-sensitive
+          description: Text to find in the message, at most 10000 bytes (400 if longer)
         - $ref: '#/components/parameters/SearchMode'
         - name: filter
           in: query
@@ -765,7 +765,7 @@ paths:
     put:
       tags: [Projects]
       summary: Update project
-      description: Admin only. Fields left out or empty stay as they are.
+      description: Admin only. Fields left out stay as they are, as does an empty name; an empty description empties it.
       parameters:
         - $ref: '#/components/parameters/ProjectID'
       requestBody:
@@ -815,6 +815,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          description: The server still builds its search index (`LOG_STORAGE_UNAVAILABLE`), nothing is deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/projects/{id}/users:
     get:
@@ -931,6 +937,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '504':
+          description: Counting took longer than 30 s (`TIMEOUT`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/projects/{id}/logs/erase:
     post:
@@ -939,6 +951,7 @@ paths:
       description: |
         Admin only. Looks for the text in the message, raw line, URI, fields and labels, in any case.
         Without `confirm` it only counts. Deleted entries can't be brought back.
+        While the server still builds its search index, deleting answers 503: try again later.
       parameters:
         - $ref: '#/components/parameters/ProjectID'
       requestBody:
@@ -1231,7 +1244,8 @@ components:
         enum: [token, substring, phrase]
         default: token
       description: |
-        How `q` is matched: `token` one whole word, `phrase` all its words in any order, `substring` any part of the text
+        How `q` is matched: `token` every word of it, in any order, as whole words; `phrase` the text exactly as written,
+        not cutting a word at either end; `substring` any part of the text. Only `substring` tells capitals apart
     ProjectID:
       name: id
       in: path
@@ -1512,6 +1526,7 @@ components:
                 - VALIDATION_FAILED
                 - UNAUTHORIZED
                 - FORBIDDEN
+                - no_project_access
                 - NOT_FOUND
                 - CONFLICT
                 - ACCOUNT_LOCKED
@@ -1581,15 +1596,24 @@ components:
               message: resource already exists
 
     NoProjectAccess:
-      description: The account has no access to this project
+      description: The account has no access to this project, or has no assigned projects
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
-          example:
-            error:
-              code: FORBIDDEN
-              message: no access to project
+          examples:
+            project_forbidden:
+              summary: Requested project is not assigned to the account
+              value:
+                error:
+                  code: FORBIDDEN
+                  message: no access to project
+            no_project_access:
+              summary: Non-admin account has no assigned projects (GET /api/v1/logs)
+              value:
+                error:
+                  code: no_project_access
+                  message: account has no project access
 
     NoLogStorage:
       description: The server runs without log storage

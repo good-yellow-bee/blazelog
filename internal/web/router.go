@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/good-yellow-bee/blazelog/internal/api/auth"
 	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/web/handlers"
 	"github.com/good-yellow-bee/blazelog/internal/web/middleware"
@@ -18,8 +19,10 @@ func (s *Server) Routes() chi.Router {
 	// Redirect trailing slashes (preserving query string)
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
-				newURL := strings.TrimSuffix(r.URL.Path, "/")
+			path := r.URL.EscapedPath() // "%2F" at the end is no slash to drop
+			if path != "/" && strings.HasSuffix(path, "/") {
+				// One leading slash and escaped: "//host" or "/\host" would leave this server.
+				newURL := "/" + strings.Trim(path, "/")
 				if r.URL.RawQuery != "" {
 					newURL += "?" + r.URL.RawQuery
 				}
@@ -35,6 +38,14 @@ func (s *Server) Routes() chi.Router {
 			if r.TLS == nil && strings.ToLower(r.Header.Get("X-Forwarded-Proto")) != "https" {
 				r = csrf.PlaintextHTTPRequest(r)
 			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	// Before the CSRF check, which reads the whole form.
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Body = http.MaxBytesReader(w, r.Body, auth.MaxLoginBody)
 			next.ServeHTTP(w, r)
 		})
 	})
@@ -66,7 +77,7 @@ func (s *Server) Routes() chi.Router {
 
 	// Protected routes
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.RequireSession(s.sessions))
+		r.Use(middleware.RequireSession(s.sessions, s.storage))
 
 		r.Get("/", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/dashboard", http.StatusFound)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/api/health"
+	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
 )
@@ -100,6 +101,13 @@ func New(cfg *Config, store storage.Storage, logStore storage.LogStorage) (*Serv
 	}
 
 	cfg.SetDefaults()
+
+	// A wrong entry stops the start: without the proxy every client would share its address.
+	if len(cfg.TrustedProxies) > 0 {
+		if err := middleware.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+			return nil, fmt.Errorf("auth.trusted_proxies: %w", err)
+		}
+	}
 
 	// Create session store for web UI authentication (24 hour TTL)
 	sessions := session.NewStore(24 * time.Hour)

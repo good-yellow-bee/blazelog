@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
+	"github.com/good-yellow-bee/blazelog/internal/api/projects"
 	"github.com/spf13/cobra"
 )
 
@@ -56,10 +58,20 @@ Examples:
 		defer client.logout(ctx)
 
 		project, err := client.project(ctx, logsProjectName, logsProjectID)
+		// Logs outlive a project deleted with --skip-logs; the server knows them by the id.
+		recordMissing := errors.Is(err, errProjectNotFound) && logsProjectID != ""
+		if recordMissing {
+			fmt.Printf("There is no record of a project with ID %s: searching the entries still kept under it.\n", logsProjectID)
+			project, err = &projects.ProjectResponse{ID: logsProjectID, Name: logsProjectID}, nil
+		}
 		if err != nil {
 			return err
 		}
 		preview, err := client.eraseLogs(ctx, project.ID, text, false)
+		var answer *apiError
+		if recordMissing && errors.As(err, &answer) && answer.code == "NOT_FOUND" {
+			return fmt.Errorf("%w: no log entries are kept under ID %s either: check the ID (after an earlier erasure this means that none are left)", errProjectNotFound, logsProjectID)
+		}
 		if err != nil {
 			return fmt.Errorf("count matching logs: %w", err)
 		}
@@ -100,8 +112,13 @@ func confirmed(force bool, prompt string) (bool, error) {
 		return true, nil
 	}
 	fmt.Print(prompt)
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil && line == "" {
+	return answeredYes(os.Stdin)
+}
+
+func answeredYes(in io.Reader) (bool, error) {
+	line, err := bufio.NewReader(in).ReadString('\n')
+	// The end of the input ends an answer too; any other error leaves it unfinished.
+	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
 		return false, fmt.Errorf("no answer, nothing was deleted (--force skips the question): %w", err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(line), "y") {

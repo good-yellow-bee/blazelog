@@ -1,8 +1,17 @@
 package auth
 
 import (
+	"strings"
 	"sync"
 	"time"
+)
+
+// MaxLoginBody bounds the body of a token refresh request and of the web forms, login included.
+const MaxLoginBody = 64 << 10
+
+const (
+	maxKeyLen       = 64    // usernames have at most 32 characters
+	maxUnknownNames = 10000 // names without an account that are counted at once
 )
 
 // lockoutEntry tracks failed login attempts for an account.
@@ -20,7 +29,8 @@ type lockoutEntry struct {
 // persistent lockout state, consider using Redis or database-backed storage.
 type LockoutTracker struct {
 	mu              sync.RWMutex
-	entries         map[string]*lockoutEntry // keyed by username or IP
+	entries         map[string]*lockoutEntry // existing accounts, keyed by username
+	unknown         map[string]*lockoutEntry // names without an account, capped
 	threshold       int                      // number of failures before lockout
 	lockoutDuration time.Duration
 }
@@ -29,6 +39,7 @@ type LockoutTracker struct {
 func NewLockoutTracker(threshold int, duration time.Duration) *LockoutTracker {
 	tracker := &LockoutTracker{
 		entries:         make(map[string]*lockoutEntry),
+		unknown:         make(map[string]*lockoutEntry),
 		threshold:       threshold,
 		lockoutDuration: duration,
 	}
@@ -39,16 +50,53 @@ func NewLockoutTracker(threshold int, duration time.Duration) *LockoutTracker {
 	return tracker
 }
 
-// RecordFailure records a failed login attempt.
+func shortKey(key string) string {
+	if len(key) > maxKeyLen {
+		return key[:maxKeyLen]
+	}
+	return key
+}
+
+// lookup returns the entry of a shortened key, or nil. The caller holds mu.
+func (t *LockoutTracker) lookup(key string) *lockoutEntry {
+	if entry := t.entries[key]; entry != nil {
+		return entry
+	}
+	return t.unknown[key]
+}
+
+// RecordFailure records a failed login to an existing account.
 // Returns true if the account is now locked.
 func (t *LockoutTracker) RecordFailure(key string) bool {
+	return t.record(key, false)
+}
+
+// RecordUnknownFailure records a failed login with a name that has no account.
+// They are kept apart from accounts; at maxUnknownNames any one of them is dropped.
+func (t *LockoutTracker) RecordUnknownFailure(key string) bool {
+	return t.record(key, true)
+}
+
+func (t *LockoutTracker) record(key string, unknown bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	entry, exists := t.entries[key]
+	// A copy, so that a cut name does not keep the whole one in memory.
+	key = strings.Clone(shortKey(key))
+	entries := t.entries
+	if unknown {
+		entries = t.unknown
+	}
+	entry, exists := entries[key]
 	if !exists {
+		if unknown && len(entries) >= maxUnknownNames {
+			for old := range entries {
+				delete(entries, old)
+				break
+			}
+		}
 		entry = &lockoutEntry{}
-		t.entries[key] = entry
+		entries[key] = entry
 	}
 
 	// If already locked and not expired, don't increment
@@ -81,8 +129,8 @@ func (t *LockoutTracker) IsLocked(key string) bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	entry, exists := t.entries[key]
-	if !exists {
+	entry := t.lookup(shortKey(key))
+	if entry == nil {
 		return false
 	}
 
@@ -104,8 +152,8 @@ func (t *LockoutTracker) RemainingLockoutTime(key string) time.Duration {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
-	entry, exists := t.entries[key]
-	if !exists {
+	entry := t.lookup(shortKey(key))
+	if entry == nil {
 		return 0
 	}
 
@@ -126,7 +174,8 @@ func (t *LockoutTracker) ClearFailures(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	delete(t.entries, key)
+	delete(t.entries, shortKey(key))
+	delete(t.unknown, shortKey(key))
 }
 
 // cleanupLoop periodically removes expired entries.
@@ -145,10 +194,12 @@ func (t *LockoutTracker) cleanup() {
 	defer t.mu.Unlock()
 
 	now := time.Now()
-	for key, entry := range t.entries {
-		// Remove entries with expired lockouts or no failures
-		if entry.failures == 0 || (entry.lockedAt.After(time.Time{}) && now.After(entry.expiresAt)) {
-			delete(t.entries, key)
+	for _, entries := range []map[string]*lockoutEntry{t.entries, t.unknown} {
+		for key, entry := range entries {
+			// Remove entries with expired lockouts or no failures
+			if entry.failures == 0 || (entry.lockedAt.After(time.Time{}) && now.After(entry.expiresAt)) {
+				delete(entries, key)
+			}
 		}
 	}
 }

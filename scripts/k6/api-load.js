@@ -5,6 +5,10 @@ import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { Rate, Trend } from 'k6/metrics';
 
+if (!__ENV.BLAZELOG_PASS) {
+  throw new Error('set BLAZELOG_PASS to the password of the BlazeLog user');
+}
+
 // Custom metrics
 const errorRate = new Rate('errors');
 const healthLatency = new Trend('health_latency');
@@ -65,7 +69,7 @@ export function setup() {
   // Login to get auth token
   const loginRes = http.post(`${BASE_URL}/api/auth/login`, JSON.stringify({
     username: __ENV.BLAZELOG_USER || 'admin',
-    password: __ENV.BLAZELOG_PASS || 'admin123',
+    password: __ENV.BLAZELOG_PASS,
   }), {
     headers: { 'Content-Type': 'application/json' },
   });

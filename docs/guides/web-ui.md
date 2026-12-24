@@ -4,8 +4,6 @@ Open `https://<your server>:8080` and sign in. The first account is `admin`, see
 
 You stay signed in for 24 hours, or 30 days with **Remember me**. A restart of the server signs everybody out. The button next to the name BlazeLog switches between light and dark.
 
-The browser loads the chart library from `cdn.jsdelivr.net` and fonts from Google. Without access to the first, the dashboard has no charts.
-
 ## Dashboard
 
 Choose the **Range** (15 minutes to 30 days, at first 24 hours) and how often the page refreshes (at first every 30 seconds).
@@ -40,11 +38,11 @@ Choose the **Range** (15 minutes to 30 days, at first 24 hours) and how often th
 
 | Search mode | Finds messages with |
 |-------------|---------------------|
-| Token (default) | This one whole word |
-| Phrase | All of these whole words, in any order |
+| Token (default) | Every word you typed, in any order, as whole words |
+| Phrase | The text exactly as written, not cutting a word at either end |
 | Substring | This text anywhere, also inside words. Slower |
 
-All three distinguish upper and lower case. In Token and Phrase a word has only letters and digits: `payment_failed`, a path or a class name gives an error, so use Substring for them.
+Token and Phrase find a word however it is written, "payment" also as "Payment". Substring tells capitals apart.
 
 ### Live
 
