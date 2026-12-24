@@ -304,8 +304,7 @@ var cases = []testCase{
 	}, true},
 }
 
-// nextMidnight is the first midnight still to come: the day it begins has no log file yet, also
-// on a shop that has already written today.
+// nextMidnight begins a day that has no log file yet, even on a shop that wrote today.
 func nextMidnight(now time.Time, zone *time.Location) time.Time {
 	now = now.In(zone)
 	return time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, zone)
