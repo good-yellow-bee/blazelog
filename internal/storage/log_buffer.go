@@ -166,7 +166,7 @@ func (b *LogBuffer) dropOldestKept(excess int) {
 	b.setPending(b.pending - dropped)
 	b.dropped += int64(dropped)
 	metrics.BufferDroppedTotal.Add(float64(dropped))
-	log.Printf("warning: log buffer overflow, dropped %d oldest entries", dropped)
+	log.Printf("ERROR: log buffer overflow, dropped %d oldest entries", dropped)
 }
 
 // dropKept counts what is lost when the buffer stops without having stored it.
@@ -269,7 +269,13 @@ func (b *LogBuffer) giveBack(failed []*pendingBatch, err error) {
 	b.queue = kept
 	b.setPending(pending)
 	metrics.BufferFlushErrors.Inc()
-	log.Printf("log buffer flush error, %d entries given back to their agents, %d kept: %v", returned, pending, err)
+	// At a stop the kept entries may have no next attempt: dropKept reports them as lost.
+	outcome, keptAs := "nothing is lost: ", "kept to be stored again"
+	if b.stopped && pending > 0 {
+		outcome, keptAs = "", "not stored while the server stops"
+	}
+	log.Printf("log buffer flush error, %s%d entries given back to their agents to be sent again, %d %s: %v",
+		outcome, returned, pending, keptAs, err)
 }
 
 // Close stops the buffer and flushes remaining entries.

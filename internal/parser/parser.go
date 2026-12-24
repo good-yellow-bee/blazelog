@@ -16,8 +16,10 @@ import (
 // Common errors returned by parsers.
 var (
 	ErrInvalidFormat = errors.New("invalid log format")
-	ErrEmptyLine     = errors.New("empty line")
-	ErrParseFailed   = errors.New("failed to parse log line")
+	// ErrTimestamp is for a line whose time a custom format cannot read.
+	ErrTimestamp   = errors.New("the time of a line does not fit timestamp_format")
+	ErrEmptyLine   = errors.New("empty line")
+	ErrParseFailed = errors.New("failed to parse log line")
 )
 
 // Parser is the interface that all log parsers must implement.

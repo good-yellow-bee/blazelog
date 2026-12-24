@@ -235,12 +235,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 	// Initialize ClickHouse storage (if enabled)
 	var logBuffer *storage.LogBuffer
 	var logStore storage.LogStorage
+	interruptDeletions := func() {}
 	if cfg.ClickHouse.Enabled {
-		var chErr error
-		logBuffer, logStore, chErr = initClickHouse(cfg)
+		buffer, clickHouse, chErr := initClickHouse(cfg)
 		if chErr != nil {
 			return fmt.Errorf("init clickhouse: %w", chErr)
 		}
+		logBuffer, logStore, interruptDeletions = buffer, clickHouse, clickHouse.InterruptDeletions
 		defer logStore.Close()
 		defer logBuffer.Close()
 	}
@@ -348,6 +349,8 @@ func runServer(cmd *cobra.Command, args []string) error {
 	// Entries come in over gRPC only: once it has ended, the buffer can be
 	// flushed. The stores close last, in the deferred calls.
 	<-grpcDone
+	// The flush waits for a running deletion of logs, which can take far longer than a stop may.
+	interruptDeletions()
 	if logBuffer != nil {
 		if err := logBuffer.Close(); err != nil {
 			log.Printf("log buffer close error: %v", err)
@@ -428,7 +431,7 @@ func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStora
 const minBufferSize = 15000
 
 // initClickHouse initializes ClickHouse storage and returns a LogBuffer and LogStorage.
-func initClickHouse(cfg *Config) (*storage.LogBuffer, storage.LogStorage, error) {
+func initClickHouse(cfg *Config) (*storage.LogBuffer, *storage.ClickHouseStorage, error) {
 	// Parse flush interval
 	flushInterval, err := time.ParseDuration(cfg.ClickHouse.FlushInterval)
 	if err != nil {

@@ -176,6 +176,11 @@ func (p *CustomParser) ParseWithContext(_ context.Context, line string) (*models
 	return p.parseRegex(line)
 }
 
+// timestampError names the setting and nothing of the line, so that it can be logged.
+func (p *CustomParser) timestampError() error {
+	return fmt.Errorf("%w: parser %q: %w", ErrInvalidFormat, p.config.Name, ErrTimestamp)
+}
+
 // parseRegex parses a log line using the configured regex pattern.
 func (p *CustomParser) parseRegex(line string) (*models.LogEntry, error) {
 	if p.regex == nil {
@@ -207,7 +212,7 @@ func (p *CustomParser) parseRegex(line string) (*models.LogEntry, error) {
 		if idx, ok := p.groupNames[tsField]; ok && idx < len(matches) && matches[idx] != "" {
 			ts, err := p.parseLocal(p.config.TimestampFormat, matches[idx])
 			if err != nil {
-				return nil, err
+				return nil, p.timestampError()
 			}
 			entry.Timestamp = ts
 		}
@@ -270,7 +275,7 @@ func (p *CustomParser) parseJSON(line string) (*models.LogEntry, error) {
 				if v != "" {
 					parsed, err := p.parseLocal(p.config.TimestampFormat, v)
 					if err != nil {
-						return nil, err
+						return nil, p.timestampError()
 					}
 					entry.Timestamp = parsed
 				}
