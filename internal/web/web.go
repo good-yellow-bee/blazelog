@@ -61,6 +61,9 @@ func (s *Server) StaticFS() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The file server adds a slash to a folder, which the router drops again.
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if name == "" {
+			name = "." // the root
+		}
 		if info, err := fs.Stat(sub, name); err == nil && info.IsDir() {
 			http.NotFound(w, r)
 			return
