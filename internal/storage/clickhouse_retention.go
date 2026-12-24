@@ -244,13 +244,15 @@ var ErrLogsChanging = errors.New("an earlier change of the logs table is still r
 // ErrLogsStuck is ErrLogsChanging for a change that fails and may never end by itself.
 var ErrLogsStuck = errors.New("an earlier change of the logs table is failing and stops deletions, see the server log")
 
-// refuseWhileChanging returns busy while a change of the logs table with a command like only
+// refuseWhileChanging returns busy while a change of the logs or a summary table with a command like only
 // is unfinished, and ErrLogsStuck if any change has failed: then the operator has to act.
 func (r *clickhouseLogRepo) refuseWhileChanging(ctx context.Context, only string, busy error) error {
-	var database, id, command, reason string
-	err := r.db.QueryRowContext(ctx, `SELECT database, mutation_id, command, latest_fail_reason FROM system.mutations
-		WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done AND (command LIKE ? OR latest_fail_reason != '')
-		ORDER BY latest_fail_reason = '', create_time LIMIT 1`, only).Scan(&database, &id, &command, &reason)
+	var database, table, id, command, reason string
+	// The tables behind the summary views are named .inner_id.<uuid>.
+	err := r.db.QueryRowContext(ctx, `SELECT database, table, mutation_id, command, latest_fail_reason FROM system.mutations
+		WHERE database = currentDatabase() AND (table = 'logs' OR startsWith(table, '.inner_id.'))
+			AND NOT is_done AND (command LIKE ? OR latest_fail_reason != '')
+		ORDER BY latest_fail_reason = '', create_time LIMIT 1`, only).Scan(&database, &table, &id, &command, &reason)
 	var exception *clickhouse.Exception
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -264,11 +266,11 @@ func (r *clickhouseLogRepo) refuseWhileChanging(ctx context.Context, only string
 	case reason == "":
 		return busy
 	}
-	log.Printf("a change of the logs table has failed and stops every deletion until it ends. Change: %s. Failure: %s. "+
+	log.Printf("a change of the table %s has failed and stops every deletion until it ends. Change: %s. Failure: %s. "+
 		"Remove the cause of the failure, or stop the change in ClickHouse with "+
-		"KILL MUTATION WHERE database = '%s' AND table = 'logs' AND mutation_id = '%s'; then repeat the request. "+
+		"KILL MUTATION WHERE database = '%s' AND table = '%s' AND mutation_id = '%s'; then repeat the request. "+
 		"A stopped change is not run again by itself: repeat a stopped erasure too",
-		command, reason, database, id)
+		table, command, reason, database, table, id)
 	return ErrLogsStuck
 }
 
