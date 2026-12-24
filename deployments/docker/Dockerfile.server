@@ -46,7 +46,7 @@ RUN CGO_ENABLED=1 xx-go build \
     && xx-verify /blazelog
 
 # Runtime stage - Alpine for better volume support
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 
 # Install ca-certificates and create user
 RUN apk upgrade --no-cache \
