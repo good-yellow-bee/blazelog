@@ -113,7 +113,14 @@ func (s *ClickHouseStorage) Open() error {
 	s.db = db
 	s.pinger = clickhouse.OpenDB(&pingOpts)
 	s.logs = &clickhouseLogRepo{db: db, readSlots: make(chan struct{}, maxConcurrentReads)}
+	s.logs.stopping, s.logs.stop = context.WithCancel(context.Background())
 	return nil
+}
+
+// InterruptDeletions makes the running and all later deletions of logs fail, so that the
+// server can stop. A change already given to ClickHouse goes on there.
+func (s *ClickHouseStorage) InterruptDeletions() {
+	s.logs.stop()
 }
 
 // Close closes the database connection.
@@ -299,6 +306,9 @@ type clickhouseLogRepo struct {
 
 	insertMu sync.Mutex
 	settled  bool // no insert with an unknown outcome is left, under insertMu
+
+	stopping context.Context // done once deletions are interrupted
+	stop     context.CancelFunc
 }
 
 // InsertBatch stores the entries that are not in the table yet, so a batch

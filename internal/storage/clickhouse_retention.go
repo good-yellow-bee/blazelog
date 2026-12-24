@@ -278,6 +278,9 @@ func (r *clickhouseLogRepo) refuseWhileChanging(ctx context.Context, only string
 // are recounted without them first, so after an error the entries are still there to find, and
 // repeating the call corrects both.
 func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where string, args []any, prepare func(context.Context) error) (int64, error) {
+	ctx, done := r.interruptible(ctx)
+	defer done()
+
 	if err := r.refuseWhileChanging(ctx, "%MATERIALIZE INDEX idx_message_lower%", ErrIndexBuilding); err != nil {
 		return 0, err
 	}
@@ -339,8 +342,25 @@ const mutationTimeout = 5 * time.Minute
 func (r *clickhouseLogRepo) mutate(ctx context.Context, query string, args ...any) error {
 	ctx, cancel := context.WithTimeout(ctx, mutationTimeout)
 	defer cancel()
+	// Again here: the statements of a deletion do not end with its request.
+	ctx, done := r.interruptible(ctx)
+	defer done()
 	_, err := r.db.ExecContext(ctx, query, args...)
 	return err
+}
+
+// interruptible returns ctx ending at InterruptDeletions too.
+func (r *clickhouseLogRepo) interruptible(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	// AfterFunc cancels in its own goroutine, too late for a statement sent right away.
+	if r.stopping.Err() != nil {
+		cancel()
+	}
+	unregister := context.AfterFunc(r.stopping, cancel)
+	return ctx, func() {
+		unregister()
+		cancel()
+	}
 }
 
 // insertSelect is mutate for an insert: after an error the next call waits until it has ended.
