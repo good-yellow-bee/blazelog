@@ -10,29 +10,47 @@ import (
 const (
 	// largePage is the number of entries above which a page counts as large.
 	largePage = 100
-	// maxLargePages bounds the server's memory: a page of 1000 large entries takes about 300 MB.
+	// maxLargePages limits the server's memory: a page of 1000 large entries takes about 300 MB.
 	maxLargePages = 2
-	// largePageHold keeps a client that reads slowly from blocking the others.
+	// largePageHold is how long a client that reads slowly can keep others waiting.
 	largePageHold = 30 * time.Second
 )
 
 var largePages = make(chan struct{}, maxLargePages)
 
-// HoldPage waits until a page of up to limit entries may be built. Call release
-// once the page is written.
-func HoldPage(ctx context.Context, limit int) (release func(), err error) {
+// PageHold is the place of one page being built.
+type PageHold struct {
+	free  func() // nil for a small page
+	timer *time.Timer
+}
+
+// HoldPage waits until a page of up to limit entries may be built. Call Writing
+// before the page is sent and Release after it.
+func HoldPage(ctx context.Context, limit int) (*PageHold, error) {
 	if limit <= largePage {
-		return func() {}, nil
+		return &PageHold{}, nil
 	}
 	select {
 	case largePages <- struct{}{}:
 	case <-ctx.Done():
 		return nil, fmt.Errorf("wait to build a large page: %w", ctx.Err())
 	}
-	free := sync.OnceFunc(func() { <-largePages })
-	timer := time.AfterFunc(largePageHold, free)
-	return func() {
-		timer.Stop()
-		free()
-	}, nil
+	return &PageHold{free: sync.OnceFunc(func() { <-largePages })}, nil
+}
+
+// Writing gives up the place after largePageHold, however long the client takes.
+func (p *PageHold) Writing() {
+	if p.free != nil {
+		p.timer = time.AfterFunc(largePageHold, p.free)
+	}
+}
+
+// Release frees the place. It is safe to call after Writing has freed it.
+func (p *PageHold) Release() {
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	if p.free != nil {
+		p.free()
+	}
 }

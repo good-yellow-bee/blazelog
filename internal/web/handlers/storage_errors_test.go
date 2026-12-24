@@ -175,3 +175,27 @@ func TestStreamStopsOnAFilterStorageRefuses(t *testing.T) {
 		t.Errorf("body = %q", rec.Body)
 	}
 }
+
+func TestLargePagesWaitForAPlace(t *testing.T) {
+	for range 2 {
+		hold, err := storage.HoldPage(t.Context(), 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Release()
+	}
+	logs := &brokenLogStorage{}
+	h := NewHandler(nil, logs, nil, "csrf")
+	for target, handle := range map[string]http.HandlerFunc{
+		"/logs/data?per_page=1000&start=2024-01-01T00:00:00Z": h.GetLogsData,
+		"/logs/export?start=2024-01-01T00:00:00Z":             h.ExportLogs,
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		rec := httptest.NewRecorder()
+		handle(rec, signedIn(ctx, target))
+		cancel()
+		if rec.Code != http.StatusGatewayTimeout || logs.filter != nil {
+			t.Errorf("%s: status = %d, filter = %+v, want 504 and no query", target, rec.Code, logs.filter)
+		}
+	}
+}

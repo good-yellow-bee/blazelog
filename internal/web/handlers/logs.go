@@ -140,18 +140,19 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	release, err := storage.HoldPage(ctx, filter.Limit)
+	hold, err := storage.HoldPage(ctx, filter.Limit)
 	if err != nil {
 		h.queryError(ctx, w, err)
 		return
 	}
-	defer release()
+	defer hold.Release()
 	result, err := h.logStorage.Logs().Query(ctx, filter)
 	if err != nil {
 		h.queryError(ctx, w, err)
 		return
 	}
 
+	hold.Writing()
 	w.Header().Set("Content-Type", "application/json")
 	suffix := fmt.Sprintf(`,"total":%d,"page":%d,"per_page":%d,"total_pages":%d}`,
 		result.Total, page, perPage, int(math.Ceil(float64(result.Total)/float64(perPage))))
@@ -486,12 +487,12 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	release, err := storage.HoldPage(ctx, filter.Limit)
+	hold, err := storage.HoldPage(ctx, filter.Limit)
 	if err != nil {
 		h.queryError(ctx, w, err)
 		return
 	}
-	defer release()
+	defer hold.Release()
 	var entries []*storage.LogRecord
 	result, err := h.logStorage.Logs().Query(ctx, filter)
 	if err != nil {
@@ -501,6 +502,8 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 	if result != nil {
 		entries = result.Entries
 	}
+
+	hold.Writing()
 
 	// Generate filename
 	filename := fmt.Sprintf("logs-export-%s.%s", time.Now().Format("2006-01-02"), format)

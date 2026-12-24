@@ -1228,3 +1228,33 @@ func TestStream_SaysStorageIsDown(t *testing.T) {
 		t.Errorf("body = %q, want %q", rec.Body, want)
 	}
 }
+
+func TestQuery_LargePageWaitsForAPlace(t *testing.T) {
+	mockStorage, mockRepo := newMockLogStorage()
+	handler := NewHandlerWithStorageAndConfig(mockStorage, nil, HandlerConfig{QueryTimeout: 20 * time.Millisecond})
+	start := url.QueryEscape(time.Now().Add(-time.Hour).Format(time.RFC3339))
+	query := func() int {
+		rec := httptest.NewRecorder()
+		handler.Query(rec, httptest.NewRequest("GET", "/api/v1/logs?per_page=1000&start="+start, nil))
+		return rec.Code
+	}
+
+	// Each answered page has to free its place, or the third would wait.
+	for range 3 {
+		if code := query(); code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", code)
+		}
+	}
+
+	for range 2 {
+		hold, err := storage.HoldPage(t.Context(), 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Release()
+	}
+	mockRepo.lastFilter = nil
+	if code := query(); code != http.StatusGatewayTimeout || mockRepo.lastFilter != nil {
+		t.Errorf("status = %d, filter = %+v, want 504 and no query", code, mockRepo.lastFilter)
+	}
+}

@@ -451,15 +451,19 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 		filter.ProjectID = projectID
 	}
 
-	// Execute query
-	queryCtx, cancel := h.newQueryContext(ctx)
-	defer cancel()
-	release, err := storage.HoldPage(queryCtx, perPage)
+	// The wait for a large page has its own time, so that the query keeps all of its.
+	waitCtx, cancelWait := h.newQueryContext(ctx)
+	defer cancelWait()
+	hold, err := storage.HoldPage(waitCtx, perPage)
 	if err != nil {
 		handleStorageError(w, err, "log query error")
 		return
 	}
-	defer release()
+	defer hold.Release()
+
+	// Execute query
+	queryCtx, cancel := h.newQueryContext(ctx)
+	defer cancel()
 	result, err := h.logStorage.Logs().Query(queryCtx, filter)
 	if err != nil {
 		handleStorageError(w, err, "log query error")
@@ -472,6 +476,7 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 		totalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
 	}
 
+	hold.Writing()
 	writeList(w, result.Entries, &ListResponse{
 		Total:      result.Total,
 		Page:       page,
