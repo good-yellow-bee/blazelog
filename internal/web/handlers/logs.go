@@ -38,15 +38,6 @@ func (h *Handler) ShowLogs(w http.ResponseWriter, r *http.Request) {
 	pages.Logs(sess, csrf.Token(r), middleware.GetCSPNonce(r.Context())).Render(r.Context(), w)
 }
 
-// LogsDataResponse wraps paginated log list for JSON response
-type LogsDataResponse struct {
-	Items      []*LogItem `json:"items"`
-	Total      int64      `json:"total"`
-	Page       int        `json:"page"`
-	PerPage    int        `json:"per_page"`
-	TotalPages int        `json:"total_pages"`
-}
-
 // LogItem represents a log entry in web responses
 type LogItem struct {
 	ID         string                 `json:"id"`
