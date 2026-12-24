@@ -357,6 +357,7 @@ func (c *run) problem(src *source, level string, req *request, text string, row 
 	if err != nil {
 		return err.Error()
 	}
+	text = c.platform.masked(text)
 	known := src.head.MatchString(text)
 	head := src.head
 	if !known && level == "unknown" { // a line in no known format is stored as it stands

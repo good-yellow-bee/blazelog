@@ -1,0 +1,73 @@
+# A throwaway Magento 2 shop in production mode. Started by the driver in test/shops, which sets the variables.
+services:
+  db:
+    image: ${DB_IMAGE:?}
+    environment:
+      MARIADB_DATABASE: magento
+      MARIADB_USER: magento
+      MARIADB_PASSWORD: magento
+      MARIADB_ROOT_PASSWORD: throwaway
+    command: ["--innodb-buffer-pool-size=256M", "--log-bin-trust-function-creators=1"]
+    mem_limit: 1g
+    healthcheck: {test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"], interval: 2s, retries: 90}
+
+  search:
+    image: ${SEARCH_IMAGE:?}
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    mem_limit: 1536m
+    healthcheck: {test: ["CMD", "curl", "-fs", "http://localhost:9200"], interval: 3s, retries: 90}
+
+  shop:
+    image: blz-magento:${MAGENTO_VERSION:?}
+    pull_policy: build # the trigger module is in the image, so a change of it must not be missed
+    build:
+      context: .
+      additional_contexts: {shopware: ../shopware}
+      args:
+        PACKAGE: "${PACKAGE:?}"
+        MAGENTO_VERSION: "${MAGENTO_VERSION:?}"
+        REPOSITORY: "${REPOSITORY:?}"
+        PHP_BASE: "${PHP_BASE:?}"
+    depends_on: {db: {condition: service_healthy}, search: {condition: service_healthy}}
+    entrypoint: ["/blz/start.sh"]
+    ports: ["127.0.0.1:${SHOP_PORT:?}:8000"]
+    mem_limit: 1200m
+    environment: &magento
+      TZ: Europe/Warsaw
+    volumes: &files
+      - etc:/var/www/html/app/etc
+      - var:/var/www/html/var
+      - generated:/var/www/html/generated
+      - static:/var/www/html/pub/static
+      - logs:/logs
+      - state:/state
+      - .:/blz:ro
+      - ${DOWNLOADS:?}:/cache
+      - ./php.ini:/usr/local/etc/php/conf.d/zz-blz.ini:ro
+      - ./plain.php:/var/www/html/pub/blz-plain.php:ro
+
+  cli:
+    profiles: [cli]
+    image: blz-magento:${MAGENTO_VERSION:?}
+    pull_policy: never
+    entrypoint: []
+    depends_on: {db: {condition: service_healthy}, search: {condition: service_healthy}}
+    mem_limit: 800m
+    environment: *magento
+    volumes: *files
+
+volumes:
+  etc:
+  var:
+  generated:
+  static:
+  logs:
+  state:
+
+networks:
+  default:
+    ipam: {config: [{subnet: "${SHOP_SUBNET:?}"}]}

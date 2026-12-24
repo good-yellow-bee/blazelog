@@ -1,0 +1,112 @@
+# What the driver has to know about Magento 2, see ../README.md.
+# 3.6.0 is Mage-OS; 2.4.6-p15 is Magento Open Source with Monolog 2, from the Mage-OS mirror.
+versions:
+  "3.6.0":
+    MAGENTO_VERSION: "3.6.0"
+    PACKAGE: "mage-os/project-community-edition"
+    REPOSITORY: "https://repo.mage-os.org/"
+    PHP_BASE: "markoshust/magento-php:8.5-fpm-1"
+    DB_IMAGE: "mariadb:11.4"
+    SEARCH_IMAGE: "markoshust/magento-opensearch:3-0"
+  "2.4.6-p15":
+    MAGENTO_VERSION: "2.4.6-p15"
+    PACKAGE: "magento/project-community-edition"
+    REPOSITORY: "https://mirror.mage-os.org/"
+    PHP_BASE: "php82"
+    DB_IMAGE: "mariadb:10.6"
+    SEARCH_IMAGE: "opensearchproject/opensearch:2.19.3"
+
+volumes: {var: /var/www/html/var, logs: /logs}
+
+# Magento puts the errors of its cron jobs into cron.log only. It has no daily files and no rotation of its own. var/report has no reader in BlazeLog.
+sources:
+  exception:
+    type: magento
+    path: /var/www/html/var/log/exception.log
+    files: "/var/www/html/var/log/exception.log*"
+    start: '^\[(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})'
+    head: '^\[(?P<time>[^\]]+)\] [\w.-]+\.\w+: '
+    layout: "2006-01-02T15:04:05.000000Z07:00"
+    place: true
+  system:
+    type: magento
+    path: /var/www/html/var/log/system.log
+    files: "/var/www/html/var/log/system.log*"
+    start: '^\[(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})'
+    head: '^\[(?P<time>[^\]]+)\] [\w.-]+\.\w+: '
+    layout: "2006-01-02T15:04:05.000000Z07:00"
+  cron:
+    type: magento
+    path: /var/www/html/var/log/cron.log
+    files: "/var/www/html/var/log/cron.log*"
+    start: '^\[(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})'
+    head: '^\[(?P<time>[^\]]+)\] [\w.-]+\.\w+: '
+    layout: "2006-01-02T15:04:05.000000Z07:00"
+    # Cron logs the exception as text, without a context, so there is no file and line to read.
+    place: false
+  php:
+    type: php
+    path: /logs/php/error.log
+    files: "/logs/php/error.log*"
+    start: '^\[\d{2}-[A-Z][a-z]{2}-\d{4} [\d:]{8} '
+    head: '^\[(?P<time>[\w-]+ [\d:]{8}) (?P<zone>[^\]]+)\] (?:PHP [A-Z][a-z]+(?: error)?: +)?'
+    layout: "02-Jan-2006 15:04:05"
+    place: true
+  nginx-error:
+    type: nginx-error
+    path: /logs/nginx/error.log
+    files: "/logs/nginx/error.log*"
+    timezone: Europe/Warsaw
+    start: '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[\w+\] \d+#\d+: '
+    head: '^(?P<time>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[\w+\] \d+#\d+: (?:\*\d+ )?'
+    layout: "2006/01/02 15:04:05"
+    levels: {fatal: error, warning: error, error: error, unknown: error}
+  nginx-access:
+    type: nginx-access
+    path: /logs/nginx/access.log
+    files: "/logs/nginx/access.log*"
+    head: '^\S+ - \S.*? \[(?P<time>[^\]]+)\] '
+    layout: "02/Jan/2006:15:04:05 -0700"
+
+# "" is Magento's own handling; the others send an uncaught error to PHP's log or to nginx.
+outputs: {"": exception, php: php, nginx: nginx-error}
+
+kinds:
+  exception: {output: fatal, system: error}
+  deep:      {output: fatal, system: error}
+  polish:    {output: fatal, system: error}
+  latin2:    {output: fatal, system: error}
+  database:  {exception: fatal, system: error}
+  observer:  {exception: fatal, system: error}
+  template:  {exception: fatal}
+  cli:       {system: error}
+  cron:      {cron: fatal}
+  big:       {system: error}
+  info:      {system: info}
+  text:      {php: unknown}
+  plain:     {php: fatal}
+  half:      {php: fatal}
+  # No case runs it: request it by hand on a shop left with -keep, to see what masking leaves of a
+  # long table name of Magento.
+  sqltable:  {exception: fatal, system: error}
+
+personal: ["600 100 200", "jan.kowalski@example.com", "anna.nowak@example.com"]
+
+# The id of the var/report file in exception.log: 64 hex digits, so masking takes it for a token.
+masked: ['("report_id":")[0-9a-f]{64}']
+
+trigger:
+  request: "/blz/fail/index/id/{id}?blz={kind}&to={to}"
+  plain: "/blz-plain.php/{id}"
+  cli: ["php", "bin/magento", "blz:fail", "{id}"]
+  cron: "/blz/fail/cron"
+  static: "/robots.txt"
+
+cases:
+  t1: [template, database, observer, big, plain]
+  t12_extra: [database, observer]
+  t15: [info, text, exception, observer]
+  t15_source: system
+  other_output: php
+  daily:
+    reason: "Magento writes exception.log and system.log without a date and does not rotate them; a new daily file only comes from the server owner's rotation (T5, T6)"
