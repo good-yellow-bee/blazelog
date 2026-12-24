@@ -85,6 +85,8 @@ type Server struct {
 	sessions      *session.Store
 	server        *http.Server
 	healthHandler *health.Handler
+	stopping      context.Context // done once the server stops
+	stop          context.CancelFunc
 }
 
 // New creates a new API server.
@@ -119,6 +121,7 @@ func New(cfg *Config, store storage.Storage, logStore storage.LogStorage) (*Serv
 		sessions:      sessions,
 		healthHandler: health.NewHandler(),
 	}
+	s.stopping, s.stop = context.WithCancel(context.Background())
 
 	router := s.setupRouter()
 
@@ -169,12 +172,37 @@ func (s *Server) Run(ctx context.Context) error {
 	case <-ctx.Done():
 		log.Printf("shutting down HTTP API server...")
 		s.sessions.Close()
+		s.stop() // log streams never end by themselves and would hold Shutdown
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return s.server.Shutdown(shutdownCtx)
 	case err := <-errChan:
 		return err
 	}
+}
+
+// endAtStop ends a log stream when the server stops: the client sees a normal end and reconnects.
+func (s *Server) endAtStop(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		ended := make(chan struct{})
+		unregister := context.AfterFunc(s.stopping, func() {
+			defer close(ended)
+			cancel()
+			// A client that does not read would leave the handler blocked in a write.
+			if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+				log.Printf("end log stream: %v", err)
+			}
+		})
+		defer func() {
+			// w must not be used once the handler has returned.
+			if !unregister() {
+				<-ended
+			}
+		}()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // Address returns the configured listen address.

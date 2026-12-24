@@ -116,7 +116,7 @@ func (s *Server) setupRouter() *chi.Mux {
 
 			r.Get("/", logsHandler.Query)
 			r.Get("/stats", logsHandler.Stats)
-			r.Get("/stream", logsHandler.Stream)
+			r.With(s.endAtStop).Get("/stream", logsHandler.Stream)
 			r.Get("/{id}/context", logsHandler.Context)
 		})
 
@@ -248,7 +248,7 @@ func (s *Server) setupRouter() *chi.Mux {
 	// Share the session store with the web server so sessions work across both
 	if s.config.WebUIEnabled && s.config.CSRFSecret != "" {
 		webServer := web.NewServerWithSessions(s.storage, s.logStorage, s.config.CSRFSecret, s.config.TrustedOrigins, s.sessions, s.config.UseSecureCookies, s.config.LockoutThreshold, s.config.LockoutDuration)
-		r.Mount("/", webServer.Routes())
+		r.Mount("/", webServer.Routes(s.endAtStop))
 	}
 
 	return r
