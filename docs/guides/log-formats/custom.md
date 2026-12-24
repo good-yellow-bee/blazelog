@@ -48,8 +48,8 @@ stored with `type` `unknown`; find them by their `source`.
 
 Known level names, in any case: debug, trace, info, notice, warn, warning, error, err, fatal,
 critical, crit, alert, emergency, emerg. A line whose time does not fit `timestamp_format` is not
-parsed: its text is kept in `raw`, with the time of reading and level `unknown`, but without fields
-and the format's `labels`.
+parsed: its text is kept in `raw` and its first line in `message`, with the time of reading and level
+`unknown`, but without the format's fields and `labels`.
 
 ## Without a Format
 

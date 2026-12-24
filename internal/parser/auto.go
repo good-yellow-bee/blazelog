@@ -48,16 +48,14 @@ func (p *autoParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	raw := entry.Raw
 	// First the one that reads it: another may match the line and reject its time.
 	for _, member := range p.parsers {
-		if !member.CanParse(first) {
+		m, ok := member.(SignInMasker)
+		if !ok || !member.CanParse(first) {
 			continue
 		}
-		if _, err := member.Parse(first); err != nil {
-			continue
-		}
-		if m, ok := member.(SignInMasker); ok {
+		if _, err := member.Parse(first); err == nil {
 			m.MaskSignIn(entry, line, with)
+			break
 		}
-		break
 	}
 	if entry.Raw != raw {
 		return
