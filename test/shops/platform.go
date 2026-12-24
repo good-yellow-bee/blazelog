@@ -27,6 +27,8 @@ type platform struct {
 	Outputs  map[string]string            // parameter "to" of a request: source that gets the PHP errors
 	Kinds    map[string]map[string]string // kind of error: source or "output": level
 	Personal []string
+	Masked   []string // long values that masking must take for tokens, see compileMasked
+	tokens   []*regexp.Regexp
 
 	Trigger triggerConfig     `yaml:"trigger"`
 	Cases   casesConfig       `yaml:"cases"`
@@ -98,6 +100,9 @@ func loadPlatform(dir string) (*platform, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(p); err != nil {
 		return nil, fmt.Errorf("platform.yaml: %w", err)
+	}
+	if p.tokens, err = compileMasked(p.Masked); err != nil {
+		return nil, err
 	}
 	for name, s := range p.Sources {
 		if s.Start != "" {
