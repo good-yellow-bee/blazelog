@@ -3,6 +3,7 @@
 # Runs Go benchmarks and k6 load tests
 
 set -e
+set -o pipefail # a run piped into tee keeps its exit code
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -24,6 +25,7 @@ RUN_GO_BENCHMARKS=true
 RUN_K6_TESTS=false
 K6_DURATION="30s"
 K6_VUS=10
+FAILED=false
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -87,7 +89,7 @@ done
 
 # Check if server is running
 echo -e "\n${YELLOW}Checking server availability...${NC}"
-if curl -s -o /dev/null -w "%{http_code}" "$BLAZELOG_URL/health" | grep -q "200"; then
+if [ "$(curl -s -o /dev/null -w "%{http_code}" "$BLAZELOG_URL/health")" = "200" ]; then
     echo -e "${GREEN}Server is running at $BLAZELOG_URL${NC}"
 else
     echo -e "${YELLOW}Warning: Server may not be running at $BLAZELOG_URL${NC}"
@@ -102,13 +104,13 @@ if [ "$RUN_GO_BENCHMARKS" = true ]; then
     cd "$PROJECT_ROOT"
 
     echo -e "\n${YELLOW}API Benchmarks:${NC}"
-    go test -bench=. -benchmem -run=^$ ./internal/api/ 2>&1 | tee /tmp/api-bench.txt || true
+    go test -bench=. -benchmem -run=^$ ./internal/api/ 2>&1 | tee /tmp/api-bench.txt || FAILED=true
 
     echo -e "\n${YELLOW}gRPC Server Benchmarks:${NC}"
-    go test -bench=. -benchmem -run=^$ ./internal/server/ 2>&1 | tee /tmp/grpc-bench.txt || true
+    go test -bench=. -benchmem -run=^$ ./internal/server/ 2>&1 | tee /tmp/grpc-bench.txt || FAILED=true
 
     echo -e "\n${YELLOW}Storage Benchmarks:${NC}"
-    go test -bench=. -benchmem -run=^$ ./internal/storage/ 2>&1 | tee /tmp/storage-bench.txt || true
+    go test -bench=. -benchmem -run=^$ ./internal/storage/ 2>&1 | tee /tmp/storage-bench.txt || FAILED=true
 
     echo -e "\n${GREEN}Go benchmark results saved to /tmp/*-bench.txt${NC}"
 fi
@@ -137,19 +139,23 @@ if [ "$RUN_K6_TESTS" = true ]; then
     export BLAZELOG_PASS
 
     echo -e "\n${YELLOW}API Load Test:${NC}"
-    k6 run --vus "$K6_VUS" --duration "$K6_DURATION" "$SCRIPT_DIR/k6/api-load.js" 2>&1 | tee /tmp/k6-api.txt || true
+    k6 run --vus "$K6_VUS" --duration "$K6_DURATION" "$SCRIPT_DIR/k6/api-load.js" 2>&1 | tee /tmp/k6-api.txt || FAILED=true
 
     echo -e "\n${YELLOW}Auth Stress Test:${NC}"
-    k6 run "$SCRIPT_DIR/k6/auth-stress.js" 2>&1 | tee /tmp/k6-auth.txt || true
+    k6 run "$SCRIPT_DIR/k6/auth-stress.js" 2>&1 | tee /tmp/k6-auth.txt || FAILED=true
 
     echo -e "\n${YELLOW}Log Query Test:${NC}"
-    k6 run --vus 5 --duration "$K6_DURATION" "$SCRIPT_DIR/k6/log-query.js" 2>&1 | tee /tmp/k6-query.txt || true
+    k6 run --vus 5 --duration "$K6_DURATION" "$SCRIPT_DIR/k6/log-query.js" 2>&1 | tee /tmp/k6-query.txt || FAILED=true
 
     echo -e "\n${GREEN}k6 results saved to /tmp/k6-*.txt${NC}"
 fi
 
 # Summary
-echo -e "\n${GREEN}Load Test Complete${NC}"
+if [ "$FAILED" = true ]; then
+    echo -e "\n${RED}Load Test Failed: see the errors above${NC}"
+else
+    echo -e "\n${GREEN}Load Test Complete${NC}"
+fi
 echo "==================="
 echo ""
 echo "Results saved to:"
@@ -164,3 +170,5 @@ echo "Target metrics (goals, not measurements):"
 echo "  - Agent: <50MB memory, <5% CPU for 10k logs/sec"
 echo "  - Server: Process 100k logs/sec"
 echo "  - Query: <100ms for last 24h queries"
+
+[ "$FAILED" = false ]
