@@ -186,6 +186,10 @@ func TestK6ScriptsNeedPassword(t *testing.T) {
 	if err != nil || len(scripts) == 0 {
 		t.Fatalf("no k6 scripts: %v", err)
 	}
+	// CI must run it, a developer without node may not.
+	if _, err := exec.LookPath("node"); err != nil && os.Getenv("CI") == "" {
+		t.Skip("node is not installed: the k6 scripts are not checked")
+	}
 	const start = `const source = require('fs').readFileSync(process.argv[1], 'utf8')
 		.replace(/^import .*$/gm, '').replace(/^export default /gm, 'const main = ').replace(/^export /gm, '');
 	new Function('__ENV', source)({});`
@@ -240,5 +244,22 @@ func TestMakeHelp(t *testing.T) {
 	}
 	if strings.Contains(out, "Makefile:") || !strings.Contains(out, "build-agent: Build the agent binary") {
 		t.Errorf("help:\n%s", out)
+	}
+}
+
+// A failed benchmark or k6 run fails the script, and the others still run.
+func TestLoadTestReportsFailedRuns(t *testing.T) {
+	for _, failing := range []string{"go", "k6"} {
+		bin := t.TempDir()
+		write(t, filepath.Join(bin, "curl"), "#!/bin/sh\necho 200\n")
+		write(t, filepath.Join(bin, "go"), "#!/bin/sh\necho go ran\n")
+		write(t, filepath.Join(bin, "k6"), "#!/bin/sh\necho k6 ran\n")
+		write(t, filepath.Join(bin, failing), "#!/bin/sh\necho "+failing+" ran\nexit 1\n")
+		// The real tee would overwrite saved results in /tmp.
+		write(t, filepath.Join(bin, "tee"), "#!/bin/sh\ncat\n")
+		out, err := run(".", []string{withPath(bin), "BLAZELOG_PASS=secret"}, "./load-test.sh", "--all")
+		if err == nil || strings.Count(out, "go ran") != 3 || strings.Count(out, "k6 ran") != 3 {
+			t.Errorf("failing %s: err = %v, output:\n%s", failing, err, out)
+		}
 	}
 }

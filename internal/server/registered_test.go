@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"log"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -66,8 +65,9 @@ func TestHeartbeatOfAnUnregisteredAgentLogsItsProblems(t *testing.T) {
 	h := NewHandler(NewProcessor(false, nil), newFakeAgents("shop-a"), false)
 	defer h.Stop()
 	var logged bytes.Buffer
+	original := log.Writer()
 	log.SetOutput(&logged)
-	defer log.SetOutput(os.Stderr)
+	defer log.SetOutput(original)
 
 	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+testKey))
 	req := &blazelogv1.HeartbeatRequest{Status: &blazelogv1.AgentStatus{Errors: []string{"cannot read access.log"}}}
