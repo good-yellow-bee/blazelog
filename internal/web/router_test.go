@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 )
 
@@ -29,6 +30,34 @@ func TestTrailingSlashRedirectStaysLocal(t *testing.T) {
 		routes.ServeHTTP(response, request)
 		if got := response.Header().Get("Location"); got != want {
 			t.Errorf("%s: Location %q, want %q", target, got, want)
+		}
+	}
+}
+
+// A folder under /static/ is not found: a slash added to it would be dropped again.
+func TestStaticFolderDoesNotRedirectInALoop(t *testing.T) {
+	routes := (&Server{csrfKey: make([]byte, 32)}).Routes()
+	for _, target := range []string{"/static/css", "/static/js", "/static/css/index.html"} {
+		at, err := url.Parse(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := 0
+		for range 3 {
+			response := httptest.NewRecorder()
+			routes.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, at.Path, nil))
+			code = response.Code
+			location, err := url.Parse(response.Header().Get("Location"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if location.String() == "" {
+				break
+			}
+			at = at.ResolveReference(location)
+		}
+		if code != http.StatusNotFound {
+			t.Errorf("%s: %d at %s, want 404", target, code, at)
 		}
 	}
 }
