@@ -1222,7 +1222,7 @@ func TestStream_SaysStorageIsDown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	rec := httptest.NewRecorder()
-	handler.Stream(rec, httptest.NewRequest("GET", "/api/v1/logs/stream", nil).WithContext(ctx))
+	handler.Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
 
 	if want := "event: close\ndata: {\"reason\":\"storage_unreachable\"}\n\n"; rec.Body.String() != want {
 		t.Errorf("body = %q, want %q", rec.Body, want)
@@ -1235,7 +1235,7 @@ func TestQuery_LargePageWaitsForAPlace(t *testing.T) {
 	start := url.QueryEscape(time.Now().Add(-time.Hour).Format(time.RFC3339))
 	query := func() int {
 		rec := httptest.NewRecorder()
-		handler.Query(rec, httptest.NewRequest("GET", "/api/v1/logs?per_page=1000&start="+start, nil))
+		handler.Query(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/logs?per_page=1000&start="+start, nil))
 		return rec.Code
 	}
 
