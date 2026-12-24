@@ -20,11 +20,12 @@ tear entries or start a new agent.
 
 ## Run
 
-Needs Docker, Go and about 4 GB of memory. Not part of CI: a run takes up to 30 minutes, T16 as long
-as it is told to.
+Needs Docker, Go and about 4 GB of memory (Magento: 8 GB). Not part of CI: a run takes up to 30
+minutes, T16 as long as it is told to.
 
 ```bash
 go run ./test/shops woocommerce 7.2                       # all cases
+go run ./test/shops magento 3.6.0                         # Mage-OS, also: 2.4.6-p15 (builds its image)
 go run ./test/shops -only 'T1|T5' woocommerce 6.4         # some cases
 go run ./test/shops -keep -only T2 woocommerce 7.2        # leaves everything running
 go run ./test/shops web/nginx main                        # nginx with PHP-FPM, also: combined
@@ -109,6 +110,8 @@ Make a folder with:
   limit), and optional `skip` reasons for cases that do not apply (shown as `n/a` in the report). The
   [one of WooCommerce](woocommerce/platform.yaml) explains the keys, the
   [one of nginx](web/nginx/platform.yaml) `levels`, `wrapped` and `trigger.outage`.
+  `masked` has patterns for long random values that the platform writes and masking takes for
+  tokens; the one group is the text before the value ([Magento](magento/platform.yaml)).
 - `compose.yml`: a service `shop` on `127.0.0.1:${SHOP_PORT}` in the network `${SHOP_SUBNET}`, with
   memory limits, its logs in volumes, and a service `cli` with the profile `cli`. All variables come
   from the driver and from `versions`.

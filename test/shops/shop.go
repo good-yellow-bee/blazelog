@@ -36,6 +36,9 @@ func startShop(p *platform, version, name, downloads string, port int, subnet st
 		return nil, fmt.Errorf("%s has no version %q in platform.yaml", p.name, version)
 	}
 	folder := filepath.Join(downloads, p.name+"-"+version)
+	if err := os.MkdirAll(folder, 0o755); err != nil { // Docker would make it as root on Linux
+		return nil, err
+	}
 	if err := download(vars["DOWNLOAD"], filepath.Join(folder, p.Download)); err != nil {
 		return nil, err
 	}
