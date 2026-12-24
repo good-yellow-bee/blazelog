@@ -152,7 +152,9 @@ deps:
 generate: proto-generate templ-generate web-build
 
 ## generate-check: Fail if a committed generated file is out of date
-generate-check: proto-clean generate
+generate-check: proto-deps $(TEMPL) $(TAILWINDCSS)
+	$(MAKE) proto-clean
+	$(MAKE) generate
 	@git diff --exit-code -- $(GENERATED)
 	@test -z "$$(git ls-files --others -- $(GENERATED))" || { git ls-files --others -- $(GENERATED); exit 1; }
 
@@ -196,7 +198,7 @@ help:
 	@echo "Usage: make [target]"
 	@echo ""
 	@echo "Targets:"
-	@grep -E '^## ' $(MAKEFILE_LIST) | sed 's/## /  /'
+	@grep -hE '^## ' $(MAKEFILE_LIST) | sed 's/## /  /'
 
 # Proto generation targets
 PROTO_DIR=proto
@@ -297,8 +299,10 @@ install-systemd:
 	sudo cp $(BUILD_DIR)/$(BINARY_AGENT) /usr/local/bin/
 	sudo cp $(BUILD_DIR)/$(BINARY_CLI) /usr/local/bin/
 	@echo "Installing configs..."
-	sudo cp configs/server.yaml /etc/blazelog/
-	sudo cp configs/agent.yaml /etc/blazelog/
+	@for config in server.yaml agent.yaml; do \
+		if sudo test -e /etc/blazelog/$$config; then echo "kept /etc/blazelog/$$config"; \
+		else sudo cp configs/$$config /etc/blazelog/ || exit 1; fi; \
+	done
 	@echo "Installing service files..."
 	sudo cp deployments/systemd/blazelog-server.service /etc/systemd/system/
 	sudo cp deployments/systemd/blazelog-agent.service /etc/systemd/system/

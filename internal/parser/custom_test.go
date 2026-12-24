@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -377,5 +378,53 @@ func TestRegisterCustomParsers_DuplicateName(t *testing.T) {
 	err := RegisterCustomParsers(registry, configs)
 	if err == nil {
 		t.Error("expected error for duplicate names")
+	}
+}
+
+func TestCustomParser_LevelMappingKeyCase(t *testing.T) {
+	cfg := CustomParserConfig{
+		Name:         "level-case",
+		Pattern:      `^(?P<level>\w+): (?P<message>.*)$`,
+		LevelField:   "level",
+		MessageField: "message",
+		LevelMapping: map[string]string{"Severe": "error"},
+	}
+	p, err := NewCustomParser(&cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := p.Parse("severe: Database error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Level != models.LevelError {
+		t.Errorf("Level = %v, want error", entry.Level)
+	}
+
+	cfg.LevelMapping = map[string]string{"Severe": "error", "SEVERE": "debug"}
+	if _, err := NewCustomParser(&cfg, nil); err == nil {
+		t.Error("one level mapped twice was accepted")
+	}
+}
+
+func TestCustomParser_LevelMappingTarget(t *testing.T) {
+	cfg := &CustomParserConfig{Name: "app", JSONMode: true, LevelField: "level",
+		LevelMapping: map[string]string{"SEVERE": "eror"}}
+	if _, err := NewCustomParser(cfg, nil); err == nil || !strings.Contains(err.Error(), `"eror"`) {
+		t.Errorf("error = %v", err)
+	}
+
+	cfg.LevelMapping = map[string]string{"SEVERE": "Error", "ODD": "warn", "NOISE": "unknown"}
+	p, err := NewCustomParser(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for level, want := range map[string]models.LogLevel{
+		"severe": models.LevelError, "odd": models.LevelWarning, "noise": models.LevelUnknown,
+	} {
+		entry, err := p.Parse(`{"level":"` + level + `"}`)
+		if err != nil || entry.Level != want {
+			t.Errorf("%s: %v, %v, want %s", level, entry, err, want)
+		}
 	}
 }

@@ -248,6 +248,37 @@ func (m *Masker) MaskLabels(labels map[string]string) map[string]string {
 	return out
 }
 
+// reAccessUser finds the sign-in name of an access line the parser rejected, for example one
+// with a log format of its own: address, dash, name, time.
+var reAccessUser = regexp.MustCompile(`^((?:\S+ )?[0-9a-fA-F]*[.:][0-9a-fA-F.:]+ - )(.+?)( \[?\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\]?(?:\s|$))`)
+
+// MaskRemoteUser masks the sign-in name of an access log entry in its fields and in texts: in front
+// of the bracketed time (nginx, Apache) or after the dash (PHP-FPM). "-" and empty names stay.
+func MaskRemoteUser(fields map[string]any, texts ...*string) {
+	user, ok := fields["remote_user"].(string)
+	if !ok {
+		for _, text := range texts {
+			if m := reAccessUser.FindStringSubmatchIndex(*text); len(m) > 0 && !noUser((*text)[m[4]:m[5]]) {
+				*text = (*text)[:m[4]] + Name + (*text)[m[5]:]
+			}
+		}
+		return
+	}
+	if noUser(user) {
+		return
+	}
+	fields["remote_user"] = Name
+	for _, text := range texts {
+		before, after := " ", " ["
+		if !strings.Contains(*text, before+user+after) {
+			before, after = " - ", " " // PHP-FPM
+		}
+		*text = strings.Replace(*text, before+user+after, before+Name+after, 1)
+	}
+}
+
+func noUser(user string) bool { return user == "" || user == "-" || user == `""` }
+
 // sanitizeText removes NUL bytes and replaces invalid UTF-8 sequences.
 func sanitizeText(text string) string {
 	if strings.IndexByte(text, 0) >= 0 {

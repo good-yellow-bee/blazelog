@@ -537,7 +537,7 @@ func (x *HeartbeatRequest) GetStatus() *AgentStatus {
 // AgentStatus contains runtime status of an agent.
 type AgentStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Number of log entries processed since last heartbeat.
+	// Number of log entries processed since the agent started.
 	EntriesProcessed uint64 `protobuf:"varint,1,opt,name=entries_processed,json=entriesProcessed,proto3" json:"entries_processed,omitempty"`
 	// Number of entries currently buffered.
 	BufferSize uint64 `protobuf:"varint,2,opt,name=buffer_size,json=bufferSize,proto3" json:"buffer_size,omitempty"`

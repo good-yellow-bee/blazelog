@@ -63,7 +63,7 @@ func TestLogCountClientLeft(t *testing.T) {
 
 func TestDeletionRefusedWhileIndexBuilds(t *testing.T) {
 	rr := httptest.NewRecorder()
-	deleteLogsError(rr, 0, fmt.Errorf("delete: %w", storage.ErrIndexBuilding))
+	deleteLogsError(rr, fmt.Errorf("delete: %w", storage.ErrIndexBuilding))
 	if rr.Code != http.StatusServiceUnavailable || !bytes.Contains(rr.Body.Bytes(), []byte("try again later")) {
 		t.Errorf("status = %d, body = %s", rr.Code, rr.Body)
 	}

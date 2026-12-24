@@ -43,7 +43,7 @@ func runServer(t *testing.T, cfg *Config) (string, context.CancelFunc, <-chan er
 }
 
 // waitListening returns once the server takes connections.
-func waitListening(t *testing.T, addr string, done <-chan error) {
+func waitListening(t testing.TB, addr string, done <-chan error) {
 	t.Helper()
 	var d net.Dialer
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

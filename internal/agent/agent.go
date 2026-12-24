@@ -99,7 +99,11 @@ func New(cfg *Config) (*Agent, error) {
 	// Initialize buffer
 	bufCfg := buffer.DefaultConfig()
 	if cfg.BufferDir != "" {
-		bufCfg.Dir = cfg.BufferDir
+		dir, err := expandHome(cfg.BufferDir)
+		if err != nil {
+			return nil, fmt.Errorf("buffer_dir %q: %w", cfg.BufferDir, err)
+		}
+		bufCfg.Dir = dir
 	}
 	if cfg.BufferMaxSize > 0 {
 		bufCfg.MaxSize = cfg.BufferMaxSize
@@ -147,6 +151,31 @@ func New(cfg *Config) (*Agent, error) {
 		lanes:     lanes,
 		positions: positions,
 	}, nil
+}
+
+// expandHome replaces a leading "~/" with the home directory.
+func expandHome(dir string) (string, error) {
+	if dir != "~" && !strings.HasPrefix(dir, "~/") {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	expanded := filepath.Join(home, dir[1:])
+	// Older versions made a folder named "~". Leaving it would lose its entries and positions.
+	_, err = os.Stat(filepath.Join(dir, "buffer.dat"))
+	if err == nil {
+		old, err := filepath.Abs(dir)
+		if err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("an older version of the agent used %s; move its files to %s", old, expanded)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("check the current directory for a folder \"~\" of an older version: %w", err)
+	}
+	return expanded, nil
 }
 
 // savedAgentID returns the ID in the file, or puts a new one there. Entry IDs are

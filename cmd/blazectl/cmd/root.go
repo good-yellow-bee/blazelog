@@ -2,6 +2,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -11,7 +12,7 @@ import (
 var (
 	// Used for flags
 	verbose bool
-	output  string
+	output  outputFormat
 )
 
 // rootCmd represents the base command when called without any subcommands
@@ -55,7 +56,28 @@ func Execute() error {
 func init() {
 	// Global flags
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
-	rootCmd.PersistentFlags().StringVarP(&output, "output", "o", "table", "output format (table, json, plain)")
+}
+
+// addOutputFlag gives --output to a command that uses it.
+func addOutputFlag(cmd *cobra.Command) {
+	output = "table"
+	cmd.Flags().VarP(&output, "output", "o", "output format (table, json, plain)")
+}
+
+// outputFormat is a flag value that refuses formats no command prints.
+type outputFormat string
+
+func (f *outputFormat) String() string { return string(*f) }
+
+func (f *outputFormat) Type() string { return "string" }
+
+func (f *outputFormat) Set(value string) error {
+	switch value {
+	case "table", "json", "plain":
+		*f = outputFormat(value)
+		return nil
+	}
+	return errors.New("want table, json or plain")
 }
 
 // IsVerbose returns whether verbose mode is enabled.
@@ -65,7 +87,7 @@ func IsVerbose() bool {
 
 // GetOutput returns the output format.
 func GetOutput() string {
-	return output
+	return string(output)
 }
 
 // PrintError prints an error message and exits if fatal is true.

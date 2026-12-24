@@ -19,7 +19,7 @@ echo "=========================="
 # Default values
 BLAZELOG_URL="${BLAZELOG_URL:-http://localhost:8080}"
 BLAZELOG_USER="${BLAZELOG_USER:-admin}"
-BLAZELOG_PASS="${BLAZELOG_PASS:-admin123}"
+BLAZELOG_PASS="${BLAZELOG_PASS:-}"
 RUN_GO_BENCHMARKS=true
 RUN_K6_TESTS=false
 K6_DURATION="30s"
@@ -69,7 +69,7 @@ while [[ $# -gt 0 ]]; do
             echo "Options:"
             echo "  --url URL        BlazeLog server URL (default: http://localhost:8080)"
             echo "  --user USER      Admin username (default: admin)"
-            echo "  --pass PASS      Admin password (default: admin123)"
+            echo "  --pass PASS      Admin password (or BLAZELOG_PASS; needed for k6)"
             echo "  --go-only        Run only Go benchmarks"
             echo "  --k6-only        Run only k6 load tests"
             echo "  --all            Run both Go benchmarks and k6 tests"
@@ -84,6 +84,11 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [ "$RUN_K6_TESTS" = true ] && [ -z "$BLAZELOG_PASS" ]; then
+    echo -e "${RED}k6 tests sign in to the server: set BLAZELOG_PASS or pass --pass${NC}"
+    exit 1
+fi
 
 # Check if server is running
 echo -e "\n${YELLOW}Checking server availability...${NC}"

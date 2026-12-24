@@ -72,15 +72,33 @@ func main() {
 	}
 }
 
+// configPath returns the config file named by --config or --profile, empty if neither is given.
+func configPath() (string, error) {
+	if configFile != "" && profile != "" {
+		return "", fmt.Errorf("cannot use both --config and --profile flags; choose one")
+	}
+	if configFile != "" || profile == "" {
+		return configFile, nil
+	}
+	if !profilePattern.MatchString(profile) {
+		return "", fmt.Errorf("invalid profile %q: must contain only letters, numbers, and hyphens", profile)
+	}
+	return fmt.Sprintf("configs/server-%s.yaml", profile), nil
+}
+
 // runHealthCheck asks a running server for its health.
 func runHealthCheck(cmd *cobra.Command, args []string) error {
 	url, _ := cmd.Flags().GetString("url")
-	if url == "" {
+	ownServer := url == ""
+	if ownServer {
 		cfg := &Config{}
 		cfg.setDefaults()
-		var err error
-		if configFile != "" {
-			if cfg, err = LoadConfig(configFile); err != nil {
+		path, err := configPath()
+		if err != nil {
+			return err
+		}
+		if path != "" {
+			if cfg, err = LoadConfig(path); err != nil {
 				return fmt.Errorf("load config: %w", err)
 			}
 		}
@@ -98,7 +116,7 @@ func runHealthCheck(cmd *cobra.Command, args []string) error {
 	}
 
 	client := &http.Client{}
-	if isLoopback(req.URL.Hostname()) {
+	if ownServer || isLoopback(req.URL.Hostname()) {
 		// The certificate names the public address, which this check does not use.
 		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	}
@@ -145,20 +163,9 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	var cfg *Config
 
-	// Validate flag combinations
-	if configFile != "" && profile != "" {
-		return fmt.Errorf("cannot use both --config and --profile flags; choose one")
-	}
-
-	// Determine config file path
-	cfgPath := configFile
-	if cfgPath == "" && profile != "" {
-		// Validate profile name
-		if !profilePattern.MatchString(profile) {
-			return fmt.Errorf("invalid profile %q: must contain only letters, numbers, and hyphens", profile)
-		}
-		// Use profile-based config: configs/server-{profile}.yaml
-		cfgPath = fmt.Sprintf("configs/server-%s.yaml", profile)
+	cfgPath, err := configPath()
+	if err != nil {
+		return err
 	}
 
 	// Load configuration from file if provided

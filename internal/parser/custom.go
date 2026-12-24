@@ -47,6 +47,7 @@ type CustomParser struct {
 	regex      *regexp.Regexp
 	startRegex *regexp.Regexp
 	groupNames map[string]int
+	levels     map[string]models.LogLevel
 }
 
 // NewCustomParser creates a new custom parser from configuration.
@@ -59,7 +60,24 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 		return nil, fmt.Errorf("pattern is required for regex-based parser %q", cfg.Name)
 	}
 
+	// Levels are matched in capitals, so the configured keys must be too.
+	levels := make(map[string]models.LogLevel, len(cfg.LevelMapping))
+	for key, target := range cfg.LevelMapping {
+		upper := strings.ToUpper(strings.TrimSpace(key))
+		name := strings.ToLower(strings.TrimSpace(target))
+		level := models.ParseLogLevel(name)
+		if level == models.LevelUnknown && name != string(models.LevelUnknown) {
+			return nil, fmt.Errorf("level_mapping of parser %q maps %q to unknown level %q, want debug, info, warning, error, fatal or unknown",
+				cfg.Name, key, target)
+		}
+		if other, ok := levels[upper]; ok && other != level {
+			return nil, fmt.Errorf("level_mapping of parser %q maps %q twice", cfg.Name, upper)
+		}
+		levels[upper] = level
+	}
+
 	p := &CustomParser{
+		levels:     levels,
 		BaseParser: NewBaseParser(opts),
 		config:     cfg,
 		groupNames: make(map[string]int),
@@ -274,10 +292,8 @@ func (p *CustomParser) mapLevel(level string) models.LogLevel {
 	level = strings.ToUpper(strings.TrimSpace(level))
 
 	// Check custom mapping first
-	if p.config.LevelMapping != nil {
-		if mapped, ok := p.config.LevelMapping[level]; ok {
-			return models.LogLevel(strings.ToLower(mapped))
-		}
+	if mapped, ok := p.levels[level]; ok {
+		return mapped
 	}
 
 	// Standard mappings

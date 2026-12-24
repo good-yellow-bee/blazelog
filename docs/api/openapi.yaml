@@ -765,7 +765,7 @@ paths:
     put:
       tags: [Projects]
       summary: Update project
-      description: Admin only. Fields left out or empty stay as they are.
+      description: Admin only. Fields left out stay as they are, as does an empty name; an empty description empties it.
       parameters:
         - $ref: '#/components/parameters/ProjectID'
       requestBody:

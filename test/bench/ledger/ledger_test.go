@@ -123,6 +123,9 @@ func TestSameText(t *testing.T) {
 		{"message built from a broken request", `192.0.2.4 - - [1] "GARBAGE" 400 527 "-" "-"`, Row{Raw: `192.0.2.4 - - [1] "GARBAGE" 400 527 "-" "-"`, Message: "GARBAGE 400"}, true},
 		{"message built by the parser, status changed", `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Row{Raw: `192.0.2.4 "GET /a HTTP/1.1" 500 12`, Message: "GET /a 12"}, false},
 		{"message before the place in the code", "[1] boom in /a.php:3", Row{Raw: "[1] boom in /a.php:3", Message: "boom"}, true},
+		{"message cut before a bracket", "[1] main.ERROR: stock of [sku-1] is low [] []", Row{Raw: "[1] main.ERROR: stock of [sku-1] is low [] []", Message: "stock of"}, false},
+		{"message cut before a brace", `[1] main.ERROR: path {id} is bad {"a":1} []`, Row{Raw: `[1] main.ERROR: path {id} is bad {"a":1} []`, Message: "path"}, false},
+		{"message before a context with line breaks", "[1] main.ERROR: boom {\"e\":\"a\nb\"} []", Row{Raw: "[1] main.ERROR: boom {\"e\":\"a\nb\"} []", Message: "boom"}, true},
 		{"message from JSON", json, Row{Raw: json, Message: `Zażółć 😀 "a" b/c`, Trace: "#0 a\n#1 b"}, true},
 		{"message from JSON, cut", json, Row{Raw: json, Message: "Zażółć"}, false},
 

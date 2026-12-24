@@ -271,7 +271,7 @@ var projectDeleteCmd = &cobra.Command{
 
 Shows how many log entries will be deleted and asks for confirmation. With --skip-logs
 only the project's record is deleted, directly in the database file. Its logs stay until
-their retention ends and can no longer be erased before that.
+their retention ends; 'logs erase --project-id' can still erase them by text.
 
 Examples:
   blazelog project delete --name my-project --server https://logs.example.com --admin-user admin
@@ -328,14 +328,14 @@ func deleteProjectRecord(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	prompt := fmt.Sprintf("Delete project '%s' and keep its logs? Without the project they cannot be erased before their retention ends. [y/N]: ", project.Name)
+	prompt := fmt.Sprintf("Delete project '%s' and keep its logs? Only 'logs erase --project-id %s' can erase them before their retention ends. [y/N]: ", project.Name, project.ID)
 	if ok, err := confirmed(projectForce, prompt); !ok {
 		return err
 	}
 	if err := store.Projects().Delete(ctx, project.ID); err != nil {
 		return fmt.Errorf("delete project: %w", err)
 	}
-	fmt.Printf("Project deleted: %s\n", project.Name)
+	fmt.Printf("Project deleted: %s (ID %s)\n", project.Name, project.ID)
 	return nil
 }
 
@@ -531,17 +531,7 @@ func init() {
 
 // openProjectDB opens the SQLite database with default path.
 func openProjectDB() (*storage.SQLiteStorage, error) {
-	dbKey := os.Getenv("BLAZELOG_DB_KEY")
-	if dbKey == "" {
-		return nil, fmt.Errorf("BLAZELOG_DB_KEY environment variable is required")
-	}
-	masterKey := []byte(os.Getenv("BLAZELOG_MASTER_KEY"))
-
-	store := storage.NewSQLiteStorage(projectDBPath, masterKey, []byte(dbKey))
-	if err := store.Open(); err != nil {
-		return nil, fmt.Errorf("open database at %s: %w", projectDBPath, err)
-	}
-	return store, nil
+	return openDatabase(projectDBPath)
 }
 
 // resolveProject finds a project by name or ID (ID takes precedence).

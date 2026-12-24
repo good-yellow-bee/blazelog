@@ -87,7 +87,8 @@ auth:
   lockout_threshold: 5
   lockout_duration: "30m"
   # Addresses or networks of proxies in front of the server. Their X-Forwarded-For, X-Real-IP
-  # and X-Forwarded-Proto headers are believed, those of others are not
+  # and X-Forwarded-Proto headers are believed, those of others are not. The server does not start
+  # with an entry that is neither an address nor a network
   trusted_proxies: []
   # Cookies only over HTTPS. Always on with http_tls. When a proxy ends HTTPS: set it, name the
   # proxy in trusted_proxies and let it send "X-Forwarded-Proto: https"
@@ -110,10 +111,12 @@ ClickHouse deletes in the background, so old entries can stay visible for some t
 |-----|---------|-----------------|--------|
 | `rate_limit_per_ip` | 5 | 100 | Calls of `/api/v1/auth/login` and `/refresh` from one address in 15 minutes |
 | `rate_limit_per_user` | 100 | 1000 | All other API calls of one user in a minute, those of the web UI included |
-| `lockout_threshold` | 5 | 5 | Failed logins to the API before the account is locked |
+| `lockout_threshold` | 5 | 5 | Failed logins to the API, or to the web UI, before the account is locked there |
 | `lockout_duration` | 30m | 15m | How long it stays locked |
 
-The login page of the web UI always locks after 5 failed logins for 15 minutes. A restart of the server ends every lock.
+The API and the login page of the web UI count and lock separately, with the same two keys. A negative value or a duration of 0 stops the server at start, a threshold of 0 means the default. A restart of the server ends every lock.
+
+Earlier versions locked the login page after 5 failed logins for 15 minutes whatever the settings said. It now follows them, so without settings it locks for 30 minutes.
 
 ## Agent
 
@@ -145,7 +148,8 @@ agent:
 # Entries stay on disk until the server has stored them
 reliability:
   # Holds the entries, the read positions and the generated ID, and belongs to one agent.
-  # Give an absolute path. Default: .blazelog/buffer in the home directory
+  # Give an absolute path, or one starting with ~/ for the home directory of the agent's user.
+  # Default: .blazelog/buffer there
   buffer_dir: "/var/lib/blazelog/buffer"
   # Entries waiting for the server. When this is reached, nothing is dropped: reading waits.
   # Counts for each project of the agent. Plan three times this size of free disk for each,
@@ -241,7 +245,7 @@ A changed `name` or `path` makes it a new source. Files that appear later, or wh
 directory could not be read at first, are always read from their beginning.
 
 **Saved positions.** `positions.json` in `reliability.buffer_dir` (default
-`.blazelog/buffer` in the home directory; give an absolute path, `~` is not expanded) holds
+`.blazelog/buffer` in the home directory) holds
 the place reached in each file. Keep this directory on a disk that survives restarts, in a
 container on a volume. Without it a source starts anew, and the agent's log says so. The agent does not start with a damaged
 file, since going on without it would skip or repeat logs; delete the file to start anew.
@@ -276,8 +280,10 @@ second without new lines, a last line without a line end after five; what is add
 later becomes an entry of its own.
 
 **Limits.** `message`, `raw` and `fields.stack_trace` hold at most 65,536 bytes each. Longer
-text is cut at a character and ends with `[cut by blazelog: N bytes left out]`. Bytes that
-are not valid UTF-8 are replaced with `�`.
+text is cut at a character and ends with `[cut by blazelog: N bytes left out]`. In a single line
+that long, a value over 1 KiB at the cut that is found only with its end, such as by a pattern
+of your own with an end marker, can partly stay.
+Bytes that are not valid UTF-8 are replaced with `�`.
 
 **Lines that are not understood** are kept with level `unknown` and their raw text. The
 agent logs their number per source.

@@ -67,6 +67,9 @@ func NewEmailNotifier(config *EmailConfig) (*EmailNotifier, error) {
 	}, nil
 }
 
+// sendTimeout bounds one whole exchange with the mail server.
+const sendTimeout = 2 * time.Minute
+
 // Name returns "email".
 func (e *EmailNotifier) Name() string {
 	return "email"
@@ -203,7 +206,11 @@ func (e *EmailNotifier) sendMail(ctx context.Context, msg []byte) error {
 		return fmt.Errorf("failed to close data: %w", err)
 	}
 
-	return client.Quit()
+	// The server has accepted the mail: a failed goodbye does not unsend it.
+	if err := client.Quit(); err != nil {
+		log.Printf("warning: SMTP server accepted the mail, QUIT failed: %v", err)
+	}
+	return nil
 }
 
 // connectImplicitTLS connects using implicit TLS (port 465).
@@ -216,6 +223,11 @@ func (e *EmailNotifier) connectImplicitTLS(ctx context.Context, addr string, tls
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
+	}
+	// A server that stops answering must not hold the sender forever.
+	if err := conn.SetDeadline(time.Now().Add(sendTimeout)); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("set deadline: %w", err)
 	}
 
 	return smtp.NewClient(conn, e.config.Host)
@@ -231,6 +243,11 @@ func (e *EmailNotifier) connectSTARTTLS(ctx context.Context, addr string, tlsCon
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
+	}
+	// A server that stops answering must not hold the sender forever.
+	if err := conn.SetDeadline(time.Now().Add(sendTimeout)); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("set deadline: %w", err)
 	}
 
 	client, err := smtp.NewClient(conn, e.config.Host)

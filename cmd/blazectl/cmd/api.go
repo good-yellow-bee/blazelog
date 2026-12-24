@@ -21,7 +21,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/api/projects"
 )
 
-// apiTimeout is longer than the server's own limit for deleting logs.
+// apiTimeout outlasts a usual deletion of logs; a longer one goes on at the server.
 const apiTimeout = 10 * time.Minute
 
 var (
@@ -128,8 +128,10 @@ func (c *apiClient) project(ctx context.Context, name, id string) (*projects.Pro
 	if id != "" {
 		name = id
 	}
-	return nil, fmt.Errorf("project not found: %s", name)
+	return nil, fmt.Errorf("%w: %s", errProjectNotFound, name)
 }
+
+var errProjectNotFound = errors.New("project not found")
 
 func projectPath(projectID string) string {
 	return "/projects/" + url.PathEscape(projectID)
