@@ -192,7 +192,7 @@ func (s *Server) endAtStop(next http.Handler) http.Handler {
 			cancel()
 			// A client that does not read would leave the handler blocked in a write.
 			if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
-				log.Printf("end log stream: %v", err)
+				log.Printf("cannot limit the last write of a log stream, a client that does not read may delay the stop: %v", err)
 			}
 		})
 		defer func() {

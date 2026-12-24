@@ -757,6 +757,9 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if !storage.Reachable(ctx, h.logStorage) {
+					if ctx.Err() != nil { // the ping was cut off, not refused
+						return
+					}
 					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"%s\"}\n\n", logStorageUnreachable)
 					flusher.Flush()
 					return

@@ -15,6 +15,12 @@ func TestDeletionInterruptedByTheStopSaysSo(t *testing.T) {
 	defer db.Close()
 	store := &ClickHouseStorage{logs: &clickhouseLogRepo{db: db}}
 	store.logs.stopping, store.logs.stop = context.WithCancel(context.Background())
+
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := store.logs.DeleteByProject(gone, "p"); err == nil || strings.Contains(err.Error(), "server's stop") {
+		t.Errorf("client gone while the server runs: err = %v", err)
+	}
 	store.InterruptDeletions()
 
 	_, err := store.logs.DeleteByProject(context.Background(), "p")

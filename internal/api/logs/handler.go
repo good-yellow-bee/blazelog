@@ -875,6 +875,9 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 				}
 				log.Printf("stream query error: %v", err)
 				if !errors.Is(err, storage.ErrQueryTooLarge) && !storage.Reachable(ctx, h.logStorage) {
+					if ctx.Err() != nil { // the ping was cut off, not refused
+						return
+					}
 					sse.SendEvent("close", `{"reason":"storage_unreachable"}`)
 					return
 				}
