@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // The redirect that drops a trailing slash stays on this server.
@@ -58,6 +60,20 @@ func TestStaticFolderDoesNotRedirectInALoop(t *testing.T) {
 		}
 		if code != http.StatusNotFound {
 			t.Errorf("%s: %d at %s, want 404", target, code, at)
+		}
+	}
+}
+
+// An escaped slash does not turn the asset root into a listing.
+func TestStaticRootIsNotListed(t *testing.T) {
+	s := &Server{}
+	r := chi.NewRouter()
+	r.Handle("/static/*", http.StripPrefix("/static/", s.StaticFS()))
+	for _, path := range []string{"/static/", "/static/%2F", "/static/%2F%2F"} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, body %q", path, rec.Code, rec.Body.String())
 		}
 	}
 }
