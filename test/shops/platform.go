@@ -119,6 +119,9 @@ func loadPlatform(dir string) (*platform, error) {
 		if !s.Untimed && s.head.SubexpIndex("time") < 0 {
 			return nil, fmt.Errorf("head of %s has no group time", name)
 		}
+		if s.Untimed && (s.head.SubexpIndex("time") >= 0 || s.Layout != "" || len(s.Layouts) > 0) {
+			return nil, fmt.Errorf("source %s is untimed, so its time would not be compared", name)
+		}
 		if s.Layout != "" && len(s.Layouts) > 0 {
 			return nil, fmt.Errorf("source %s sets both layout and layouts", name)
 		}

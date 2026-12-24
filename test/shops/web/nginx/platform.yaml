@@ -49,7 +49,8 @@ sources:
     type: php
     path: /logs/fpm/stderr.log
     files: "/logs/fpm/stderr.log*"
-    start: '^(?:NOTICE: PHP message: |\[[^\]]+\] NOTICE: )'
+    timezone: Europe/Warsaw # of the master's own lines
+    start: '^(?:NOTICE: PHP message: |\[[^\]]+\] (?:NOTICE|WARNING|ERROR|ALERT): )'
     head: '^NOTICE: PHP message: (?:PHP [A-Z][a-z]+(?: error)?: +)?'
     untimed: true
     levels: {unknown: info}

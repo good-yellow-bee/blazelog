@@ -320,8 +320,10 @@ const (
 func (c *run) rotate(script, to string) {
 	number := fmt.Sprint(time.Now().Unix())
 	rotated := ""
-	for _, src := range c.platform.Sources {
-		if !strings.Contains(src.Path, "*") {
+	// Nothing would reopen the file that keeps PHP-FPM's stderr, so it stays for T17.
+	stderr := c.platform.Outputs[c.platform.Cases.StderrOutput]
+	for name, src := range c.platform.Sources {
+		if !strings.Contains(src.Path, "*") && (c.platform.Cases.StderrOutput == "" || name != stderr) {
 			rotated += must(c.shop.sh("shop", `[ ! -s "$1" ] || { `+script+`; echo "$1"; }`, src.Path, number))
 		}
 	}

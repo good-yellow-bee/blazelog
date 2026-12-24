@@ -62,14 +62,8 @@ kinds:
 }
 
 func TestOutageStartsAfterAFailedStop(t *testing.T) {
-	bin := t.TempDir()
-	calls := filepath.Join(bin, "calls")
 	// A docker that fails to stop, as when PHP-FPM takes too long.
-	script := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\ncase \"$*\" in *' stop') exit 1 ;; esac\n"
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o700); err != nil { // #nosec G306 -- a test's own program
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	calls := fakeDocker(t, "case \"$*\" in *' stop') exit 1 ;; esac")
 
 	p := &platform{Trigger: triggerConfig{Outage: outage{Service: "fpm", Stop: []string{"fpm.sh", "stop"}, Start: []string{"fpm.sh", "start"}}}}
 	c := &run{driver: &driver{platform: p, shop: &shop{}}}
@@ -81,11 +75,7 @@ func TestOutageStartsAfterAFailedStop(t *testing.T) {
 		}()
 		c.outage(1)
 	}()
-	got, err := os.ReadFile(calls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(got), "fpm.sh start") {
+	if got := calls(); !strings.Contains(got, "fpm.sh start") {
 		t.Errorf("not started again: %s", got)
 	}
 }
@@ -112,6 +102,48 @@ func TestBadGatewayFailsTheCase(t *testing.T) {
 	}
 }
 
+func TestApacheGetsItsVersion(t *testing.T) {
+	compose, err := os.ReadFile("web/apache/compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(compose), "APACHE_VERSION: ${APACHE_VERSION:?}") {
+		t.Error("start.sh asks for APACHE_VERSION, which the container does not get")
+	}
+}
+
+// fakeDocker puts a docker on PATH that writes down what it is asked and runs a line of shell.
+func fakeDocker(t *testing.T, then string) (calls func() string) {
+	t.Helper()
+	bin := t.TempDir()
+	file := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> '" + file + "'\n" + then + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o700); err != nil { // #nosec G306 -- a test's own program
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() string {
+		got, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(got)
+	}
+}
+
+func TestRotationLeavesTheStderrFile(t *testing.T) {
+	p, err := loadPlatform("web/nginx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := fakeDocker(t, "")
+	c := &run{driver: &driver{platform: p, shop: &shop{}}}
+	c.rotate(copyScript, "")
+	if got := calls(); !strings.Contains(got, "/logs/fpm/php-fpm.log") || strings.Contains(got, "stderr.log") {
+		t.Errorf("rotated: %s", got)
+	}
+}
+
 // T17 has an output of its own, which the other cases leave alone.
 func TestStderrOutput(t *testing.T) {
 	p, err := loadPlatform("web/nginx")
@@ -122,6 +154,15 @@ func TestStderrOutput(t *testing.T) {
 		t.Errorf("shared outputs: got %v, want %v", got, want)
 	}
 	src := p.Sources["stderr"]
+	// The master's own lines have a time of the container, and each is an entry.
+	if src.zone.String() != "Europe/Warsaw" {
+		t.Errorf("zone %s", src.zone)
+	}
+	for _, level := range []string{"NOTICE", "WARNING", "ERROR", "ALERT"} {
+		if line := "[01-Jul-2026 12:00:00] " + level + ": x"; !src.start.MatchString(line) {
+			t.Errorf("no entry begins at %q", line)
+		}
+	}
 	at := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
 	const text = "NOTICE: PHP message: PHP Warning:  Undefined array key \"x\" in /www/index.php on line 32"
 	row := &ledger.Row{Message: `Undefined array key "x" in /www/index.php on line 32`, Time: at, Level: "warning", Type: "php",

@@ -235,6 +235,8 @@ kinds:
 		{"unknown daily extra_kind", base + "cases:\n  daily:\n    source: glob\n    extra_kind: missing\n", "unknown kind"},
 		{"daily kinds without source", base + "cases:\n  daily:\n    extra_kind: exception\n", "daily.source"},
 		{"daily after without chunk", base + "cases:\n  daily:\n    source: glob\n    after_kind: exception\n", "chunk_kind"},
+		{"unknown stderr output", base + "cases:\n  stderr_output: apache\n", "unknown output"},
+		{"untimed with a time", strings.Replace(base, "  glob:", "    untimed: true\n  glob:", 1), "is untimed"},
 		{"unknown other output", base + "cases:\n  other_output: apache\n", "unknown output"},
 		{"half with multiple sources", base + "  half: {app: fatal, glob: fatal}\n", "exactly one source"},
 		{"half with glob path", base + "  half: {glob: fatal}\n", "fixed file path"},
