@@ -337,7 +337,7 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	}
 	first, _, _ := strings.Cut(line, "\n")
 	loc := p.regex.FindStringSubmatchIndex(first)
-	if loc == nil || loc[2*group] < 0 || !isSignIn(line[loc[2*group]:loc[2*group+1]]) {
+	if len(loc) == 0 || loc[2*group] < 0 || !isSignIn(line[loc[2*group]:loc[2*group+1]]) {
 		return
 	}
 	start, end := loc[2*group], loc[2*group+1]
