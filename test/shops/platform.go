@@ -12,6 +12,7 @@ import (
 	"time"
 	_ "time/tzdata" // the logs name zones that the machine may not know
 
+	"github.com/good-yellow-bee/blazelog/internal/models"
 	"gopkg.in/yaml.v3"
 )
 
@@ -60,6 +61,7 @@ type casesConfig struct {
 	T15Source    string      `yaml:"t15_source"`     // source name to grep in agent logs in T15 (empty: all)
 	OtherOutput  string      `yaml:"other_output"`   // secondary output for T3, T5, T6, T8 (empty: only "")
 	Daily        dailyConfig `yaml:"daily"`          // T7 daily rotation settings
+	StderrOutput string      `yaml:"stderr_output"`  // output only T17 writes to; empty marks it n/a
 }
 
 // dailyConfig describes the platform's daily log rotation and optional size limit for T7.
@@ -83,6 +85,7 @@ type source struct {
 	Layout   string            // of the group "time" in Head
 	Layouts  []string          // alternative layouts for platforms whose format changed across versions
 	Place    bool              // the entries have php_file and php_line
+	Untimed  bool              // the entries have no time, so there is no group "time" and no layout
 	Levels   map[string]string // what the source shows instead of the level of a kind
 	Wrapped  string            // form of a line wrapped in quotes: groups time, who wrote it, line
 
@@ -113,13 +116,13 @@ func loadPlatform(dir string) (*platform, error) {
 		if s.head, err = regexp.Compile(s.Head); err != nil {
 			return nil, fmt.Errorf("head of %s: %w", name, err)
 		}
-		if s.head.SubexpIndex("time") < 0 {
+		if !s.Untimed && s.head.SubexpIndex("time") < 0 {
 			return nil, fmt.Errorf("head of %s has no group time", name)
 		}
 		if s.Layout != "" && len(s.Layouts) > 0 {
 			return nil, fmt.Errorf("source %s sets both layout and layouts", name)
 		}
-		if s.Layout == "" && len(s.Layouts) == 0 {
+		if !s.Untimed && s.Layout == "" && len(s.Layouts) == 0 {
 			return nil, fmt.Errorf("source %s has no layout", name)
 		}
 		for _, layout := range s.Layouts {
@@ -148,6 +151,9 @@ func loadPlatform(dir string) (*platform, error) {
 			}
 		}
 	}
+	if err := p.validateLevels(); err != nil {
+		return nil, err
+	}
 	if p.Trigger.Request == "" {
 		p.Trigger.Request = "/index.php/{id}?blz={kind}&to={to}"
 	}
@@ -155,6 +161,27 @@ func loadPlatform(dir string) (*platform, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// validateLevels finds a misspelt level name, which would fail every entry of its kind.
+func (p *platform) validateLevels() error {
+	known := []models.LogLevel{models.LevelDebug, models.LevelInfo, models.LevelWarning, models.LevelError, models.LevelFatal, models.LevelUnknown}
+	bad := func(level string) bool { return !slices.Contains(known, models.LogLevel(level)) }
+	for name, s := range p.Sources {
+		for from, to := range s.Levels {
+			if bad(from) || bad(to) {
+				return fmt.Errorf("levels of %s: unknown level in %q: %q", name, from, to)
+			}
+		}
+	}
+	for kind, levels := range p.Kinds {
+		for name, level := range levels {
+			if bad(level) {
+				return fmt.Errorf("kind %s: unknown level %q for %s", kind, level, name)
+			}
+		}
+	}
+	return nil
 }
 
 func (p *platform) validateCases() error {
@@ -172,6 +199,11 @@ func (p *platform) validateCases() error {
 	if p.Cases.OtherOutput != "" {
 		if _, ok := p.Outputs[p.Cases.OtherOutput]; !ok {
 			return fmt.Errorf("cases.other_output names the unknown output %q", p.Cases.OtherOutput)
+		}
+	}
+	if to := p.Cases.StderrOutput; to != "" {
+		if _, ok := p.Outputs[to]; !ok {
+			return fmt.Errorf("cases.stderr_output names the unknown output %q", to)
 		}
 	}
 	for field, name := range map[string]string{
@@ -243,7 +275,12 @@ func (p *platform) validateCases() error {
 
 func (p *platform) hasKind(kind string) bool { return p.Kinds[kind] != nil }
 
-func (p *platform) outputKeys() []string { return slices.Sorted(maps.Keys(p.Outputs)) }
+// outputKeys lists the outputs that the cases share; that of T17 is its own.
+func (p *platform) outputKeys() []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(p.Outputs)), func(to string) bool {
+		return to != "" && to == p.Cases.StderrOutput
+	})
+}
 
 func (p *platform) otherOutputs() []string {
 	var out []string

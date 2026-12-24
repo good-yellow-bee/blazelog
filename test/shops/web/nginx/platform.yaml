@@ -44,8 +44,18 @@ sources:
     wrapped: '^\[(?P<time>[\w-]+ [\d:]{8})\] WARNING: (?P<who>\[pool \w+\] child \d+) said into stderr: "(?P<line>.*)"(?:, pipe is closed)?$'
     levels: {unknown: info}
     place: true
+  # PHP-FPM as the official Docker image runs it: stderr, kept in a file, and no time on a message.
+  stderr:
+    type: php
+    path: /logs/fpm/stderr.log
+    files: "/logs/fpm/stderr.log*"
+    start: '^(?:NOTICE: PHP message: |\[[^\]]+\] NOTICE: )'
+    head: '^NOTICE: PHP message: (?:PHP [A-Z][a-z]+(?: error)?: +)?'
+    untimed: true
+    levels: {unknown: info}
+    place: true
 
-outputs: {"": error, php: php, fpm: fpm}
+outputs: {"": error, php: php, fpm: fpm, docker: stderr}
 
 kinds:
   exception:  {output: fatal}
@@ -79,5 +89,6 @@ cases:
   t15: [info, text, exception, payment]
   t15_source: error
   other_output: fpm
+  stderr_output: docker
   daily:
     reason: "no log of nginx or PHP has a file per day; a rotation by logrotate is T5"

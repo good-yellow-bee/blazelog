@@ -18,6 +18,7 @@ nginx)
     LD_PRELOAD=/state/blz-clock-fpm.so exec nginx -c /tmp/nginx.conf -g 'daemon off;'
     ;;
 apache)
+    apache2 -v | grep -q "Apache/${APACHE_VERSION:?} " || { echo "the image is not Apache $APACHE_VERSION" >&2; apache2 -v >&2; exit 1; }
     export LD_PRELOAD=/state/blz-clock-apache.so APACHE_LOG_DIR=/logs/web
     exec apache2-foreground
     ;;

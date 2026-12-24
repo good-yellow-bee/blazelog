@@ -168,6 +168,10 @@ func (c *run) request(req *request, path string) {
 	default:
 		c.fail("no answer: %v", err)
 	}
+	// Without PHP-FPM nothing is noted, which alone does not say why. The long run counts instead.
+	if status == http.StatusBadGateway && req.kind != "down" && !c.unattended {
+		c.fail("answered 502: is PHP-FPM running?")
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	req.status = status
@@ -179,8 +183,8 @@ func (c *run) outage(n int) {
 	in := func(args []string) {
 		must(c.shop.compose(append([]string{"exec", "-T", o.Service}, args...)...))
 	}
+	defer in(o.Start) // also after a stop that fails, which may have stopped a part
 	in(o.Stop)
-	defer in(o.Start)
 	for range n {
 		id, req := c.add("down", "")
 		req.fact = fact{ID: id, Time: time.Now().Unix()}
@@ -410,7 +414,7 @@ func (c *run) problem(src *source, level string, req *request, text string, row 
 	if row.Type != src.storedType() {
 		return fmt.Sprintf("type %s instead of %s", row.Type, src.storedType())
 	}
-	if known {
+	if known && !src.Untimed {
 		at, err := src.writtenTime(text)
 		if err != nil {
 			return err.Error()
