@@ -428,3 +428,24 @@ func TestCustomParser_LevelMappingTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomParser_DefaultLevel(t *testing.T) {
+	cfg := &CustomParserConfig{Name: "app", JSONMode: true, LevelField: "level", DefaultLevel: "eror"}
+	if _, err := NewCustomParser(cfg, nil); err == nil || !strings.Contains(err.Error(), `"eror"`) {
+		t.Errorf("error = %v", err)
+	}
+
+	for configured, want := range map[string]models.LogLevel{
+		"": models.LevelInfo, "Warn": models.LevelWarning, "unknown": models.LevelUnknown,
+	} {
+		cfg.DefaultLevel = configured
+		p, err := NewCustomParser(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := p.Parse(`{}`)
+		if err != nil || entry.Level != want {
+			t.Errorf("%q: %v, %v, want %s", configured, entry, err, want)
+		}
+	}
+}

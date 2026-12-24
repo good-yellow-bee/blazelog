@@ -28,7 +28,6 @@ const (
 
 // agentEntry tracks an agent with its last activity time.
 type agentEntry struct {
-	info       *blazelogv1.AgentInfo
 	lastActive atomic.Value // stores time.Time
 	problems   atomic.Value // stores string, the last ones logged
 }
@@ -160,8 +159,8 @@ func (h *Handler) Register(ctx context.Context, req *blazelogv1.RegisterRequest)
 		}, nil
 	}
 
-	// Store agent info with activity timestamp
-	entry := &agentEntry{info: agent}
+	// A new entry: the problems of the agent are logged again after it registers.
+	entry := &agentEntry{}
 	entry.lastActive.Store(time.Now())
 	if _, known := h.agents.Swap(identity.ID, entry); !known {
 		metrics.GRPCAgentsRegistered.Inc()
@@ -391,14 +390,18 @@ func (h *Handler) Heartbeat(ctx context.Context, req *blazelogv1.HeartbeatReques
 		return nil, err
 	}
 
-	// Update agent's last active time
-	if entry, ok := h.agents.Load(identity.ID); ok {
-		e := entry.(*agentEntry)
-		e.lastActive.Store(time.Now())
-		problems := truncateString(strings.Join(req.GetStatus().GetErrors(), "; "), maxProblemsLen)
-		if old := e.problems.Swap(problems); problems != "" && problems != old {
-			log.Printf("agent %q reports: %q", identity.Name, problems)
-		}
+	// A quiet agent does not register again after a server restart.
+	fresh := &agentEntry{}
+	fresh.lastActive.Store(time.Now())
+	entry, known := h.agents.LoadOrStore(identity.ID, fresh)
+	if !known {
+		metrics.GRPCAgentsRegistered.Inc()
+	}
+	e := entry.(*agentEntry)
+	e.lastActive.Store(time.Now())
+	problems := truncateString(strings.Join(req.GetStatus().GetErrors(), "; "), maxProblemsLen)
+	if old := e.problems.Swap(problems); problems != "" && problems != old {
+		log.Printf("agent %q reports: %q", identity.Name, problems)
 	}
 
 	if h.verbose {

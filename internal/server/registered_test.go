@@ -1,7 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,5 +46,25 @@ func TestRegisteredAgentsGauge(t *testing.T) {
 	h.cleanupInactiveAgents()
 	if got := registered(); got != 0 {
 		t.Errorf("after the agent is dropped: %v, want 0", got)
+	}
+}
+
+// A quiet agent does not register again after a server restart, only its heartbeats come.
+func TestHeartbeatOfAnUnregisteredAgentLogsItsProblems(t *testing.T) {
+	h := NewHandler(NewProcessor(false, nil), newFakeAgents("shop-a"), false)
+	defer h.Stop()
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+testKey))
+	req := &blazelogv1.HeartbeatRequest{Status: &blazelogv1.AgentStatus{Errors: []string{"cannot read access.log"}}}
+	for range 2 {
+		if _, err := h.Heartbeat(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(logged.String(), "cannot read access.log"); got != 1 {
+		t.Errorf("problem logged %d times, want once: %s", got, logged.String())
 	}
 }

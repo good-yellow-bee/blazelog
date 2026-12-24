@@ -6,6 +6,10 @@ import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { Trend, Rate } from 'k6/metrics';
 
+if (!__ENV.BLAZELOG_PASS) {
+  throw new Error('set BLAZELOG_PASS to the password of the BlazeLog user');
+}
+
 // Custom metrics
 const queryLatency = new Trend('query_latency');
 const exportLatency = new Trend('export_latency');

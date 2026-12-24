@@ -85,11 +85,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [ "$RUN_K6_TESTS" = true ] && [ -z "$BLAZELOG_PASS" ]; then
-    echo -e "${RED}k6 tests sign in to the server: set BLAZELOG_PASS or pass --pass${NC}"
-    exit 1
-fi
-
 # Check if server is running
 echo -e "\n${YELLOW}Checking server availability...${NC}"
 if curl -s -o /dev/null -w "%{http_code}" "$BLAZELOG_URL/health" | grep -q "200"; then
@@ -122,6 +117,11 @@ fi
 if [ "$RUN_K6_TESTS" = true ]; then
     echo -e "\n${GREEN}Running k6 Load Tests${NC}"
     echo "======================"
+
+    if [ -z "$BLAZELOG_PASS" ]; then
+        echo -e "${RED}k6 tests sign in to the server: set BLAZELOG_PASS or pass --pass${NC}"
+        exit 1
+    fi
 
     # Check if k6 is installed
     if ! command -v k6 &> /dev/null; then
