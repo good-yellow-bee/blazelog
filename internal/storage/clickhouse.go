@@ -645,7 +645,7 @@ func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where claus
 
 	// Only the project and time range apply again: a filter with now() could drop rows it has just selected.
 	prewhere.add("(timestamp, id) IN (" + strings.Join(tuples, ",") + ")")
-	records, err := r.queryRecords(ctx, `SELECT id, project_id, timestamp, level, message, source, type, raw,
+	records, err := r.queryRecords(ctx, `SELECT id, project_id, timestamp, level, message, source, type,
 		agent_id, file_path, line_number, fields, labels,
 		http_status, http_method, uri
 		FROM logs`+prewhere.sql("PREWHERE"), prewhere.args)
@@ -1066,7 +1066,7 @@ func (r *clickhouseLogRepo) buildAggregationProjectFilter(filter *AggregationFil
 // GetByID retrieves a single log entry by ID.
 func (r *clickhouseLogRepo) GetByID(ctx context.Context, id string) (*LogRecord, error) {
 	query := `
-		SELECT id, project_id, timestamp, level, message, source, type, raw,
+		SELECT id, project_id, timestamp, level, message, source, type,
 		       agent_id, file_path, line_number, fields, labels,
 		       http_status, http_method, uri
 		FROM logs
@@ -1177,6 +1177,8 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 	return result, nil
 }
 
+// queryRecords loads full entries, but not their raw lines: no reader shows them,
+// and they would take a third of the memory of a large page.
 func (r *clickhouseLogRepo) queryRecords(ctx context.Context, query string, args []interface{}) ([]*LogRecord, error) {
 	var entries []*LogRecord
 	err := r.read(ctx, query, args, func(rows *sql.Rows) error {
@@ -1191,7 +1193,6 @@ func (r *clickhouseLogRepo) queryRecords(ctx context.Context, query string, args
 			&entry.Message,
 			&entry.Source,
 			&entry.Type,
-			&entry.Raw,
 			&entry.AgentID,
 			&entry.FilePath,
 			&entry.LineNumber,

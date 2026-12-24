@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
+	"github.com/good-yellow-bee/blazelog/internal/jsonlist"
 	"github.com/good-yellow-bee/blazelog/internal/query"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"golang.org/x/sync/errgroup"
@@ -453,16 +454,16 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 	// Execute query
 	queryCtx, cancel := h.newQueryContext(ctx)
 	defer cancel()
-	result, err := h.logStorage.Logs().Query(queryCtx, filter)
+	release, err := storage.HoldPage(queryCtx, perPage)
 	if err != nil {
 		handleStorageError(w, err, "log query error")
 		return
 	}
-
-	// Convert to response
-	items := make([]*LogResponse, len(result.Entries))
-	for i, entry := range result.Entries {
-		items[i] = recordToResponse(entry)
+	defer release()
+	result, err := h.logStorage.Logs().Query(queryCtx, filter)
+	if err != nil {
+		handleStorageError(w, err, "log query error")
+		return
 	}
 
 	// Calculate total pages
@@ -471,13 +472,29 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 		totalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
 	}
 
-	jsonOK(w, &ListResponse{
-		Items:      items,
+	writeList(w, result.Entries, &ListResponse{
 		Total:      result.Total,
 		Page:       page,
 		PerPage:    perPage,
 		TotalPages: totalPages,
 	})
+}
+
+// writeList answers like jsonOK with list, its items made of the entries one at a
+// time: a page of large entries does not fit in memory twice.
+func writeList(w http.ResponseWriter, entries []*storage.LogRecord, list *ListResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	suffix := fmt.Sprintf(`,"total":%d,"page":%d,"per_page":%d,"total_pages":%d}}`,
+		list.Total, list.Page, list.PerPage, list.TotalPages)
+	err := jsonlist.Write(w, `{"data":{"items":`, len(entries), func(i int) any {
+		entry := entries[i]
+		entries[i] = nil
+		return recordToResponse(entry)
+	}, suffix)
+	if err != nil {
+		log.Printf("json encode error: %v", err)
+	}
 }
 
 // Stats handles GET /api/v1/logs/stats - aggregated statistics.

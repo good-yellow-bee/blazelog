@@ -148,6 +148,12 @@ ClickHouse has no published port and sits in a network of its own. To query it: 
 
 ---
 
+## Memory
+
+Give the server container at least 1 GB. A page of 1000 entries, each with a message and fields of 64 KB, takes about 300 MB while it is built, so the server builds at most 2 pages of more than 100 entries at once and the others wait. A wait that exceeds `api.query_timeout` ends with 504. An export of several thousand such entries needs more than 1 GB.
+
+---
+
 ## One server per table
 
 Run one BlazeLog server for each ClickHouse logs table: do not scale the `server` service

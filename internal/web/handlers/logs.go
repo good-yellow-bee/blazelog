@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
+	"github.com/good-yellow-bee/blazelog/internal/jsonlist"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/query"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
@@ -138,30 +140,33 @@ func (h *Handler) GetLogsData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response := &LogsDataResponse{
-		Items:      []*LogItem{},
-		Total:      0,
-		Page:       page,
-		PerPage:    perPage,
-		TotalPages: 0,
+	release, err := storage.HoldPage(ctx, filter.Limit)
+	if err != nil {
+		h.queryError(ctx, w, err)
+		return
 	}
-
+	defer release()
 	result, err := h.logStorage.Logs().Query(ctx, filter)
 	if err != nil {
 		h.queryError(ctx, w, err)
 		return
 	}
-	if result != nil {
-		response.Total = result.Total
-		response.TotalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
-		response.Items = make([]*LogItem, len(result.Entries))
-		for i, entry := range result.Entries {
-			response.Items[i] = recordToLogItem(entry)
-		}
-	}
 
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(response); err != nil {
+	suffix := fmt.Sprintf(`,"total":%d,"page":%d,"per_page":%d,"total_pages":%d}`,
+		result.Total, page, perPage, int(math.Ceil(float64(result.Total)/float64(perPage))))
+	writeLogItems(w, `{"items":`, result.Entries, suffix)
+}
+
+// writeLogItems writes the entries as a JSON array between prefix and suffix, one
+// at a time: a page of large entries does not fit in memory twice.
+func writeLogItems(w io.Writer, prefix string, entries []*storage.LogRecord, suffix string) {
+	err := jsonlist.Write(w, prefix, len(entries), func(i int) any {
+		entry := entries[i]
+		entries[i] = nil
+		return recordToLogItem(entry)
+	}, suffix)
+	if err != nil {
 		log.Printf("json encode error: %v", err)
 	}
 }
@@ -481,6 +486,12 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	release, err := storage.HoldPage(ctx, filter.Limit)
+	if err != nil {
+		h.queryError(ctx, w, err)
+		return
+	}
+	defer release()
 	var entries []*storage.LogRecord
 	result, err := h.logStorage.Logs().Query(ctx, filter)
 	if err != nil {
@@ -506,13 +517,7 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) writeJSON(w http.ResponseWriter, entries []*storage.LogRecord) {
-	items := make([]*LogItem, len(entries))
-	for i, entry := range entries {
-		items[i] = recordToLogItem(entry)
-	}
-	if err := json.NewEncoder(w).Encode(items); err != nil {
-		log.Printf("json encode error: %v", err)
-	}
+	writeLogItems(w, "", entries, "")
 }
 
 func (h *Handler) writeCSV(w http.ResponseWriter, entries []*storage.LogRecord) {
