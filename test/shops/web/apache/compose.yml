@@ -8,6 +8,7 @@ services:
     mem_limit: 700m
     environment:
       TZ: Europe/Warsaw # of the error log of Apache, which names no zone
+      APACHE_VERSION: ${APACHE_VERSION:?}
     volumes: &files
       - logs:/logs
       - state:/state

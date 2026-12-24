@@ -56,6 +56,7 @@ after the agent had read it.
 | T12 | Polish letters in text, path and product name; ISO 8859-2 |
 | T14-spring, T14-autumn | a shop in Europe/Warsaw while the clock changes |
 | T15 | debug, info and access lines and lines of no known format in between |
+| T17 | errors from a PHP-FPM that writes to stderr, as in Docker ([nginx](web/nginx/platform.yaml) only) |
 | T5 | rotation by rename |
 | T6, T6-grow | rotation by copy and truncate |
 | T7 | midnight, and the 5 MB limit of a log |
@@ -112,6 +113,7 @@ Make a folder with:
   [one of nginx](web/nginx/platform.yaml) `levels`, `wrapped` and `trigger.outage`.
   `masked` has patterns for long random values that the platform writes and masking takes for
   tokens; the one group is the text before the value ([Magento](magento/platform.yaml)).
+  A source whose entries have no time sets `untimed`; `cases.stderr_output` names the output of T17.
 - `compose.yml`: a service `shop` on `127.0.0.1:${SHOP_PORT}` in the network `${SHOP_SUBNET}`, with
   memory limits, its logs in volumes, and a service `cli` with the profile `cli`. All variables come
   from the driver and from `versions`.

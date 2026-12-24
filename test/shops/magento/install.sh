@@ -1,10 +1,13 @@
 #!/bin/sh
 # Installs the throwaway Magento shop. The first run of a version keeps its database and settings in
-# /cache; delete that folder after a change of this script or of the seed command.
+# /cache, and they are made again after a change of this script or of the seed command.
 set -eu
 cd /var/www/html
 
 magento() { php -d memory_limit=756M bin/magento "$@"; }
+
+stamp=$(cat /blz/install.sh /blz/module/Blz_Trigger/Console/SeedCommand.php | sha256sum)
+[ "$stamp" = "$(cat /cache/stamp 2>/dev/null)" ] || rm -f /cache/db.sql.gz
 
 if [ -f /cache/db.sql.gz ]; then
   cp /cache/env.php /cache/config.php app/etc/
@@ -31,6 +34,7 @@ if [ ! -f /cache/db.sql.gz ]; then
   mysqldump -h db -u magento -pmagento --no-tablespaces magento > /tmp/db.sql
   gzip -c /tmp/db.sql > /cache/db.part
   cp app/etc/env.php app/etc/config.php /cache/
+  echo "$stamp" > /cache/stamp
   mv /cache/db.part /cache/db.sql.gz
 fi
 magento indexer:reindex

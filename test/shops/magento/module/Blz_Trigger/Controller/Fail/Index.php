@@ -53,7 +53,7 @@ class Index implements HttpGetActionInterface
                 return $this->fail($id, $to, include $file);
 
             case 'latin2':
-                return $this->fail($id, $to, new \RuntimeException($id . ' ' . iconv('UTF-8', 'ISO-8859-2', 'Zażółć gęślą jaźń')));
+                return $this->fail($id, $to, new \RuntimeException($id . ' ' . (iconv('UTF-8', 'ISO-8859-2', 'Zażółć gęślą jaźń') ?: throw new \LogicException('iconv failed'))));
 
             case 'database':
                 $this->renamed($id, 'design_change');

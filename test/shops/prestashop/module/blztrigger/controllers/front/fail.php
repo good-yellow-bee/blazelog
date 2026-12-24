@@ -89,6 +89,9 @@ class BlzTriggerFailModuleFrontController extends ModuleFrontController
 
             case 'latin2':
                 $latin2 = iconv('UTF-8', 'ISO-8859-2', 'Zażółć gęślą jaźń');
+                if ($latin2 === false) { // PHP 7.4 has no throw in an expression
+                    throw new LogicException('iconv failed');
+                }
                 $this->throwWithNote(new RuntimeException("$id $latin2"));
                 break;
 

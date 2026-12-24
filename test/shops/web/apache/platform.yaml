@@ -1,8 +1,8 @@
 # Apache with mod_php, see ../../README.md. A version is that of Apache: 2.4.72 writes the thread
 # ("tid") into its error log, 2.4.57 does not.
 versions:
-  "2.4.72": {SHOP_IMAGE: "wordpress:7.2-php8.3-apache"}
-  "2.4.57": {SHOP_IMAGE: "wordpress:6.4-php8.3-apache"}
+  "2.4.72": {SHOP_IMAGE: "wordpress:7.2-php8.3-apache", APACHE_VERSION: "2.4.72"}
+  "2.4.57": {SHOP_IMAGE: "wordpress:6.4-php8.3-apache", APACHE_VERSION: "2.4.57"}
 
 volumes: {logs: /logs}
 

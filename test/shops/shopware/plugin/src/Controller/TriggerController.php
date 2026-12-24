@@ -96,7 +96,7 @@ class TriggerController
                 $this->throwBoth($e, $to);
 
             case 'latin2':
-                $bad = (string) iconv('UTF-8', 'ISO-8859-2', 'Zażółć gęślą jaźń');
+                $bad = iconv('UTF-8', 'ISO-8859-2', 'Zażółć gęślą jaźń') ?: throw new \LogicException('iconv failed');
                 $e = new \RuntimeException($id . ' ' . $bad);
                 $this->note($id, \RuntimeException::class, $e->getFile(), $e->getLine());
                 $this->throwBoth($e, $to);

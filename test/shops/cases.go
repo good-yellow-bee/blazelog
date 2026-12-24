@@ -113,6 +113,16 @@ var cases = []testCase{
 			}
 		}
 	}, false},
+	{"T17", "PHP-FPM that writes to stderr, as in Docker", func(c *run) {
+		to := c.platform.Cases.StderrOutput
+		if to == "" {
+			c.na("no PHP-FPM that writes to stderr")
+			return
+		}
+		c.many(20, 2, "exception", to)
+		c.many(5, 1, "warning", to)
+		c.many(5, 1, "payment", to)
+	}, false},
 	{"T5", "rotation by rename", func(c *run) {
 		outputs := c.platform.rotateOutputs()
 		if len(outputs) == 0 {
@@ -195,8 +205,7 @@ var cases = []testCase{
 		}
 		src := c.platform.Sources[daily.Source]
 		defer func() { check(c.shop.setClock(time.Time{})) }()
-		now := time.Now().In(src.zone)
-		midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, src.zone)
+		midnight := nextMidnight(time.Now(), src.zone)
 		c.at(midnight.Add(-40*time.Second), 15*time.Minute)
 		c.cause("exception", "") // ensure the pre-midnight day's file exists before counting
 		if daily.ExtraKind != "" {
@@ -223,7 +232,7 @@ var cases = []testCase{
 				c.fail("no new file: %d at first, %d after midnight, %d after more than %s", len(first), len(before), len(after), label)
 			}
 		} else if len(before) <= len(first) {
-			c.fail("no new file after midnight: %d at first, %d after", len(first), len(before))
+			c.fail("no new file after midnight: %d at first, %d after (did T7 run on this shop before?)", len(first), len(before))
 		}
 	}, false},
 	{"T8-stop", "agent stopped, 50 errors, started", func(c *run) {
@@ -295,6 +304,12 @@ var cases = []testCase{
 	}, true},
 }
 
+// nextMidnight begins a day that has no log file yet, even on a shop that wrote today.
+func nextMidnight(now time.Time, zone *time.Location) time.Time {
+	now = now.In(zone)
+	return time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, zone)
+}
+
 const (
 	renameScript = `mv "$1" "$1.$2"; install -m 644 -o "$(stat -c %U "$1.$2")" /dev/null "$1"`
 	copyScript   = `cp -p "$1" "$1.$2"; : > "$1"`
@@ -305,8 +320,10 @@ const (
 func (c *run) rotate(script, to string) {
 	number := fmt.Sprint(time.Now().Unix())
 	rotated := ""
-	for _, src := range c.platform.Sources {
-		if !strings.Contains(src.Path, "*") {
+	// After a rename nothing would reopen the file that keeps PHP-FPM's stderr, so it stays for T17.
+	stderr := c.platform.Outputs[c.platform.Cases.StderrOutput]
+	for name, src := range c.platform.Sources {
+		if !strings.Contains(src.Path, "*") && (c.platform.Cases.StderrOutput == "" || name != stderr) {
 			rotated += must(c.shop.sh("shop", `[ ! -s "$1" ] || { `+script+`; echo "$1"; }`, src.Path, number))
 		}
 	}

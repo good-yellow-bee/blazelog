@@ -26,7 +26,7 @@ switch ($_GET['blz'] ?? '') {
         include "$folder/jaźń.php";
         break;
     case 'latin2':
-        blz_throw(new RuntimeException("$id " . iconv('UTF-8', 'ISO-8859-2', 'Zażółć gęślą jaźń')));
+        blz_throw(new RuntimeException("$id " . (iconv('UTF-8', 'ISO-8859-2', 'Zażółć gęślą jaźń') ?: throw new LogicException('iconv failed'))));
     case 'warning':
         blz_note($id, '', __FILE__, __LINE__ + 1);
         echo [][$id];
