@@ -14,7 +14,7 @@ case "$1" in
 start)
     # After a stop that timed out the old master is still there: end it at once.
     for pid in /tmp/fpm.pid /tmp/fpm-docker.pid; do
-        [ ! -e "$pid" ] || kill -TERM "$(cat "$pid")" || rm "$pid"
+        [ ! -e "$pid" ] || kill -TERM "$(cat "$pid")" || rm -f "$pid"
     done
     wait_until '[ ! -e /tmp/fpm.pid ] && [ ! -e /tmp/fpm-docker.pid ]' 'the old PHP-FPM did not end'
     export LD_PRELOAD=/state/blz-clock-fpm.so
