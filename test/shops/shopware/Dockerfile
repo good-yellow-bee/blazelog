@@ -10,6 +10,8 @@ RUN gcc -shared -fPIC -O2 -o /blz-clock.so /tmp/clock.c -ldl
 
 FROM ghcr.io/shopware/docker-base:8.3-caddy AS shopware-dist
 ARG SHOPWARE_VERSION
+# The base image has PHP and unzip, but no composer.
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 USER www-data
 WORKDIR /var/www/html
 RUN rm -rf /var/www/html/* /var/www/html/.[!.]* && \

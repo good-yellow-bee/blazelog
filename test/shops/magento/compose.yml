@@ -22,7 +22,7 @@ services:
     healthcheck: {test: ["CMD", "curl", "-fs", "http://localhost:9200"], interval: 3s, retries: 90}
 
   shop:
-    image: blz-magento:${MAGENTO_VERSION:?}
+    image: ${SHOP_IMAGE_TAG:-blz-magento}:${MAGENTO_VERSION:?}
     pull_policy: build # the trigger module is in the image, so a change of it must not be missed
     build:
       context: .
@@ -52,7 +52,7 @@ services:
 
   cli:
     profiles: [cli]
-    image: blz-magento:${MAGENTO_VERSION:?}
+    image: ${SHOP_IMAGE_TAG:-blz-magento}:${MAGENTO_VERSION:?}
     pull_policy: never
     entrypoint: []
     depends_on: {db: {condition: service_healthy}, search: {condition: service_healthy}}
