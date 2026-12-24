@@ -54,7 +54,7 @@ Both show the number of entries and ask before they delete. Commands: [CLI Refer
 
 If a deletion fails, run it again: it finishes what was left. The text you search for is sent to ClickHouse as data, not as part of a query, so ClickHouse does not keep it in its logs or system tables.
 
-A large deletion can take long, and new entries are not stored until it ends. `blazelog` stops waiting after 10 minutes and says that the deletion is not confirmed: run the command again later. If an earlier change of the logs table is failing, deletions are refused; the server's log names the change, why it fails and the statement that stops it.
+A large deletion can take long, and new entries are not stored until it ends. `blazelog` stops waiting after 10 minutes and says that the deletion is not confirmed: run the command again later. If an earlier change of the logs table or of a summary table is failing, deletions are refused; the server's log names the change, why it fails and the statement that stops it.
 
 Entries that an agent still holds on its disk are stored later and are not covered. Repeat the erasure once they have arrived.
 
