@@ -221,6 +221,14 @@ func TestFailedDeletionAsksToRepeat(t *testing.T) {
 	}
 }
 
+func TestErasureRefusedByAFailingChangeIsUnavailable(t *testing.T) {
+	rr := httptest.NewRecorder()
+	deleteLogsError(rr, storage.ErrLogsStuck)
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), ErrCodeLogStorageUnavailable) || !strings.Contains(rr.Body.String(), "server log") {
+		t.Errorf("%d %s", rr.Code, rr.Body)
+	}
+}
+
 func TestEraseLogsOfADeletedProject(t *testing.T) {
 	repo := &stubLogRepo{
 		projectCounts: map[string]int64{"gone": 2},
