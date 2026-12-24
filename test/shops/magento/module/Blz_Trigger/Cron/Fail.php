@@ -10,12 +10,17 @@ class Fail
 {
     public function execute(): void
     {
-        $queue = @file('/state/cron.queue', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-        if (!$queue) {
+        $file = fopen('/state/cron.queue', 'c+');
+        flock($file, LOCK_EX); // held until the rest is written back, so that no ID added meanwhile is lost
+        $queue = preg_split('/\n/', stream_get_contents($file), -1, PREG_SPLIT_NO_EMPTY);
+        $id = array_shift($queue);
+        ftruncate($file, 0);
+        rewind($file);
+        fwrite($file, implode("\n", $queue));
+        fclose($file);
+        if ($id === null) {
             return;
         }
-        $id = array_shift($queue);
-        file_put_contents('/state/cron.queue', implode("\n", $queue), LOCK_EX);
         // Cron logs the message and then the whole exception. The ID is only in the previous exception,
         // so it stands in the second of those entries alone.
         $e = new \RuntimeException('cron job failed', 0, new \RuntimeException($id . ' brak danych'));
