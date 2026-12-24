@@ -269,7 +269,13 @@ func (b *LogBuffer) giveBack(failed []*pendingBatch, err error) {
 	b.queue = kept
 	b.setPending(pending)
 	metrics.BufferFlushErrors.Inc()
-	log.Printf("log buffer flush error, %d entries given back to their agents, %d kept: %v", returned, pending, err)
+	// At a stop the kept entries have no next attempt: dropKept reports them as lost.
+	outcome := "nothing is lost: "
+	if b.stopped && pending > 0 {
+		outcome = ""
+	}
+	log.Printf("log buffer flush error, %s%d entries given back to their agents to be sent again, %d kept to be stored again: %v",
+		outcome, returned, pending, err)
 }
 
 // Close stops the buffer and flushes remaining entries.

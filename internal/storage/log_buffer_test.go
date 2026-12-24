@@ -1,8 +1,12 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -194,5 +198,25 @@ func TestLogBuffer_CountsWhatIsLostAtShutdown(t *testing.T) {
 	}
 	if s := b.Stats(); s.Dropped != 2 || s.Pending != 0 {
 		t.Errorf("stats %+v, want 2 dropped", s)
+	}
+}
+
+func TestLogBuffer_FailedFlushSaysWhetherEntriesAreLost(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	run := func(entries []*LogRecord) string {
+		logged.Reset()
+		b := NewLogBuffer(&fakeRepo{err: context.DeadlineExceeded}, &LogBufferConfig{FlushInterval: time.Hour})
+		b.AddBatch(entries)
+		_ = b.Close() // fails, and waits for the flush that logs
+		return logged.String()
+	}
+	if got := run(batchOf("1")); !strings.Contains(got, "nothing is lost") || strings.Contains(got, "ERROR") {
+		t.Errorf("entries of an agent that resends: %s", got)
+	}
+	if got := run([]*LogRecord{{Message: "old agent"}}); strings.Contains(got, "nothing is lost") || !strings.Contains(got, "ERROR: 1 entries") {
+		t.Errorf("entries lost at the stop: %s", got)
 	}
 }
