@@ -682,3 +682,40 @@ func TestRemoteUserOfAnUnparsedLine(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteUserOfAnUnparsedLineOfAnotherShape(t *testing.T) {
+	const clf, iso = "23/Dec/2026:10:00:00 +0100", "2026-12-23T10:00:00+01:00"
+	for _, line := range []string{
+		"Dec 23 10:00:00 web1 nginx: 203.0.113.7 - jsmith [" + clf + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 ident1 jsmith [" + clf + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 - jsmith [" + iso + `] "GET / HTTP/1.1" 200`,
+		"2001:db8::7 - jsmith [" + iso + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7:4321 - jsmith [" + iso + `] "GET / HTTP/1.1" 200`,
+		strings.Repeat(`500 "x" `, 200) + "203.0.113.7 - jsmith [" + iso + `] "GET / HTTP/1.1" 200`,
+		"app | web | 203.0.113.7 - jsmith " + clf + ` "GET /index.php" 200`,
+	} {
+		text := line
+		MaskRemoteUser(nil, &text)
+		if want := strings.Replace(line, "jsmith", Name, 1); text != want {
+			t.Errorf("%q, want %q", text, want)
+		}
+	}
+	for _, line := range []string{
+		"Blocked 203.0.113.7 for user [" + iso + "]",
+		"connect 10.0.0.5 - retry scheduled [" + iso + "]",
+		"job at 10:00:00 took long [" + clf + "]",
+		"203.0.113.7 - - [" + iso + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 ident1 - [" + clf + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 10.0.0.1 - - [" + clf + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 - - - [" + clf + `] "GET / HTTP/1.1" 200`,
+		"Blocked 203.0.113.7 after five attempts [" + iso + `] "login"`,
+		"Client 10.0.0.1 was blocked by rule [" + iso + `] "SQL injection"`,
+		"release 1.2.3 is out [" + clf + `] "quoted"`,
+	} {
+		text := line
+		MaskRemoteUser(nil, &text)
+		if text != line {
+			t.Errorf("ordinary text changed: %q -> %q", line, text)
+		}
+	}
+}
