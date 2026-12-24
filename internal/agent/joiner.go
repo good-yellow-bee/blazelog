@@ -47,6 +47,7 @@ type openEntry struct {
 type joined struct {
 	entry    *models.LogEntry
 	unparsed bool
+	why      error // why it is unparsed
 	cut      bool
 }
 
@@ -164,7 +165,7 @@ func (j *joiner) entry(open *openEntry) joined {
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
 	entry.Position = &pos
-	return joined{entry: entry, unparsed: err != nil, cut: wasCut}
+	return joined{entry: entry, unparsed: err != nil, why: err, cut: wasCut}
 }
 
 // maskEntry masks every text that came from the log, but not the mark on cut text.
