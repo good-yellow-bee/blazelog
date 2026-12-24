@@ -1,6 +1,7 @@
 package privacy
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -476,7 +477,13 @@ func isSoftwareVersionPrefix(text string, ipStart int) bool {
 	return text[w] >= 'A' && text[w] <= 'Z'
 }
 
-// maskLongTokensFast replaces 32+ char [A-Za-z0-9_-] tokens containing both a letter and a digit.
+// reTableName matches names of tables and indexes: at least three words of lower-case letters joined
+// by underscores, each with at most four digits at its end. Agreed with the Shop Agent panel, which
+// uses the same expression.
+var reTableName = regexp.MustCompile(`^[a-z]{2,}[0-9]{0,4}(?:_[a-z]{2,}[0-9]{0,4}){2,}$`)
+
+// maskLongTokensFast replaces 32+ char [A-Za-z0-9_-] tokens containing both a letter and a digit,
+// except table names.
 func maskLongTokensFast(text string) string {
 	n := len(text)
 	if n < 32 {
@@ -509,7 +516,7 @@ func maskLongTokensFast(text string) string {
 			for e > s && text[e-1] == '-' {
 				e--
 			}
-			if e-s >= 32 {
+			if e-s >= 32 && !reTableName.MatchString(text[s:e]) {
 				if cursor == 0 {
 					b.Grow(n)
 				}

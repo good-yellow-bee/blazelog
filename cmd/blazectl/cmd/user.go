@@ -353,11 +353,11 @@ func openDatabase(path string) (*storage.SQLiteStorage, error) {
 
 	store := storage.NewSQLiteStorage(path, masterKey, []byte(dbKey))
 	if err := store.Open(); err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
+		return nil, fmt.Errorf("open database at %s: %w", path, err)
 	}
 	if err := store.Migrate(); err != nil {
 		store.Close()
-		return nil, fmt.Errorf("migrate database: %w", err)
+		return nil, fmt.Errorf("migrate database at %s: %w", path, err)
 	}
 
 	return store, nil

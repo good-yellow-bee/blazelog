@@ -14,6 +14,7 @@ BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD="Aa1!$(openssl rand -hex 16)"
 
 # No encryption and no ClickHouse: this only checks that the binary runs
 work_dir=$(mktemp -d)
+trap 'rm -rf "$work_dir"' EXIT
 printf 'server: {allow_insecure: true}\nmetrics: {enabled: false}\ndatabase: {path: data/blazelog.db}\n' >"$work_dir/server.yaml"
 chmod 755 "$work_dir"
 
@@ -21,7 +22,7 @@ if [ "$1" = "--image" ]; then
     container=$(docker run -d -w /data -v "$work_dir/server.yaml:/etc/blazelog/server.yaml:ro" \
         -e BLAZELOG_MASTER_KEY -e BLAZELOG_DB_KEY -e BLAZELOG_JWT_SECRET \
         -e BLAZELOG_CSRF_SECRET -e BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD "$2")
-    trap 'docker logs "$container"; docker rm -f -v "$container" >/dev/null' EXIT
+    trap 'docker logs "$container"; docker rm -f -v "$container" >/dev/null; rm -rf "$work_dir"' EXIT
     check() { docker exec "$container" /blazelog-server health; }
     alive() { [ "$(docker inspect -f '{{.State.Running}}' "$container")" = "true" ]; }
 else
@@ -33,7 +34,7 @@ else
     cd "$work_dir"
     "$binary" -c server.yaml >server.log 2>&1 &
     pid=$!
-    trap 'cat server.log; kill "$pid" 2>/dev/null || true' EXIT
+    trap 'cat server.log; kill "$pid" 2>/dev/null || true; rm -rf "$work_dir"' EXIT
     check() { "$binary" health; }
     alive() { kill -0 "$pid" 2>/dev/null; }
 fi

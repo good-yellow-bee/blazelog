@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"strings"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
@@ -39,6 +40,21 @@ func (p *autoParser) ParseWithContext(ctx context.Context, line string) (*models
 		}
 	}
 	return nil, ErrInvalidFormat
+}
+
+// MaskSignIn asks the formats of the user that may read the line, until one finds the name.
+func (p *autoParser) MaskSignIn(entry *models.LogEntry, line, with string) {
+	first, _, _ := strings.Cut(line, "\n")
+	raw := entry.Raw
+	for _, member := range p.parsers {
+		// CanParse of a format does not say that it parses the line.
+		if m, ok := member.(SignInMasker); ok && member.CanParse(first) {
+			m.MaskSignIn(entry, line, with)
+			if entry.Raw != raw {
+				return
+			}
+		}
+	}
 }
 
 // Name returns the parser name.

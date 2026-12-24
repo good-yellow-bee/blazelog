@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/spf13/cobra"
 
@@ -263,5 +265,121 @@ func TestProjectIsDeletedWithoutLogStorage(t *testing.T) {
 	}
 	if !slices.Contains(*calls, "delete p1") {
 		t.Errorf("server was asked for %q", *calls)
+	}
+}
+
+func TestUnfinishedAnswerIsNotAYes(t *testing.T) {
+	broken := io.MultiReader(strings.NewReader("y"), iotest.ErrReader(errors.New("terminal gone")))
+	if ok, err := answeredYes(broken); ok || err == nil {
+		t.Errorf("got %v, %v", ok, err)
+	}
+}
+
+func TestErasingLogsOfADeletedProjectByID(t *testing.T) {
+	calls := fakeServer(t)
+	logsProjectName, logsProjectID, logsSearchText, logsForce = "", "gone", "x", true
+	if err := logsEraseCmd.RunE(logsEraseCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(*calls, "erase gone x") {
+		t.Errorf("calls %v", *calls)
+	}
+}
+
+// erasingServer lists no projects and answers every erasure with status and body.
+func erasingServer(t *testing.T, status int, body string) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/logs/erase"):
+			var req projects.EraseLogsRequest
+			if json.NewDecoder(r.Body).Decode(&req) == nil && !req.Confirm && status != http.StatusNotFound {
+				_, _ = w.Write([]byte(`{"data":{"matching":2}}`))
+				return
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		case strings.HasSuffix(r.URL.Path, "/auth/login"):
+			_, _ = w.Write([]byte(`{"data":{"access_token":"access"}}`))
+		case strings.HasSuffix(r.URL.Path, "/projects"):
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	apiServer, apiUsername = server.URL, "admin"
+	t.Setenv("BLAZELOG_PASSWORD", "right")
+	logsProjectName, logsProjectID, logsSearchText, logsForce = "", "gone", "x", true
+}
+
+func TestErasureWithoutAnAnswerOfTheServerIsNotConfirmed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		status      int
+		body        string
+		unconfirmed bool
+	}{
+		"proxy gave up":   {http.StatusGatewayTimeout, "<html>", true},
+		"answer cut off":  {http.StatusOK, `{"data":`, true},
+		"server's answer": {http.StatusServiceUnavailable, `{"error":{"code":"X","message":"try later"}}`, false},
+	} {
+		erasingServer(t, tt.status, tt.body)
+		err := logsEraseCmd.RunE(logsEraseCmd, nil)
+		if err == nil || strings.Contains(err.Error(), "not confirmed") != tt.unconfirmed {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestProjectDeletionWithoutAnAnswerIsNotConfirmed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	defer server.Close()
+	client, err := newAPIClient(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.deleteProject(t.Context(), "p1"); err == nil || !strings.Contains(err.Error(), "not confirmed") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestForeignNotFoundIsNoAllClear(t *testing.T) {
+	erasingServer(t, http.StatusNotFound, "404 page not found")
+	if err := logsEraseCmd.RunE(logsEraseCmd, nil); err == nil || strings.Contains(err.Error(), "no log entries are kept") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestDeletionNeverSentIsNotCalledRunning(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	client, err := newAPIClient(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.deleteProject(t.Context(), "p1"); err == nil || strings.Contains(err.Error(), "not confirmed") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestErasingByIDSaysThatTheProjectRecordIsMissing(t *testing.T) {
+	erasingServer(t, http.StatusNotFound, `{"error":{"code":"NOT_FOUND","message":"project not found"}}`)
+	stdout, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = stdout
+	err = logsEraseCmd.RunE(logsEraseCmd, nil)
+	os.Stdout = old
+	if err == nil || !strings.Contains(err.Error(), "no log entries are kept") {
+		t.Errorf("error: %v", err)
+	}
+	output, err := os.ReadFile(stdout.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(output), "no record") {
+		t.Errorf("output = %q", output)
 	}
 }

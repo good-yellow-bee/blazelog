@@ -66,8 +66,7 @@ func TestServerClientMTLS(t *testing.T) {
 		serverDone <- srv.Run(ctx)
 	}()
 
-	// Give server time to start
-	time.Sleep(100 * time.Millisecond)
+	waitListening(t, addr, serverDone)
 
 	// Create client with TLS
 	clientTLS := &agent.TLSConfig{
@@ -172,12 +171,12 @@ func TestServerRejectsInvalidClientCert(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	serverDone := make(chan error, 1)
 	go func() {
-		srv.Run(ctx)
+		serverDone <- srv.Run(ctx)
 	}()
 
-	// Give server time to start
-	time.Sleep(100 * time.Millisecond)
+	waitListening(t, addr, serverDone)
 
 	// Create client with cert from DIFFERENT CA (should fail)
 	clientTLS := &agent.TLSConfig{
@@ -240,12 +239,12 @@ func TestServerInsecureMode(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	serverDone := make(chan error, 1)
 	go func() {
-		srv.Run(ctx)
+		serverDone <- srv.Run(ctx)
 	}()
 
-	// Give server time to start
-	time.Sleep(100 * time.Millisecond)
+	waitListening(t, addr, serverDone)
 
 	// Create client WITHOUT TLS
 	client, err := agent.NewClient(addr, nil, agent.Key{Value: testKey})

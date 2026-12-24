@@ -6,6 +6,10 @@ import http from 'k6/http';
 import { check, sleep } from 'k6';
 import { Rate, Counter } from 'k6/metrics';
 
+if (!__ENV.BLAZELOG_PASS) {
+  throw new Error('set BLAZELOG_PASS to the password of the BlazeLog user');
+}
+
 // Custom metrics
 const rateLimited = new Counter('rate_limited');
 const loginSuccess = new Counter('login_success');
@@ -68,7 +72,7 @@ export default function() {
 function testRateLimit() {
   const res = http.post(`${BASE_URL}/api/auth/login`, JSON.stringify({
     username: __ENV.BLAZELOG_USER || 'admin',
-    password: __ENV.BLAZELOG_PASS || 'admin123',
+    password: __ENV.BLAZELOG_PASS,
   }), {
     headers: { 'Content-Type': 'application/json' },
   });
@@ -120,7 +124,7 @@ function testRecovery() {
   // Test that valid login works after lockout period
   const res = http.post(`${BASE_URL}/api/auth/login`, JSON.stringify({
     username: __ENV.BLAZELOG_USER || 'admin',
-    password: __ENV.BLAZELOG_PASS || 'admin123',
+    password: __ENV.BLAZELOG_PASS,
   }), {
     headers: { 'Content-Type': 'application/json' },
   });

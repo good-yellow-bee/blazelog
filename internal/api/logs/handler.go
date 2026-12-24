@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
+	"github.com/good-yellow-bee/blazelog/internal/jsonlist"
 	"github.com/good-yellow-bee/blazelog/internal/query"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"golang.org/x/sync/errgroup"
@@ -450,6 +451,16 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 		filter.ProjectID = projectID
 	}
 
+	// The wait for a large page has its own time, so that the query keeps all of its.
+	waitCtx, cancelWait := h.newQueryContext(ctx)
+	defer cancelWait()
+	hold, err := storage.HoldPage(waitCtx, perPage)
+	if err != nil {
+		handleStorageError(w, err, "log query error")
+		return
+	}
+	defer hold.Release()
+
 	// Execute query
 	queryCtx, cancel := h.newQueryContext(ctx)
 	defer cancel()
@@ -459,25 +470,36 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Convert to response
-	items := make([]*LogResponse, len(result.Entries))
-	for i, entry := range result.Entries {
-		items[i] = recordToResponse(entry)
-	}
-
 	// Calculate total pages
 	totalPages := 0
 	if result.Total > 0 {
 		totalPages = int(math.Ceil(float64(result.Total) / float64(perPage)))
 	}
 
-	jsonOK(w, &ListResponse{
-		Items:      items,
+	hold.Writing()
+	writeList(w, result.Entries, &ListResponse{
 		Total:      result.Total,
 		Page:       page,
 		PerPage:    perPage,
 		TotalPages: totalPages,
 	})
+}
+
+// writeList answers like jsonOK with list, its items made of the entries one at a
+// time: a page of large entries does not fit in memory twice.
+func writeList(w http.ResponseWriter, entries []*storage.LogRecord, list *ListResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	suffix := fmt.Sprintf(`,"total":%d,"page":%d,"per_page":%d,"total_pages":%d}}`,
+		list.Total, list.Page, list.PerPage, list.TotalPages)
+	err := jsonlist.Write(w, `{"data":{"items":`, len(entries), func(i int) any {
+		entry := entries[i]
+		entries[i] = nil
+		return recordToResponse(entry)
+	}, suffix)
+	if err != nil {
+		log.Printf("json encode error: %v", err)
+	}
 }
 
 // Stats handles GET /api/v1/logs/stats - aggregated statistics.
@@ -842,7 +864,14 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 			result, err := h.logStorage.Logs().Query(queryCtx, &filter)
 			cancel()
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Printf("stream query error: %v", err)
+				if !errors.Is(err, storage.ErrQueryTooLarge) && !storage.Reachable(ctx, h.logStorage) {
+					sse.SendEvent("close", `{"reason":"storage_unreachable"}`)
+					return
+				}
 				if isTimeoutError(err) {
 					sse.SendEvent("error", `{"code":"TIMEOUT","message":"stream query timed out"}`)
 				} else if errors.Is(err, storage.ErrQueryTooLarge) {

@@ -27,11 +27,6 @@ if [ -n "$BLAZELOG_WAIT_FOR_SERVER" ]; then
     done
 fi
 
-# Set agent name from hostname if not specified
-if [ -z "$BLAZELOG_AGENT_NAME" ]; then
-    export BLAZELOG_AGENT_NAME=$(hostname)
-fi
-
 # Create directories if needed
 mkdir -p /var/lib/blazelog 2>/dev/null || true
 

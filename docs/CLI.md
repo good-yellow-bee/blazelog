@@ -94,7 +94,7 @@ blazelog project delete --name shop-a --server https://logs.example.com --admin-
 | `--ca-file` | CA certificate, when the server's certificate is not from a public CA |
 | `--force` | No confirmation |
 | `--project-id` (`logs erase`), `--id` (`project delete`) | Project ID instead of the name |
-| `--skip-logs` (`project delete`) | Deletes only the project's record, directly in the database file. Its logs can then no longer be erased before their retention ends |
+| `--skip-logs` (`project delete`) | Deletes only the project's record, directly in the database file. Until their retention ends, its logs can then be erased only by text, with `logs erase --project-id` |
 
 Entries that an agent or the server still holds and stores later are not covered: run `logs erase` again after a minute, or once an agent that was offline is connected again.
 
@@ -109,12 +109,13 @@ blazelog parse auto /var/log/nginx/access.log
 blazelog parse magento /var/www/magento/var/log/system.log --limit 10 -o json
 ```
 
-`parse <format> <file>` reads one file. Formats: `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, or `auto` to detect it from the first line.
+`parse <format> <file>` reads one file and refuses more. Lines up to 16 MB are read, by `analyze` too. Formats: `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, or `auto` to detect it from the first line.
 
 | Flag | Meaning |
 |------|---------|
 | `--limit`, `-n` | Stop after this many entries (default 0: no limit) |
 | `--line-numbers=false` | No line numbers in the table |
+| `--raw` | The lines as they are in the file instead of the table |
 
 ### tail
 
@@ -130,6 +131,8 @@ Prints new lines until Ctrl+C.
 | `--follow=false` | Print what the files contain and exit |
 | `--parser`, `-p` | Parse the lines, with a format from the list above; without it they are printed as they are |
 | `--show-file=false` | With several files: no file name before each line |
+| `--alert-rules` | Check the lines against the rules of a file ([example](../configs/alerts.yaml)); needs `--parser` and a `--notify-*` flag |
+| `--notify-email`, `--notify-slack`, `--notify-teams` | Where matches are sent; need `--alert-rules`, see `blazelog tail --help` |
 
 ### analyze
 
@@ -148,7 +151,7 @@ Counts entries by level and type.
 | `--limit`, `-n` | Entries per file (default 0: no limit) |
 | `--workers` | Files read at the same time (default 0: chosen automatically) |
 
-`-o table|json|plain` sets the output of `parse`, `tail` and `analyze`; the other commands ignore it.
+`-o table|json|plain` sets the output of `parse`, `tail` and `analyze`; `version` takes `-o json`. Another value is refused. The other commands have no such flag.
 
 ## Certificates
 
@@ -158,7 +161,7 @@ blazelog cert server --ca-dir ca --name server --out server --hosts logs.example
 blazelog cert agent --ca-dir ca --name agent1 --out agent
 ```
 
-`ca init` overwrites a CA that is already in the directory; certificates signed by the old one do not work with the new one. `--valid-days` sets the validity: 3650 days for the CA and 365 for certificates by default. `localhost` is always included in a server certificate. See [the mTLS guide](guides/mtls.md).
+`ca init` refuses a directory that already has a CA. `--force` overwrites it; certificates signed by the old one do not work with the new one. `--valid-days` sets the validity: 3650 days for the CA and 365 for certificates by default. `localhost` is always included in a server certificate. See [the mTLS guide](guides/mtls.md).
 
 ## Server
 

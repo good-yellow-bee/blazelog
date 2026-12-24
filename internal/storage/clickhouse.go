@@ -51,6 +51,7 @@ type ClickHouseConfig struct {
 type ClickHouseStorage struct {
 	config *ClickHouseConfig
 	db     *sql.DB
+	pinger *sql.DB
 	logs   *clickhouseLogRepo
 }
 
@@ -104,7 +105,13 @@ func (s *ClickHouseStorage) Open() error {
 		return fmt.Errorf("ping clickhouse: %w", err)
 	}
 
+	// Pings have a connection of their own: waiting for one that queries hold
+	// would report a busy storage as unreachable.
+	pingOpts := *opts
+	pingOpts.MaxOpenConns, pingOpts.MaxIdleConns = 1, 1
+
 	s.db = db
+	s.pinger = clickhouse.OpenDB(&pingOpts)
 	s.logs = &clickhouseLogRepo{db: db, readSlots: make(chan struct{}, maxConcurrentReads)}
 	return nil
 }
@@ -114,7 +121,7 @@ func (s *ClickHouseStorage) Close() error {
 	if s.db == nil {
 		return nil
 	}
-	return s.db.Close()
+	return errors.Join(s.pinger.Close(), s.db.Close())
 }
 
 // Migrate creates the logs table if it doesn't exist.
@@ -141,7 +148,8 @@ func (s *ClickHouseStorage) Migrate() error {
 			http_status UInt16 DEFAULT 0,
 			http_method LowCardinality(String) DEFAULT '',
 			uri String DEFAULT '',
-			_date Date DEFAULT toDate(timestamp)
+			_date Date DEFAULT toDate(timestamp),
+			INDEX idx_message_lower lowerUTF8(message) TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4
 		)
 		ENGINE = MergeTree()
 		PARTITION BY toYYYYMM(_date)
@@ -245,12 +253,38 @@ func (s *ClickHouseStorage) Migrate() error {
 		return fmt.Errorf("apply retention TTL: %w", err)
 	}
 
+	// Last: a change of the table waits for the changes queued before it.
+	if err := s.indexLowerMessage(ctx); err != nil {
+		fmt.Printf("warning: failed to create search index: %v\n", err)
+	}
+
+	return nil
+}
+
+// indexLowerMessage gives a table of an earlier release the index of the search
+// that ignores capitals, and builds it in the background for the stored rows.
+func (s *ClickHouseStorage) indexLowerMessage(ctx context.Context) error {
+	// Read from system.tables, which needs no grant of its own.
+	var create string
+	if err := s.db.QueryRowContext(ctx, `SELECT create_table_query FROM system.tables
+		WHERE database = currentDatabase() AND name = 'logs'`).Scan(&create); err != nil {
+		return fmt.Errorf("read table: %w", err)
+	}
+	if strings.Contains(create, "INDEX idx_message_lower ") {
+		return nil
+	}
+	// Both in one statement, to leave next to no time between them.
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE logs
+		ADD INDEX idx_message_lower lowerUTF8(message) TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4,
+		MATERIALIZE INDEX idx_message_lower`); err != nil {
+		return fmt.Errorf("add index: %w", err)
+	}
 	return nil
 }
 
 // Ping checks the connection health.
 func (s *ClickHouseStorage) Ping(ctx context.Context) error {
-	return s.db.PingContext(ctx)
+	return s.pinger.PingContext(ctx)
 }
 
 // Logs returns the log repository.
@@ -611,7 +645,7 @@ func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where claus
 
 	// Only the project and time range apply again: a filter with now() could drop rows it has just selected.
 	prewhere.add("(timestamp, id) IN (" + strings.Join(tuples, ",") + ")")
-	records, err := r.queryRecords(ctx, `SELECT id, project_id, timestamp, level, message, source, type, raw,
+	records, err := r.queryRecords(ctx, `SELECT id, project_id, timestamp, level, message, source, type,
 		agent_id, file_path, line_number, fields, labels,
 		http_status, http_method, uri
 		FROM logs`+prewhere.sql("PREWHERE"), prewhere.args)
@@ -1032,7 +1066,7 @@ func (r *clickhouseLogRepo) buildAggregationProjectFilter(filter *AggregationFil
 // GetByID retrieves a single log entry by ID.
 func (r *clickhouseLogRepo) GetByID(ctx context.Context, id string) (*LogRecord, error) {
 	query := `
-		SELECT id, project_id, timestamp, level, message, source, type, raw,
+		SELECT id, project_id, timestamp, level, message, source, type,
 		       agent_id, file_path, line_number, fields, labels,
 		       http_status, http_method, uri
 		FROM logs
@@ -1143,6 +1177,8 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 	return result, nil
 }
 
+// queryRecords loads full entries, but not their raw lines: no reader shows them,
+// and they would take a third of the memory of a large page.
 func (r *clickhouseLogRepo) queryRecords(ctx context.Context, query string, args []interface{}) ([]*LogRecord, error) {
 	var entries []*LogRecord
 	err := r.read(ctx, query, args, func(rows *sql.Rows) error {
@@ -1157,7 +1193,6 @@ func (r *clickhouseLogRepo) queryRecords(ctx context.Context, query string, args
 			&entry.Message,
 			&entry.Source,
 			&entry.Type,
-			&entry.Raw,
 			&entry.AgentID,
 			&entry.FilePath,
 			&entry.LineNumber,

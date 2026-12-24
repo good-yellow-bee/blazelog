@@ -335,7 +335,10 @@ func TestClickHouseStorage_Query_LargeEntries_Integration(t *testing.T) {
 		t.Fatalf("query: %v", err)
 	}
 	if len(result.Entries) != 1000 {
-		t.Errorf("got %d entries, want 1000", len(result.Entries))
+		t.Fatalf("got %d entries, want 1000", len(result.Entries))
+	}
+	if result.Entries[0].Raw != "" {
+		t.Error("the raw line was read, though no reader shows it")
 	}
 }
 

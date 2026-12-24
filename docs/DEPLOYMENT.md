@@ -73,7 +73,7 @@ Every agent has a key of its own and one or more projects. The server stores its
 
 **Several shops with one agent:** give the agent all their projects and set `project_id` for each source in `agent.yaml`. The IDs are in `agent list`. An agent with one project needs no `project_id`.
 
-**When something is wrong**, both logs say why: an unknown key, or a source whose project is not one of the agent's. The entries wait in the agent's disk buffer, each project in its own, and are sent after you correct the key, the projects or `project_id`. Other projects go on meanwhile. After a change of `project_id` and a restart, waiting entries go to the project the source has then, and entries of a source no longer in the file to the one it had. If those are refused, add the source again under its old name, with a `project_id`. `buffer_max_size` counts for each project; when a buffer reaches it, reading that project's files pauses.
+**When something is wrong**, both logs say why: an unknown key, or a source whose project is not one of the agent's. The entries wait in the agent's disk buffer, each project in its own, and are sent after you correct the key, the projects or `project_id`. Other projects go on meanwhile. After a change of `project_id` and a restart, waiting entries go to the project the source has then, and entries of a source no longer in the file to the one it had. If those are refused, add the source again under its old name, with a `project_id`. Waiting entries that the server had already stored, but whose answer was lost, are stored again if their source now has another project, so both projects have them. `buffer_max_size` counts for each project; when a buffer reaches it, reading that project's files pauses.
 
 **Certificate or key only:** the documented install uses both. To use the key alone, still encrypted, leave `server.tls.client_ca_file` empty on the server, and `cert_file` and `key_file` under `server.tls` on the agent.
 
@@ -148,6 +148,12 @@ ClickHouse has no published port and sits in a network of its own. To query it: 
 
 ---
 
+## Memory
+
+Give the server container at least 1 GB. A page of 1000 entries, each with a message and fields of 64 KB, takes about 300 MB while it is built, so the server builds at most 2 pages of more than 100 entries at once and the others wait. In the API, a wait that exceeds `api.query_timeout` ends with 504. A page gives up its place after 30 seconds, so clients that read very slowly can add to this. An export of several thousand such entries needs more than 1 GB.
+
+---
+
 ## One server per table
 
 Run one BlazeLog server for each ClickHouse logs table: do not scale the `server` service
@@ -159,12 +165,16 @@ split the load, give each server its own database (`clickhouse.database`).
 
 After a crash the server also waits for the inserts it left running, for which it must be
 able to see them. The ClickHouse user of the Docker install is. If the server's log says
-"cannot see running inserts", run this as a ClickHouse administrator, with the user from
+"cannot see running inserts" or "cannot see whether the search index is being built", run this as a ClickHouse administrator, with the user from
 `clickhouse.username`:
 
 ```sql
 GRANT SELECT ON system.processes TO blazelog;
+GRANT SELECT ON system.mutations TO blazelog;
 ```
+
+The second lets the server refuse a deletion while it builds a search index or an earlier
+deletion is still running.
 
 ---
 
@@ -211,9 +221,11 @@ Add `--profile agent` if you use the agent on this machine. Make a [backup](#bac
 
 **Before the first start of the new version**, check `retention_days` in `config/server.yaml`: the server deletes older logs at the start, and older versions kept 90 days instead of 30. See [Log Retention](CONFIGURATION.md#log-retention).
 
+The first start adds a search index to the log table and builds it in the background for the entries already stored. The server is usable meanwhile. ClickHouse reads every stored message once, and the index takes about 1 MB per million entries. An erasure or the deletion of a project's logs is refused until the build ends: try it again later.
+
 ### Going back
 
-The log table does not change, so you can install the older version again. An older agent cannot read the disk buffer of this one. Before going back, stop the agent and check that every `buffer.dat` under its `buffer_dir` has 20 bytes, which means empty. If one is larger, start the agent again with the server running and repeat. Only then delete these files: deleting a larger one loses the entries in it.
+The log table keeps its data and only gets one more index, so you can install the older version again. An older agent cannot read the disk buffer of this one. Before going back, stop the agent and check that every `buffer.dat` under its `buffer_dir` has 20 bytes, which means empty. If one is larger, start the agent again with the server running and repeat. Only then delete these files: deleting a larger one loses the entries in it.
 
 ### From a version without agent keys
 
@@ -331,7 +343,7 @@ Its log: `sudo journalctl -u blazelog-agent`. The user `blazelog` must be able t
 
 Needs your own ClickHouse 24.3 with a database and user `blazelog`, reachable from this machine only and with a password.
 
-1. `make build`, then `make install-systemd`: copies the programs, the units, `configs/server.yaml` and `configs/agent.yaml`. It overwrites both configs in `/etc/blazelog/`, so run it once and later replace only the programs in `/usr/local/bin/`.
+1. `make build`, then `make install-systemd`: copies the programs, the units, `configs/server.yaml` and `configs/agent.yaml`. Configs that are already in `/etc/blazelog/` are kept.
 2. Secrets: copy `deployments/docker/config/server.env.example` to `/etc/blazelog/server.env`, mode 600. Fill in results, not commands: systemd does not run them.
 3. Certificates: make `ca.crt`, `server.*` and `web.*` as in the [mTLS guide](guides/mtls.md) and put them in `/etc/blazelog/certs/`, the keys readable for the user `blazelog` only.
 4. Start:
@@ -366,7 +378,7 @@ sudo sh -c 'set -a; . /etc/blazelog/server.env
 | `blazelog_grpc_batch_process_errors_total` | Batches not stored |
 | `blazelog_grpc_key_refusals_total` | Calls refused because of the agent's key |
 | `blazelog_grpc_project_refusals_total` | Batches not stored because of their project |
-| `blazelog_grpc_agents_registered` | Registrations of agents since the start, also repeated ones |
+| `blazelog_grpc_agents_registered` | Agents that registered or sent a heartbeat and are still active |
 | `blazelog_buffer_pending_entries` | Entries waiting in memory for the log database |
 | `blazelog_buffer_inserted_total`, `blazelog_buffer_flushes_total` | Entries inserted, and inserts |
 | `blazelog_buffer_flush_errors_total` | Failed inserts |

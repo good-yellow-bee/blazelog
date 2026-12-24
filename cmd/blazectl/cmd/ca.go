@@ -1,7 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 
 	"github.com/good-yellow-bee/blazelog/internal/security"
 	"github.com/spf13/cobra"
@@ -10,6 +14,7 @@ import (
 var (
 	caOutputDir string
 	caValidDays int
+	caForce     bool
 )
 
 // caCmd represents the ca command group
@@ -26,8 +31,8 @@ var caInitCmd = &cobra.Command{
 	Long: `Initialize a new Certificate Authority for BlazeLog mTLS.
 
 Creates a CA certificate and private key that can be used to sign
-server and agent certificates. An existing CA in the directory is overwritten;
-certificates that it signed do not work with the new CA.
+server and agent certificates. A CA already in the directory is kept; --force
+overwrites it, and certificates that it signed do not work with the new CA.
 
 Example:
   blazelog ca init --output-dir ./certs
@@ -35,6 +40,19 @@ Example:
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if caOutputDir == "" {
 			return fmt.Errorf("--output-dir is required")
+		}
+
+		if !caForce {
+			for _, name := range []string{"ca.crt", "ca.key"} {
+				path := filepath.Join(caOutputDir, name)
+				_, err := os.Stat(path)
+				if err == nil {
+					return fmt.Errorf("%s already exists; --force overwrites the CA, and certificates it signed do not work with the new one", path)
+				}
+				if !errors.Is(err, fs.ErrNotExist) {
+					return fmt.Errorf("check for an existing CA: %w", err)
+				}
+			}
 		}
 
 		PrintVerbose("Generating CA certificate...")
@@ -58,5 +76,6 @@ func init() {
 
 	caInitCmd.Flags().StringVar(&caOutputDir, "output-dir", "", "output directory for CA files (required)")
 	caInitCmd.Flags().IntVarP(&caValidDays, "valid-days", "d", security.DefaultCAValidDays, "certificate validity in days")
+	caInitCmd.Flags().BoolVar(&caForce, "force", false, "overwrite an existing CA")
 	caInitCmd.MarkFlagRequired("output-dir")
 }

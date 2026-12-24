@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"testing"
-	"time"
 
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"google.golang.org/grpc"
@@ -51,6 +50,7 @@ func startBenchServer(b *testing.B) (string, func()) {
 		GRPCAddress: addr,
 		Agents:      newFakeAgents("shop-a"),
 		Verbose:     false,
+		LogBuffer:   storingBuffer{}, // without it every batch is refused
 	}
 	srv, err := New(cfg)
 	if err != nil {
@@ -63,8 +63,7 @@ func startBenchServer(b *testing.B) (string, func()) {
 		serverDone <- srv.Run(ctx)
 	}()
 
-	// Wait for server to start
-	time.Sleep(50 * time.Millisecond)
+	waitListening(b, addr, serverDone)
 
 	cleanup := func() {
 		cancel()
@@ -165,11 +164,6 @@ func BenchmarkHandler_StreamLogs_MediumBatch(b *testing.B) {
 	benchmarkStreamLogs(b, 100)
 }
 
-// BenchmarkHandler_StreamLogs_LargeBatch benchmarks streaming with large batches
-func BenchmarkHandler_StreamLogs_LargeBatch(b *testing.B) {
-	benchmarkStreamLogs(b, 1000)
-}
-
 func benchmarkStreamLogs(b *testing.B, batchSize int) {
 	addr, cleanup := startBenchServer(b)
 	defer cleanup()
@@ -207,9 +201,12 @@ func benchmarkStreamLogs(b *testing.B, batchSize int) {
 		}
 
 		// Receive ack
-		_, err = stream.Recv()
+		resp, err := stream.Recv()
 		if err != nil {
 			b.Fatalf("failed to recv: %v", err)
+		}
+		if resp.Error != "" {
+			b.Fatalf("batch refused: %s", resp.Error)
 		}
 
 		// Close stream
@@ -276,8 +273,8 @@ func BenchmarkHandler_Throughput(b *testing.B) {
 	client := blazelogv1.NewLogServiceClient(conn)
 	ctx := context.Background()
 
-	// Large batch for throughput test
-	batchSize := 1000
+	// Largest batch for throughput test
+	batchSize := maxBatchSize
 	entries := createBenchEntries(batchSize)
 
 	b.ResetTimer()
@@ -298,9 +295,12 @@ func BenchmarkHandler_Throughput(b *testing.B) {
 			b.Fatalf("failed to send: %v", err)
 		}
 
-		_, err = stream.Recv()
+		resp, err := stream.Recv()
 		if err != nil {
 			b.Fatalf("failed to recv: %v", err)
+		}
+		if resp.Error != "" {
+			b.Fatalf("batch refused: %s", resp.Error)
 		}
 
 		if err := stream.CloseSend(); err != nil {

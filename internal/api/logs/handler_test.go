@@ -1207,3 +1207,54 @@ func TestStream_StopsOnQueryTooLarge(t *testing.T) {
 		t.Errorf("body = %q, want error event for ErrQueryTooLarge", rec.Body.String())
 	}
 }
+
+type unreachableLogStorage struct{ *mockLogStorage }
+
+func (unreachableLogStorage) Ping(context.Context) error { return errors.New("connection refused") }
+
+func TestStream_SaysStorageIsDown(t *testing.T) {
+	mockStorage, mockRepo := newMockLogStorage()
+	mockRepo.queryError = errors.New("connection refused")
+	handler := NewHandlerWithStorageAndConfig(unreachableLogStorage{mockStorage}, nil, HandlerConfig{
+		StreamPollInterval: 10 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	rec := httptest.NewRecorder()
+	handler.Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
+
+	if want := "event: close\ndata: {\"reason\":\"storage_unreachable\"}\n\n"; rec.Body.String() != want {
+		t.Errorf("body = %q, want %q", rec.Body, want)
+	}
+}
+
+func TestQuery_LargePageWaitsForAPlace(t *testing.T) {
+	mockStorage, mockRepo := newMockLogStorage()
+	handler := NewHandlerWithStorageAndConfig(mockStorage, nil, HandlerConfig{QueryTimeout: 20 * time.Millisecond})
+	start := url.QueryEscape(time.Now().Add(-time.Hour).Format(time.RFC3339))
+	query := func() int {
+		rec := httptest.NewRecorder()
+		handler.Query(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/api/v1/logs?per_page=1000&start="+start, nil))
+		return rec.Code
+	}
+
+	// Each answered page has to free its place, or the third would wait.
+	for range 3 {
+		if code := query(); code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", code)
+		}
+	}
+
+	for range 2 {
+		hold, err := storage.HoldPage(t.Context(), 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Release()
+	}
+	mockRepo.lastFilter = nil
+	if code := query(); code != http.StatusGatewayTimeout || mockRepo.lastFilter != nil {
+		t.Errorf("status = %d, filter = %+v, want 504 and no query", code, mockRepo.lastFilter)
+	}
+}

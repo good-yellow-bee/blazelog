@@ -23,6 +23,7 @@ type driver struct {
 	blazelog *blazelog
 	shop     *shop
 	work     string
+	commit   string           // of the frozen source, only for the long run
 	tag      string           // tells the IDs of this run from others
 	missing  map[string]bool  // sources without a file when the agent started
 	before   map[string]int   // entries each source had then
@@ -44,6 +45,12 @@ func (r *result) ok() bool {
 	return !r.Failed && (r.NA || r.Source == "" || r.Lost+r.Doubled+r.Damaged+r.Silent == 0 && r.Caused > 0)
 }
 
+// counts is the line of a source in the log and in a checkpoint.
+func (r *result) counts() string {
+	return fmt.Sprintf("%-14s caused %d written %d read %d lost %d doubled %d damaged %d %s",
+		r.Source, r.Caused, r.Written, r.Read, r.Lost, r.Doubled, r.Damaged, r.Example)
+}
+
 // request is one error the driver asked for.
 type request struct {
 	kind, to string
@@ -62,6 +69,8 @@ type run struct {
 	naReason string
 	after    func()          // runs when the entries were compared
 	omit     map[string]bool // sources this case says nothing about
+	// A few errors may be lost on the way to the shop without failing the case, see expected.
+	unattended bool
 
 	expect   map[string]map[string]string // source: ID: level
 	written  map[string]map[string]ledger.Written
@@ -152,7 +161,11 @@ func (c *run) cause(kind, to string) {
 
 func (c *run) request(req *request, path string) {
 	status, err := c.shop.get(path)
-	if err != nil {
+	switch {
+	case err == nil:
+	case c.unattended:
+		c.note("no answer: %v", err)
+	default:
 		c.fail("no answer: %v", err)
 	}
 	c.mu.Lock()
@@ -240,16 +253,25 @@ func (c *run) readFiles() map[string]map[string]ledger.Written {
 	return out
 }
 
-// compare waits until the count of stored entries rests and compares the three sides.
-func (c *run) compare() []*result {
-	facts := must(c.shop.facts())
+// expected notes what each source must hold, from the requests and what the trigger noted.
+func (c *run) expected(facts map[string]fact) {
 	c.expect = map[string]map[string]string{}
 	access := c.platform.access()
+	missed, unanswered := 0, 0
 	for id, req := range c.requests {
 		if f, ok := facts[id]; ok {
 			req.fact = f
 		} else if req.fact.ID == "" {
+			// The trigger notes an error before it causes it: without a note nothing was caused.
+			if c.unattended {
+				missed++
+				c.note("%s: not caused, the trigger did not note %s", id, req.kind)
+				continue
+			}
 			c.fail("%s: the trigger did not note %s", id, req.kind)
+		}
+		if c.unattended && req.status == 0 && req.kind != "cli" {
+			unanswered++ // its line in the access log is not compared, as the status is not known
 		}
 		levels := c.platform.levels(req.kind, req.to)
 		if access != "" && req.status != 0 {
@@ -272,7 +294,18 @@ func (c *run) compare() []*result {
 			c.expect[name][id] = level
 		}
 	}
+	allowed := max(3, len(c.requests)/100)
+	if missed > allowed {
+		c.fail("%d of %d errors were not caused", missed, len(c.requests))
+	}
+	if unanswered > allowed {
+		c.fail("%d of %d requests had no answer", unanswered, len(c.requests))
+	}
+}
 
+// compare waits until the count of stored entries rests and compares the three sides.
+func (c *run) compare() []*result {
+	c.expected(must(c.shop.facts()))
 	if len(c.expect) == 0 {
 		c.fail("nothing was compared")
 	}
@@ -460,7 +493,7 @@ func (d *driver) runCase(tc testCase) {
 func (d *driver) add(results []*result) {
 	for _, r := range results {
 		if r.Source != "" {
-			log.Printf("  %-14s caused %d written %d read %d lost %d doubled %d damaged %d %s", r.Source, r.Caused, r.Written, r.Read, r.Lost, r.Doubled, r.Damaged, r.Example)
+			log.Printf("  %s", r.counts())
 		} else if r.NA {
 			log.Printf("  n/a: %s", strings.Join(r.Notes, "; "))
 			continue

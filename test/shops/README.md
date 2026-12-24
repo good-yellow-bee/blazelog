@@ -20,7 +20,8 @@ tear entries or start a new agent.
 
 ## Run
 
-Needs Docker, Go and about 4 GB of memory (Magento: 8 GB). Not part of CI: a run takes up to 30 minutes.
+Needs Docker, Go and about 4 GB of memory (Magento: 8 GB). Not part of CI: a run takes up to 30
+minutes, T16 as long as it is told to.
 
 ```bash
 go run ./test/shops woocommerce 7.2                       # all cases
@@ -63,6 +64,42 @@ after the agent had read it.
 | T11 | a log of 2 GB before the first start of the agent, a message of 1 MB, a trace of 5,000 lines |
 
 T13, the versions, is a run for each version.
+
+## Long run (T16)
+
+For `-duration` (24 h) the shop writes errors at random moments and of random kinds, one every `-gap`
+(30 s) on average, and once each, in random order: the logs are rotated, the agent is stopped for a
+while, the agent loses its network. `-seed` repeats the errors and moments. T16 runs only with
+`-only T16`, on a fresh shop, for at most 144 h. Up to 1% of the errors (at least 3) may not reach the shop or get no
+answer without failing the run. It fails when the agent, the server or ClickHouse restarts by itself or
+runs out of memory.
+
+The run exports the checked out commit into its work folder and builds agent and server from that copy,
+so what changes in the worktree afterwards does not reach it. The report names the commit; uncommitted
+changes are not in the run (the driver itself is the binary you built).
+
+Start it detached, so that it outlives the terminal; on a Mac the driver keeps the machine from idle
+sleep while it runs:
+
+```bash
+go build -o build/shops-driver ./test/shops && mkdir -p build/shops
+screen -dmS t16-woo sh -c 'exec ./build/shops-driver -only T16 woocommerce 7.2 > build/shops/t16-woo.log 2>&1'
+./build/shops-driver -status     # state, seed, errors so far, last comparison, memory, PID
+kill -TERM <pid from -status>    # stops it, reports it as interrupted and removes the shop
+```
+
+Two runs side by side need their own `-prefix`, `-subnet` and `-port`. Do not rebuild the driver or
+change the checkout while one runs.
+
+The work folder has `state.json`, `progress.log`, `memory.csv` (agent and server, every 10 s to 1 minute)
+and at the end `report.md`. Every `duration/24` (5 minutes to 1 hour) the errors so far are compared,
+except the last 3 minutes and what an unsettled event touched; what is lost there is final only in the
+report.
+
+A run is **interrupted**, neither passed nor lost, when the driver did not run for over a minute (sleep,
+`kill -STOP`), Docker stopped answering, the shop's container stopped or restarted, or the driver was
+signalled. After a restart of the Mac or `kill -9` there is no report; `-status` says interrupted and
+shows the last comparison. Exit code: 0 passed, 1 failed, 3 interrupted.
 
 ## Add a platform
 

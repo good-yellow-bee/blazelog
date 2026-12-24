@@ -594,3 +594,128 @@ func TestIPv6WithPort(t *testing.T) {
 		}
 	}
 }
+
+func TestLongTableNamesAreKept(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"catalog_category_product_index_store1",
+		"catalog_category_product_index_store1_replica",
+		"catalog_product_index_price_bundle_opt_tmp2",
+		"catalogrule_product_price_replica_store1024",
+		"ps_layered_price_index_shop1_currency1",
+		"wp_wc_order_product_lookup_archive2026",
+		"sw_product_search_keyword_backup2026",
+		"idx_product_visibility_search_index2",
+	} {
+		text := "Table 'shop." + name + "' doesn't exist"
+		if got := Default().MaskText(text); got != text {
+			t.Errorf("got %q, want %q", got, text)
+		}
+	}
+}
+
+func TestLongKeysStayMasked(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{
+		"9f2c4e7a1b8d3f6e0a5c2d9b7e4f1a8c3d6b0e5f",  // hex
+		"9f2c4e7a-1b8d-3f6e-0a5c-2d9b7e4f1a8c",      // UUID
+		"9f2c4e7a1b8d3f6e0a5c2d9b7e4f1a8c",          // UUID without dashes
+		"dGhpcyBpcyBub3QgYSByZWFsIGtleSAxMjM0NQ",    // base64
+		"Xk3_pQz9Lm-Tr7vWn2bYc8Hd5_Ja1sFg6Ee4Uo0Ri", // base64url
+		"sess_ab12cd34ef56gh78ij90kl12mn34op56",     // session id
+		"whsec_q8Rt2Lp9Xc4Vb7Nm1Zk6Hj3Gf5Ds0Aa",     // prefixed key
+		"Catalog_Category_Product_Index_Store1",     // capitals
+		"CATALOG_CATEGORY_PRODUCT_INDEX_STORE1",     // capitals
+		"blz_missing_BLZ-jnt12-0000013_Za",          // capitals and dashes
+		"catalog-category-product-index-store1",     // dashes
+		"catalog_category_product_index_abc1def",    // digit inside a word
+		"catalog_category_product_index_store12345", // five digits
+		"catalog_category_product_index_s1",         // one letter
+		"catalog_category_product_index_1",          // a word without letters
+		"catalog__category_product_index_store1",    // two underscores
+		"_catalog_category_product_index_store1",    // underscore in front
+		"abcdefghijklmnopqrstuvwx_yz0123456789",     // two words
+		"qkzjvhwpxmtrnbgfdlsaqkzjvhwpxmtr1234",      // one word
+		"a1b2_c3d4_e5f6_a7b8_c9d0_e1f2_a3b4_c5d6",   // mixture
+	} {
+		if got := Default().MaskText("value " + key + " here"); strings.Contains(got, key) {
+			t.Errorf("%q kept", key)
+		}
+	}
+	// A rule for secrets wins over the exception for names.
+	const name = "catalog_category_product_index_store1"
+	for text, want := range map[string]string{
+		"api_key=" + name:                      "api_key=[secret]",
+		"Authorization: Bearer " + name:        "Authorization: [secret] [token]",
+		"got sk_live_catalog_category_store12": "got [token]",
+	} {
+		if got := Default().MaskText(text); got != want {
+			t.Errorf("%q: got %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestRemoteUser(t *testing.T) {
+	t.Parallel()
+	for user, want := range map[string]string{"jsmith": Name, "-": "-", "": ""} {
+		raw := "203.0.113.7 - " + user + ` [23/Dec/2026:10:00:00 +0100] "GET /jsmith HTTP/1.1" 200 5`
+		fields := map[string]any{"remote_user": user}
+		text := raw
+		MaskRemoteUser(fields, &text)
+		if fields["remote_user"] != want || text != strings.Replace(raw, " "+user+" [", " "+want+" [", 1) {
+			t.Errorf("%q: %v, %q", user, fields, text)
+		}
+	}
+}
+
+func TestRemoteUserOfAnUnparsedLine(t *testing.T) {
+	t.Parallel()
+	const when = "[23/Dec/2026:10:00:00 +0100]"
+	for line, want := range map[string]string{
+		"2001:db8::7 - jsmith " + when:                         "2001:db8::7 - [name] " + when,
+		"worker job - retry of import for " + when + " failed": "worker job - retry of import for " + when + " failed",
+	} {
+		text := line
+		MaskRemoteUser(nil, &text)
+		if text != want {
+			t.Errorf("%q: got %q", line, text)
+		}
+	}
+}
+
+func TestRemoteUserOfAnUnparsedLineOfAnotherShape(t *testing.T) {
+	const clf, iso = "23/Dec/2026:10:00:00 +0100", "2026-12-23T10:00:00+01:00"
+	for _, line := range []string{
+		"Dec 23 10:00:00 web1 nginx: 203.0.113.7 - jsmith [" + clf + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 ident1 jsmith [" + clf + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 - jsmith [" + iso + `] "GET / HTTP/1.1" 200`,
+		"2001:db8::7 - jsmith [" + iso + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7:4321 - jsmith [" + iso + `] "GET / HTTP/1.1" 200`,
+		strings.Repeat(`500 "x" `, 200) + "203.0.113.7 - jsmith [" + iso + `] "GET / HTTP/1.1" 200`,
+		"app | web | 203.0.113.7 - jsmith " + clf + ` "GET /index.php" 200`,
+	} {
+		text := line
+		MaskRemoteUser(nil, &text)
+		if want := strings.Replace(line, "jsmith", Name, 1); text != want {
+			t.Errorf("%q, want %q", text, want)
+		}
+	}
+	for _, line := range []string{
+		"Blocked 203.0.113.7 for user [" + iso + "]",
+		"connect 10.0.0.5 - retry scheduled [" + iso + "]",
+		"job at 10:00:00 took long [" + clf + "]",
+		"203.0.113.7 - - [" + iso + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 ident1 - [" + clf + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 10.0.0.1 - - [" + clf + `] "GET / HTTP/1.1" 200`,
+		"203.0.113.7 - - - [" + clf + `] "GET / HTTP/1.1" 200`,
+		"Blocked 203.0.113.7 after five attempts [" + iso + `] "login"`,
+		"Client 10.0.0.1 was blocked by rule [" + iso + `] "SQL injection"`,
+		"release 1.2.3 is out [" + clf + `] "quoted"`,
+	} {
+		text := line
+		MaskRemoteUser(nil, &text)
+		if text != line {
+			t.Errorf("ordinary text changed: %q -> %q", line, text)
+		}
+	}
+}

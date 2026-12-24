@@ -66,8 +66,8 @@ Results are in `data`, errors in `error`:
 | 429 | `ACCOUNT_LOCKED` | Too many failed logins of this account |
 | 500 | `INTERNAL_ERROR` | See the server log |
 | 501 | `NOT_AVAILABLE` | [Switched off](../future-features.md#switched-off) in this version |
-| 503 | `INTERNAL_ERROR`, `LOG_STORAGE_NOT_CONFIGURED`, `LOG_STORAGE_UNAVAILABLE` | The log database is not set up or cannot be reached |
-| 504 | `TIMEOUT` | The query took longer than `api.query_timeout`: narrow the time range or filter |
+| 503 | `INTERNAL_ERROR`, `LOG_STORAGE_NOT_CONFIGURED`, `LOG_STORAGE_UNAVAILABLE` | The log database is not set up or cannot be reached, or still builds its search index |
+| 504 | `TIMEOUT` | The query took longer than `api.query_timeout`: narrow the time range or filter. Or counting a project's entries took longer than 30 s |
 
 The limits behind 429 are settings, see [Login and Request Limits](../CONFIGURATION.md#login-and-request-limits). There are no headers with the remaining number of requests: after a 429 wait before the next call.
 
@@ -90,8 +90,8 @@ api "$URL/api/v1/logs?start=$START&type=nginx&q=checkout&page=2"
 | `level`, `levels` | One level, or several with commas: `debug`, `info`, `warning`, `error`, `fatal`, `unknown` |
 | `type` | `nginx`, `apache`, `magento`, `prestashop`, `wordpress`, `woocommerce`, `shopware`, `php`, `unknown` |
 | `source`, `agent_id`, `file_path` | Exact value |
-| `q` | Text in the message; upper and lower case differ |
-| `search_mode` | `token` (default): every word of `q`, in any order, as whole words. `phrase`: `q` exactly as written, not cutting a word at either end. `substring`: any part of the text |
+| `q` | Text in the message |
+| `search_mode` | `token` (default): every word of `q`, in any order, as whole words. `phrase`: `q` exactly as written, not cutting a word at either end. `substring`: any part of the text. Only `substring` tells capitals apart |
 | `filter` | An expression, see below |
 | `page`, `per_page` | From 1; 50 entries per page, at most 1000 |
 | `order`, `order_dir` | `timestamp` (default) or `level`; `desc` (default) or `asc` |
@@ -207,7 +207,7 @@ Server-sent events. It begins 5 minutes back, or at `start`, and takes the param
 | `log` | An entry as in the search |
 | `heartbeat` | The time, every 15 seconds |
 | `error` | `code` and `message` |
-| `close` | The stream ended after `api.stream_max_duration` (30 minutes): connect again |
+| `close` | The stream ended. `reason` says why: `timeout` after `api.stream_max_duration` (30 minutes), connect again; `storage_unreachable`, try later; `unauthorized`, `forbidden` or `access_error`, check the sign-in and access |
 
 ## Projects
 
