@@ -84,6 +84,7 @@ docker compose exec server /blazelog user passwd --username admin
 
 - Logs on this machine: set `BLAZELOG_LOG_DIR=/var/log/nginx` in `.env`, list the files in `config/agent.yaml` and run the last command of step 4 again.
 - Logs on other machines: [add an agent](../DEPLOYMENT.md#agents-on-other-machines).
+- Magento: name `var/log/cron.log` too, or `var/log/*.log`; errors of cron jobs stand only there ([Magento](log-formats/magento.md)).
 
 An agent reads what is written after its first start, not the older lines, unless the source has [`start_at: "beginning"`](../CONFIGURATION.md#how-files-are-read). Personal data is [masked](../SECURITY.md#masking) before it is stored. Each file must be readable by the agent, which runs as user 1000 in Docker; a missing file is waited for.
 
