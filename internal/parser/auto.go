@@ -42,10 +42,26 @@ func (p *autoParser) ParseWithContext(ctx context.Context, line string) (*models
 	return nil, ErrInvalidFormat
 }
 
-// MaskSignIn asks the formats of the user that may read the line, until one finds the name.
+// MaskSignIn asks the format that reads the line, then the others that match it, until one finds the name.
 func (p *autoParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	first, _, _ := strings.Cut(line, "\n")
 	raw := entry.Raw
+	// First the one that reads it: another may match the line and reject its time.
+	for _, member := range p.parsers {
+		if !member.CanParse(first) {
+			continue
+		}
+		if _, err := member.Parse(first); err != nil {
+			continue
+		}
+		if m, ok := member.(SignInMasker); ok {
+			m.MaskSignIn(entry, line, with)
+		}
+		break
+	}
+	if entry.Raw != raw {
+		return
+	}
 	for _, member := range p.parsers {
 		// CanParse of a format does not say that it parses the line.
 		if m, ok := member.(SignInMasker); ok && member.CanParse(first) {

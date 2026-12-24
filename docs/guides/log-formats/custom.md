@@ -44,11 +44,12 @@ stored with `type` `unknown`; find them by their `source`.
 | `level_mapping` | none | Your level names, in any letter case, to BlazeLog's, such as `SEVERE: "error"`. Targets are `debug`, `info`, `warning`, `error`, `fatal`, `unknown` or an alias such as `warn`; another one stops the agent at start |
 | `default_level` | `info` | For levels that are not known: `debug`, `info`, `warning`, `error`, `fatal`, `unknown` or an alias such as `warn`; another one stops the agent at start |
 | `message_field` | none | Group or key with the message; without it `message` stays empty |
-| `labels` | none | Labels for every entry of this format |
+| `labels` | none | Labels for every parsed entry of this format |
 
 Known level names, in any case: debug, trace, info, notice, warn, warning, error, err, fatal,
 critical, crit, alert, emergency, emerg. A line whose time does not fit `timestamp_format` is not
-parsed: it is kept whole in `message` and `raw`, with the time of reading and level `unknown`.
+parsed: its text is kept in `raw`, with the time of reading and level `unknown`, but without fields
+and the format's `labels`.
 
 ## Without a Format
 

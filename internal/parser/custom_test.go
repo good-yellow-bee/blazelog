@@ -466,6 +466,10 @@ func TestCustomParser_UnreadableTime(t *testing.T) {
 			CustomParserConfig{JSONMode: true},
 			`{"timestamp":"yesterday"}`, `{"timestamp":""}`,
 		},
+		"json of another type": {
+			CustomParserConfig{JSONMode: true},
+			`{"timestamp":true}`, `{"timestamp":null}`,
+		},
 	} {
 		test.cfg.Name = "own"
 		p, err := NewCustomParser(&test.cfg, DefaultParserOptions())

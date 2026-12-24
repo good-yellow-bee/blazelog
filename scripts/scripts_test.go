@@ -249,17 +249,19 @@ func TestMakeHelp(t *testing.T) {
 
 // A failed benchmark or k6 run fails the script, and the others still run.
 func TestLoadTestReportsFailedRuns(t *testing.T) {
-	for _, failing := range []string{"go", "k6"} {
+	for _, failing := range []string{"go", "k6", ""} {
 		bin := t.TempDir()
 		write(t, filepath.Join(bin, "curl"), "#!/bin/sh\necho 200\n")
 		write(t, filepath.Join(bin, "go"), "#!/bin/sh\necho go ran\n")
 		write(t, filepath.Join(bin, "k6"), "#!/bin/sh\necho k6 ran\n")
-		write(t, filepath.Join(bin, failing), "#!/bin/sh\necho "+failing+" ran\nexit 1\n")
+		if failing != "" {
+			write(t, filepath.Join(bin, failing), "#!/bin/sh\necho "+failing+" ran\nexit 1\n")
+		}
 		// The real tee would overwrite saved results in /tmp.
 		write(t, filepath.Join(bin, "tee"), "#!/bin/sh\ncat\n")
 		out, err := run(".", []string{withPath(bin), "BLAZELOG_PASS=secret"}, "./load-test.sh", "--all")
-		if err == nil || strings.Count(out, "go ran") != 3 || strings.Count(out, "k6 ran") != 3 {
-			t.Errorf("failing %s: err = %v, output:\n%s", failing, err, out)
+		if (err != nil) != (failing != "") || strings.Count(out, "go ran") != 3 || strings.Count(out, "k6 ran") != 3 {
+			t.Errorf("failing %q: err = %v, output:\n%s", failing, err, out)
 		}
 	}
 }

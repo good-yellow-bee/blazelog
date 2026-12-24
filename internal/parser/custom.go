@@ -277,6 +277,9 @@ func (p *CustomParser) parseJSON(line string) (*models.LogEntry, error) {
 			case float64:
 				// Unix timestamp (seconds)
 				entry.Timestamp = time.Unix(int64(v), 0)
+			case nil: // no time, like an empty text
+			default:
+				return nil, ErrInvalidFormat
 			}
 		}
 	}
