@@ -50,6 +50,13 @@ type CustomParser struct {
 	levels     map[string]models.LogLevel
 }
 
+// parseConfigLevel reads a level named in the configuration.
+func parseConfigLevel(value string) (models.LogLevel, bool) {
+	name := strings.ToLower(strings.TrimSpace(value))
+	level := models.ParseLogLevel(name)
+	return level, level != models.LevelUnknown || name == string(models.LevelUnknown)
+}
+
 // NewCustomParser creates a new custom parser from configuration.
 func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, error) {
 	if cfg.Name == "" {
@@ -64,9 +71,8 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 	levels := make(map[string]models.LogLevel, len(cfg.LevelMapping))
 	for key, target := range cfg.LevelMapping {
 		upper := strings.ToUpper(strings.TrimSpace(key))
-		name := strings.ToLower(strings.TrimSpace(target))
-		level := models.ParseLogLevel(name)
-		if level == models.LevelUnknown && name != string(models.LevelUnknown) {
+		level, ok := parseConfigLevel(target)
+		if !ok {
 			return nil, fmt.Errorf("level_mapping of parser %q maps %q to unknown level %q, want debug, info, warning, error, fatal or unknown",
 				cfg.Name, key, target)
 		}
@@ -75,6 +81,16 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 		}
 		levels[upper] = level
 	}
+
+	if cfg.DefaultLevel == "" {
+		cfg.DefaultLevel = "info"
+	}
+	level, ok := parseConfigLevel(cfg.DefaultLevel)
+	if !ok {
+		return nil, fmt.Errorf("default_level of parser %q is unknown level %q, want debug, info, warning, error, fatal or unknown",
+			cfg.Name, cfg.DefaultLevel)
+	}
+	cfg.DefaultLevel = string(level)
 
 	p := &CustomParser{
 		levels:     levels,
@@ -114,9 +130,6 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 	}
 	if cfg.TimestampFormat == "" {
 		cfg.TimestampFormat = time.RFC3339
-	}
-	if cfg.DefaultLevel == "" {
-		cfg.DefaultLevel = "info"
 	}
 
 	return p, nil

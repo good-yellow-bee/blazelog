@@ -165,6 +165,38 @@ func TestLoadTestNeedsPassword(t *testing.T) {
 	}
 }
 
+// Without a password k6 is not run, the Go benchmarks are.
+func TestLoadTestRunsBenchmarksWithoutPassword(t *testing.T) {
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "curl"), "#!/bin/sh\necho 200\n")
+	write(t, filepath.Join(bin, "k6"), "#!/bin/sh\necho k6 ran\n")
+	write(t, filepath.Join(bin, "go"), "#!/bin/sh\necho benchmarks ran\n")
+	// The real tee would overwrite saved results in /tmp.
+	write(t, filepath.Join(bin, "tee"), "#!/bin/sh\ncat\n")
+	out, err := run(".", []string{withPath(bin), "BLAZELOG_PASS="}, "./load-test.sh", "--all")
+	if err == nil || !strings.Contains(out, "BLAZELOG_PASS") || !strings.Contains(out, "benchmarks ran") || strings.Contains(out, "k6 ran") {
+		t.Errorf("err = %v, output:\n%s", err, out)
+	}
+}
+
+// A k6 script run by itself stops without a password. Node runs the start of the
+// script, so no k6 and no server are needed.
+func TestK6ScriptsNeedPassword(t *testing.T) {
+	scripts, err := filepath.Glob(filepath.Join("k6", "*.js"))
+	if err != nil || len(scripts) == 0 {
+		t.Fatalf("no k6 scripts: %v", err)
+	}
+	const start = `const source = require('fs').readFileSync(process.argv[1], 'utf8')
+		.replace(/^import .*$/gm, '').replace(/^export default /gm, 'const main = ').replace(/^export /gm, '');
+	new Function('__ENV', source)({});`
+	for _, script := range scripts {
+		out, err := run(".", nil, "node", "-e", start, script)
+		if err == nil || !strings.Contains(out, "set BLAZELOG_PASS") {
+			t.Errorf("%s: err = %v, output:\n%s", script, err, out)
+		}
+	}
+}
+
 func TestInstallSystemdKeepsConfigs(t *testing.T) {
 	for name, exists := range map[string]bool{"first install": false, "configs present": true} {
 		dir := t.TempDir()
