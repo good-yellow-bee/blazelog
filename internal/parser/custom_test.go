@@ -294,12 +294,12 @@ func TestCustomParser_LevelMapping(t *testing.T) {
 
 func TestCustomParser_Multiline(t *testing.T) {
 	cfg := CustomParserConfig{
-		Name:         "multiline",
-		Pattern:      `^(?P<timestamp>\d{4}-\d{2}-\d{2}) (?P<level>\w+) (?P<message>.*)$`,
+		Name:            "multiline",
+		Pattern:         `^(?P<timestamp>\d{4}-\d{2}-\d{2}) (?P<level>\w+) (?P<message>.*)$`,
 		TimestampFormat: "2006-01-02",
-		StartPattern: `^\d{4}-\d{2}-\d{2}`,
-		LevelField:   "level",
-		MessageField: "message",
+		StartPattern:    `^\d{4}-\d{2}-\d{2}`,
+		LevelField:      "level",
+		MessageField:    "message",
 	}
 
 	parser, _ := NewCustomParser(&cfg, nil)
