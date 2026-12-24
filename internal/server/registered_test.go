@@ -47,6 +47,18 @@ func TestRegisteredAgentsGauge(t *testing.T) {
 	if got := registered(); got != 0 {
 		t.Errorf("after the agent is dropped: %v, want 0", got)
 	}
+
+	// A heartbeat alone counts the agent too, and registering it then does not again.
+	h.agentTTL = time.Hour
+	if _, err := h.Heartbeat(ctx, &blazelogv1.HeartbeatRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Register(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if got := registered(); got != 1 {
+		t.Errorf("after a heartbeat and a registration: %v, want 1", got)
+	}
 }
 
 // A quiet agent does not register again after a server restart, only its heartbeats come.
