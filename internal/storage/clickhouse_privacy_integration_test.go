@@ -252,3 +252,168 @@ func testFailingChange(t *testing.T, view string) {
 		t.Fatalf("erasure after it = %d, %v; want 1", n, err)
 	}
 }
+
+// A stop of the server ends a deletion at once, and the next server finishes it.
+func TestInterruptedDeletionCanBeRepeated_Integration(t *testing.T) {
+	for _, held := range []string{"logs", "logs_daily_volume_mv"} {
+		t.Run("held at "+held, func(t *testing.T) { testInterruptedDeletion(t, held) })
+	}
+}
+
+func testInterruptedDeletion(t *testing.T, held string) {
+	ctx := context.Background()
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	entry := func(message string) *LogRecord {
+		return &LogRecord{ProjectID: "p", AgentID: "a", Timestamp: time.Now().UTC(), Level: "error", Type: "magento", Message: message}
+	}
+	stored := entry("for person-one")
+	stored.ID = uuid.NewString()
+	if err := s.Logs().InsertBatch(ctx, []*LogRecord{stored}); err != nil {
+		t.Fatal(err)
+	}
+	table := held
+	if held != "logs" {
+		_, quoted, err := innerTableName(ctx, s.db, held)
+		if err != nil || quoted == "" {
+			t.Fatalf("table behind %s = %q, %v", held, quoted, err)
+		}
+		table = quoted
+	}
+	mustExec(t, s, "SYSTEM STOP MERGES "+table)
+
+	deleted := make(chan error, 1)
+	go func() {
+		_, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one")
+		deleted <- err
+	}()
+	for deadline, running := time.Now().Add(time.Minute), 0; running == 0; time.Sleep(100 * time.Millisecond) {
+		if err := s.db.QueryRowContext(ctx, "SELECT toInt64(count()) FROM system.mutations WHERE database = currentDatabase() AND table = ? AND NOT is_done",
+			strings.Trim(table, "`")).Scan(&running); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the deletion has not started to change a table")
+		}
+	}
+	// An entry of an agent that does not resend: the flush at the stop waits for the deletion.
+	buffer := NewLogBuffer(s.Logs(), &LogBufferConfig{FlushInterval: time.Hour})
+	if err := <-buffer.AddBatch([]*LogRecord{entry("new")}); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- buffer.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("the buffer was flushed beside the deletion: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	s.InterruptDeletions()
+	select {
+	case err := <-deleted:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("interrupted deletion: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the deletion goes on after the interruption")
+	}
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("flush at the stop: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the buffer is not flushed after the interruption")
+	}
+	if _, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("deletion after the interruption: %v", err)
+	}
+
+	next := NewClickHouseStorage(s.config)
+	if err := next.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	mustExec(t, s, "SYSTEM START MERGES "+table)
+	var err error
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		if _, err = next.Logs().DeleteByProjectText(ctx, "p", "person-one"); !errors.Is(err, ErrLogsChanging) || time.Now().After(deadline) {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatalf("repeated deletion: %v", err)
+	}
+	if rows, _ := rowCount(t, next); rows != 1 {
+		t.Errorf("%d entries left, want the new one only", rows)
+	}
+	var sum uint64
+	if err := next.db.QueryRowContext(ctx, "SELECT sum(total_count) FROM logs_daily_volume_mv").Scan(&sum); err != nil || sum != 1 {
+		t.Errorf("daily summary = %d, %v; want 1", sum, err)
+	}
+}
+
+func TestRunningSummaryChangeRefusesDeletion_Integration(t *testing.T) {
+	ctx := context.Background()
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	entry := &LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: "a", Timestamp: time.Now().UTC(), Level: "error", Type: "magento", Message: "for person-one"}
+	if err := s.Logs().InsertBatch(ctx, []*LogRecord{entry}); err != nil {
+		t.Fatal(err)
+	}
+	_, quoted, err := innerTableName(ctx, s.db, "logs_daily_volume_mv")
+	if err != nil || quoted == "" {
+		t.Fatalf("table behind the view = %q, %v", quoted, err)
+	}
+	mustExec(t, s, "SYSTEM STOP MERGES "+quoted)
+	mustExec(t, s, "ALTER TABLE "+quoted+" DELETE WHERE 0 SETTINGS mutations_sync = 0")
+
+	if _, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one"); !errors.Is(err, ErrLogsChanging) {
+		t.Fatalf("erasure beside a change of a summary table: %v", err)
+	}
+	if rows, _ := rowCount(t, s); rows != 1 {
+		t.Errorf("%d entries left, want 1", rows)
+	}
+}
+
+// An interrupted insert ends in ClickHouse too, so the flush at the stop does not wait for it.
+func TestInterruptedInsertDoesNotHoldTheFlush_Integration(t *testing.T) {
+	ctx := context.Background()
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, "CREATE TABLE slow (n UInt8) ENGINE = MergeTree ORDER BY n")
+
+	inserted := make(chan error, 1)
+	go func() {
+		s.logs.insertMu.Lock()
+		defer s.logs.insertMu.Unlock()
+		inserted <- s.logs.insertSelect(ctx, "INSERT INTO slow SELECT sleepEachRow(1) FROM numbers(60) SETTINGS max_block_size = 1")
+	}()
+	for deadline, running := time.Now().Add(time.Minute), 0; running == 0; time.Sleep(100 * time.Millisecond) {
+		if err := s.db.QueryRowContext(ctx, "SELECT toInt64(count()) FROM system.processes WHERE startsWith(query_id, ?) AND current_database = currentDatabase()", insertQueryPrefix).Scan(&running); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the insert has not started")
+		}
+	}
+
+	s.InterruptDeletions()
+	if err := <-inserted; !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted insert: %v", err)
+	}
+	limited, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	entry := &LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: "a", Timestamp: time.Now().UTC(), Message: "new"}
+	if err := s.Logs().InsertBatch(limited, []*LogRecord{entry}); err != nil {
+		t.Fatalf("insert after the interruption: %v", err)
+	}
+}

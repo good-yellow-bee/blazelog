@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -343,8 +345,38 @@ func TestSignInNameIsMaskedByTheFormatThatReadsTheLine(t *testing.T) {
 	if !ok {
 		t.Fatal("no auto parser")
 	}
-	e := newJoiner(p, privacy.Default()).entry(&openEntry{lines: []string{"24.12.2026 op=jsmith saved"}}).entry
-	if e.Raw != "24.12.2026 op=[name] saved" || e.Message != "op=[name] saved" || strings.Contains(fmt.Sprint(e.Fields), "smith") {
-		t.Errorf("raw = %q, message = %q, fields = %v", e.Raw, e.Message, e.Fields)
+	for trace, lines := range map[string][]string{
+		"":            {"24.12.2026 op=jsmith saved"},
+		"  at save()": {"24.12.2026 op=jsmith saved", "  at save()"},
+	} {
+		got := newJoiner(p, privacy.Default()).entry(&openEntry{lines: lines})
+		e, raw := got.entry, "24.12.2026 op=[name] saved"
+		if trace != "" {
+			raw += "\n" + trace
+		}
+		if got.unparsed || e.Raw != raw || e.Message != "op=[name] saved" || strings.Contains(fmt.Sprint(e.Fields), "smith") {
+			t.Errorf("unparsed %v, raw = %q, message = %q, fields = %v", got.unparsed, e.Raw, e.Message, e.Fields)
+		}
+	}
+}
+
+func TestWrongTimestampFormatIsNamedOnce(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	for _, typ := range []string{"joiner-custom", "auto"} {
+		for name, content := range map[string]string{
+			"lines":   "yesterday ERROR hidden\nyesterday ERROR hidden\n",
+			"a trace": "2026-13-45 ERROR hidden\n  at hidden()\n",
+		} {
+			logged.Reset()
+			collect(t, typ, content)
+			out := logged.String()
+			if strings.Count(out, `source shop: invalid log format: parser "joiner-custom": the time of a line does not fit timestamp_format`) != 1 ||
+				strings.Contains(out, "hidden") {
+				t.Errorf("%s, %s: %s", typ, name, out)
+			}
+		}
 	}
 }
