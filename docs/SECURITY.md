@@ -26,7 +26,7 @@ Masking is on by default and covers the message, the raw text, the URI, all fiel
 | `[token]` | JWTs, values after `Bearer`, `Basic` or `Token`, API keys with a known prefix (`sk-`, `ghp_`, `xoxb-`, `AKIA`), and long random strings of letters and digits. Table and index names stay: at least three words joined by `_`, each two or more small letters with at most four digits at the end, such as `catalog_category_product_index_store1` |
 | `[secret]` | Values of fields like `password`, `secret`, `token`, `api_key`, `session`, `form_key`; `Cookie` and `Set-Cookie` headers; `user:pass@` in URLs |
 | `[card]` | Card numbers |
-| `[name]` | The sign-in name (`remote_user`) in nginx, Apache and PHP-FPM access logs (a format of your own masks only the `remote_user` field, not the raw text); names in fields like `firstname` or `nazwisko`, before `<email>`, after `Mr`, `Pan` or a word like `customer`, and common Polish and English first names followed by a surname |
+| `[name]` | The sign-in name (`remote_user`) in nginx, Apache and PHP-FPM access logs, and in a format of your own the `remote_user` group or JSON key; names in fields like `firstname` or `nazwisko`, before `<email>`, after `Mr`, `Pan` or a word like `customer`, and common Polish and English first names followed by a surname |
 | `[address]` | Polish and English street addresses, Polish and UK postcodes, and address fields |
 | `[query]` | Values in the query part of a URL; the parameter names stay |
 
@@ -53,6 +53,8 @@ An admin can delete, for good:
 Both show the number of entries and ask before they delete. Commands: [CLI Reference](CLI.md#deleting-logs).
 
 If a deletion fails, run it again: it finishes what was left. The text you search for is sent to ClickHouse as data, not as part of a query, so ClickHouse does not keep it in its logs or system tables.
+
+A large deletion can take long, and new entries are not stored until it ends. `blazelog` stops waiting after 10 minutes and says that the deletion is not confirmed: run the command again later. If an earlier change of the logs table is failing, deletions are refused; the server's log names the change, why it fails and the statement that stops it.
 
 Entries that an agent still holds on its disk are stored later and are not covered. Repeat the erasure once they have arrived.
 

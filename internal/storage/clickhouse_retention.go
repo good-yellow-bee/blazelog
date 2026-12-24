@@ -241,23 +241,43 @@ var ErrIndexBuilding = errors.New("the search index is still being built, try ag
 // ErrLogsChanging is returned for a deletion asked for while an earlier change of the table runs.
 var ErrLogsChanging = errors.New("an earlier change of the logs table is still running, try again later")
 
+// ErrLogsStuck is ErrLogsChanging for a change that fails and may never end by itself.
+var ErrLogsStuck = errors.New("an earlier change of the logs table is failing and stops deletions, see the server log")
+
+// refuseWhileChanging returns busy while a change of the logs table with a command like only
+// is unfinished, and ErrLogsStuck if any change has failed: then the operator has to act.
+func (r *clickhouseLogRepo) refuseWhileChanging(ctx context.Context, only string, busy error) error {
+	var database, id, command, reason string
+	err := r.db.QueryRowContext(ctx, `SELECT database, mutation_id, command, latest_fail_reason FROM system.mutations
+		WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done AND (command LIKE ? OR latest_fail_reason != '')
+		ORDER BY latest_fail_reason = '', create_time LIMIT 1`, only).Scan(&database, &id, &command, &reason)
+	var exception *clickhouse.Exception
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case errors.As(err, &exception) && exception.Code == codeAccessDenied:
+		log.Printf("warning: cannot see whether a change of the logs table is running; "+
+			"grant SELECT ON system.mutations to the ClickHouse user: %v", err)
+		return nil
+	case err != nil:
+		return fmt.Errorf("read mutations: %w", err)
+	case reason == "":
+		return busy
+	}
+	log.Printf("a change of the logs table has failed and stops every deletion until it ends. Change: %s. Failure: %s. "+
+		"Remove the cause of the failure, or stop the change in ClickHouse with "+
+		"KILL MUTATION WHERE database = '%s' AND table = 'logs' AND mutation_id = '%s'; then repeat the request. "+
+		"A stopped change is not run again by itself: repeat a stopped erasure too",
+		command, reason, database, id)
+	return ErrLogsStuck
+}
+
 // deleteAndRebuildSummaries deletes the entries matching where and reports how many. The summaries
 // are recounted without them first, so after an error the entries are still there to find, and
 // repeating the call corrects both.
 func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where string, args []any, prepare func(context.Context) error) (int64, error) {
-	var building uint64
-	err := r.db.QueryRowContext(ctx, `SELECT count() FROM system.mutations
-		WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done
-		AND command LIKE '%MATERIALIZE INDEX idx_message_lower%'`).Scan(&building)
-	var exception *clickhouse.Exception
-	if errors.As(err, &exception) && exception.Code == codeAccessDenied {
-		log.Printf("warning: cannot see whether the search index is being built; "+
-			"grant SELECT ON system.mutations to the ClickHouse user: %v", err)
-	} else if err != nil {
-		return 0, fmt.Errorf("read mutations: %w", err)
-	}
-	if building > 0 {
-		return 0, ErrIndexBuilding
+	if err := r.refuseWhileChanging(ctx, "%MATERIALIZE INDEX idx_message_lower%", ErrIndexBuilding); err != nil {
+		return 0, err
 	}
 
 	r.insertMu.Lock()
@@ -270,18 +290,8 @@ func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where
 	}
 
 	// A deletion that outlived its request still selects from erasure_ids and changes the logs.
-	var running int64
-	err = r.db.QueryRowContext(ctx,
-		"SELECT toInt64(count()) FROM system.mutations WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done",
-	).Scan(&running)
-	if errors.As(err, &exception) && exception.Code == codeAccessDenied {
-		log.Printf("warning: cannot see whether a change of the logs table is running; "+
-			"grant SELECT ON system.mutations to the ClickHouse user: %v", err)
-	} else if err != nil {
-		return 0, fmt.Errorf("read mutations: %w", err)
-	}
-	if running > 0 {
-		return 0, ErrLogsChanging
+	if err := r.refuseWhileChanging(ctx, "%", ErrLogsChanging); err != nil {
+		return 0, err
 	}
 
 	if prepare != nil {

@@ -59,13 +59,19 @@ Examples:
 
 		project, err := client.project(ctx, logsProjectName, logsProjectID)
 		// Logs outlive a project deleted with --skip-logs; the server knows them by the id.
-		if errors.Is(err, errProjectNotFound) && logsProjectID != "" {
+		recordMissing := errors.Is(err, errProjectNotFound) && logsProjectID != ""
+		if recordMissing {
+			fmt.Printf("There is no record of a project with ID %s: searching the entries still kept under it.\n", logsProjectID)
 			project, err = &projects.ProjectResponse{ID: logsProjectID, Name: logsProjectID}, nil
 		}
 		if err != nil {
 			return err
 		}
 		preview, err := client.eraseLogs(ctx, project.ID, text, false)
+		var answer *apiError
+		if recordMissing && errors.As(err, &answer) && answer.code == "NOT_FOUND" {
+			return fmt.Errorf("%w: no log entries are kept under ID %s either: check the ID (after an earlier erasure this means that none are left)", errProjectNotFound, logsProjectID)
+		}
 		if err != nil {
 			return fmt.Errorf("count matching logs: %w", err)
 		}

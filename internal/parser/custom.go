@@ -300,6 +300,82 @@ func (p *CustomParser) parseJSON(line string) (*models.LogEntry, error) {
 	return entry, nil
 }
 
+var reJSONSignIn = regexp.MustCompile(`("remote_user"\s*:\s*")((?:[^"\\]|\\.)*)"`)
+
+// SignInMasker is a parser that knows where a line of the user's own format holds the sign-in name.
+type SignInMasker interface {
+	// MaskSignIn replaces it in the raw text, message and fields of the entry parsed from line.
+	MaskSignIn(entry *models.LogEntry, line, with string)
+}
+
+func isSignIn(user string) bool { return user != "" && user != "-" && user != `""` }
+
+// MaskSignIn replaces the text of the remote_user group or JSON key.
+func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
+	if p.config.JSONMode {
+		mask := func(text string) string {
+			return reJSONSignIn.ReplaceAllStringFunc(text, func(pair string) string {
+				m := reJSONSignIn.FindStringSubmatch(pair)
+				if !isSignIn(m[2]) {
+					return pair
+				}
+				return m[1] + with + `"`
+			})
+		}
+		entry.Raw, entry.Message = mask(entry.Raw), mask(entry.Message)
+		maskSignInKeys(entry.Fields, with)
+		// The lines after the first of a JSON spread over several.
+		if trace, ok := entry.Fields["stack_trace"].(string); ok {
+			entry.Fields["stack_trace"] = mask(trace)
+		}
+		return
+	}
+
+	group, ok := p.groupNames["remote_user"]
+	if !ok {
+		return
+	}
+	first, _, _ := strings.Cut(line, "\n")
+	loc := p.regex.FindStringSubmatchIndex(first)
+	if len(loc) == 0 || loc[2*group] < 0 || !isSignIn(line[loc[2*group]:loc[2*group+1]]) {
+		return
+	}
+	start, end := loc[2*group], loc[2*group+1]
+	entry.Raw = entry.Raw[:start] + with + entry.Raw[end:]
+	// Other groups can hold the name too: a message around it, for example.
+	for name, i := range p.groupNames {
+		from, to := loc[2*i], loc[2*i+1]
+		if from < 0 || from > start || end > to {
+			continue
+		}
+		masked := line[from:start] + with + line[end:to]
+		if entry.Fields[name] == line[from:to] {
+			entry.Fields[name] = masked
+		}
+		if name == p.config.MessageField && entry.Message == line[from:to] {
+			entry.Message = masked
+		}
+	}
+}
+
+// maskSignInKeys replaces the sign-in names a JSON line holds at any depth.
+func maskSignInKeys(value any, with string) {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, item := range v {
+			if user, ok := item.(string); ok && key == "remote_user" && isSignIn(user) {
+				v[key] = with
+			} else {
+				maskSignInKeys(item, with)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			maskSignInKeys(item, with)
+		}
+	}
+}
+
 // mapLevel maps a parsed level string to a standard LogLevel.
 func (p *CustomParser) mapLevel(level string) models.LogLevel {
 	level = strings.ToUpper(strings.TrimSpace(level))

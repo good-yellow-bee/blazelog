@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,5 +245,71 @@ func TestSignInNameIsMaskedInAccessLinesTheParserRejects(t *testing.T) {
 		if len(entries) != 1 || entries[0].Fields["remote_user"] != privacy.Name || strings.Contains(entries[0].Raw+entries[0].Message, "jsmith") {
 			t.Errorf("%s: %+v", typ, entries)
 		}
+	}
+}
+
+func TestSignInNameIsMaskedInTheTextOfACustomFormat(t *testing.T) {
+	for name, test := range map[string]struct {
+		cfg        parser.CustomParserConfig
+		line, want string
+	}{
+		"regex": {
+			parser.CustomParserConfig{Pattern: `^user=(?P<remote_user>\S+) (?P<msg>.*)$`, MessageField: "msg"},
+			"user=jsmith opened /home", "user=[name] opened /home",
+		},
+		"message holds the name": {
+			parser.CustomParserConfig{Pattern: `^(?P<msg>as (?P<remote_user>\S+): .*)$`, MessageField: "msg"},
+			"as jsmith: saved", "as [name]: saved",
+		},
+		"nobody signed in": {
+			parser.CustomParserConfig{Pattern: `^user=(?P<remote_user>\S+) .*$`},
+			"user=- opened /home", "user=- opened /home",
+		},
+		"nested json": {
+			parser.CustomParserConfig{JSONMode: true},
+			`{"ctx":{"remote_user":"jsmith"}}`, `{"ctx":{"remote_user":"[name]"}}`,
+		},
+		"json over several lines": {
+			parser.CustomParserConfig{JSONMode: true},
+			"{\n\"remote_user\": \"jsmith\"\n}", "{\n\"remote_user\": \"[name]\"\n}",
+		},
+		"json": {
+			parser.CustomParserConfig{JSONMode: true, MessageField: "msg"},
+			`{"remote_user" : "j\"smith","msg":"saved"}`, `{"remote_user" : "[name]","msg":"saved"}`,
+		},
+	} {
+		test.cfg.Name = "own"
+		p, err := parser.NewCustomParser(&test.cfg, &parser.Options{IncludeRaw: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := newJoiner(p, privacy.Default()).entry(&openEntry{lines: []string{test.line}}).entry
+		if strings.Contains(fmt.Sprint(e.Fields), "smith") {
+			t.Errorf("%s: fields = %v", name, e.Fields)
+		}
+		if e.Raw != test.want {
+			t.Errorf("%s: raw = %q, want %q", name, e.Raw, test.want)
+		}
+		if strings.Contains(e.Message, "smith") {
+			t.Errorf("%s: message = %q", name, e.Message)
+		}
+	}
+}
+
+func TestSignInNameOfACustomFormatIsMaskedWithAutoDetection(t *testing.T) {
+	configs := []parser.CustomParserConfig{
+		{Name: "own-auto-json", JSONMode: true}, // claims every line that starts with "{"
+		{Name: "own-auto", Pattern: `^\{app\} login=(?P<remote_user>\S+) done$`},
+	}
+	if err := parser.RegisterCustomParsers(parser.DefaultRegistry, configs); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := parser.New("auto", parser.DefaultParserOptions())
+	if !ok {
+		t.Fatal("no auto parser")
+	}
+	e := newJoiner(p, privacy.Default()).entry(&openEntry{lines: []string{"{app} login=jsmith done"}}).entry
+	if e.Raw != "{app} login=[name] done" {
+		t.Errorf("raw = %q", e.Raw)
 	}
 }

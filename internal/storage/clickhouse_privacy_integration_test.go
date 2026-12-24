@@ -3,7 +3,12 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -136,8 +141,8 @@ func TestFailedErasureCanBeRepeated_Integration(t *testing.T) {
 	// Nothing is deleted while an earlier change of the table is still running.
 	mustExec(t, s, "SYSTEM STOP MERGES logs")
 	mustExec(t, s, "ALTER TABLE logs DELETE WHERE 0 SETTINGS mutations_sync = 0")
-	if _, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one"); err == nil {
-		t.Fatal("erasure ran beside another change")
+	if _, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one"); !errors.Is(err, ErrLogsChanging) {
+		t.Fatalf("erasure beside another change: %v", err)
 	}
 	mustExec(t, s, "SYSTEM START MERGES logs")
 	mustExec(t, s, "ALTER TABLE logs DELETE WHERE 0 SETTINGS mutations_sync = 1")
@@ -187,5 +192,49 @@ func TestFailedErasureCanBeRepeated_Integration(t *testing.T) {
 		if err := s.db.QueryRowContext(ctx, query).Scan(&kept); err != nil || kept != 0 {
 			t.Errorf("searched text kept %d times in %s, %v", kept, where, err)
 		}
+	}
+}
+
+func TestFailingChangeIsNamedToTheOperator_Integration(t *testing.T) {
+	ctx := context.Background()
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	entry := &LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: "a", Timestamp: time.Now().UTC(), Level: "error", Type: "magento", Message: "for person-one"}
+	if err := s.Logs().InsertBatch(ctx, []*LogRecord{entry}); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, "ALTER TABLE logs DELETE WHERE throwIf(project_id != '') SETTINGS mutations_sync = 0")
+	deadline := time.Now().Add(time.Minute)
+	for failed := 0; failed == 0; {
+		if err := s.db.QueryRowContext(ctx, "SELECT toInt64(count()) FROM system.mutations WHERE database = currentDatabase() AND latest_fail_reason != ''").Scan(&failed); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the change has not failed")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// An index build waiting behind it must not hide it.
+	mustExec(t, s, "ALTER TABLE logs MATERIALIZE INDEX idx_message_lower SETTINGS mutations_sync = 0")
+
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	if _, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one"); !errors.Is(err, ErrLogsStuck) {
+		t.Fatalf("erasure beside a failing change: %v", err)
+	}
+	statement := regexp.MustCompile(`KILL MUTATION WHERE [^;]+'`).FindString(logged.String())
+	if statement == "" || !strings.Contains(logged.String(), "throwIf") {
+		t.Fatalf("the log does not name the change: %s", logged.String())
+	}
+
+	// The logged statement is enough to get erasures going again.
+	mustExec(t, s, statement+" SYNC")
+	mustExec(t, s, "ALTER TABLE logs MATERIALIZE INDEX idx_message_lower SETTINGS mutations_sync = 1")
+	if n, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one"); err != nil || n != 1 {
+		t.Fatalf("erasure after it = %d, %v; want 1", n, err)
 	}
 }

@@ -21,7 +21,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/api/projects"
 )
 
-// apiTimeout outlasts a usual deletion of logs; a longer one goes on at the server.
+// apiTimeout outlasts a usual deletion of logs; a longer one may go on at the server.
 const apiTimeout = 10 * time.Minute
 
 var (
@@ -148,12 +148,28 @@ func (c *apiClient) eraseLogs(ctx context.Context, projectID, text string, confi
 	var resp projects.EraseLogsResponse
 	err := c.do(ctx, http.MethodPost, projectPath(projectID)+"/logs/erase",
 		projects.EraseLogsRequest{Text: text, Confirm: confirm}, &resp)
+	if confirm {
+		err = unconfirmed(err, "run the command again later to see what is left")
+	}
 	return &resp, err
 }
 
 // deleteProject deletes a project and its logs.
 func (c *apiClient) deleteProject(ctx context.Context, projectID string) error {
-	return c.do(ctx, http.MethodDelete, projectPath(projectID), nil, nil)
+	return unconfirmed(c.do(ctx, http.MethodDelete, projectPath(projectID), nil, nil),
+		"run the command again later: \"project not found\" then means it was deleted")
+}
+
+// unconfirmed explains a failed deletion after which it is unknown what the server did:
+// it was reached and gave no answer of its own, for example within apiTimeout.
+func unconfirmed(err error, next string) error {
+	var answer *apiError
+	var network *net.OpError
+	if err == nil || errors.As(err, &answer) && answer.message != "" ||
+		errors.As(err, &network) && network.Op == "dial" {
+		return err
+	}
+	return fmt.Errorf("the deletion is not confirmed, the server may still be running it: %s: %w", next, err)
 }
 
 // apiError is an answer of the server that reports a failure.
