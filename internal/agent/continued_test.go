@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -97,10 +98,6 @@ func TestAPauseTakesNothingFromTheRestOfAnEntry(t *testing.T) {
 	if !ok {
 		t.Fatal("no parser")
 	}
-	if got := rawOf(joinAll(t, auto, part("login password="), line("quartz-owl done"))); !strings.Contains(got, "done") || strings.Contains(got, "quartz") {
-		t.Errorf("auto: %q", got)
-	}
-
 	done := joinAll(t, auto, part("x password="), line(head), line("Stack trace:"), line("#0 a.php(1)"), line("#1 {main}"))
 	if len(done) != 2 {
 		t.Errorf("%d entries: %q", len(done), rawOf(done))
@@ -118,5 +115,28 @@ func TestWhatCrossesIsHiddenInNestedValuesAndWithinTheLimit(t *testing.T) {
 	got := entry.Fields["meta"].(map[string]any)["list"].([]any)[0]
 	if got != "[secret] done" {
 		t.Errorf("nested value %q", got)
+	}
+}
+
+func TestAutoHidesACrossedEntryInEveryForm(t *testing.T) {
+	auto, ok := parser.New("auto", parser.DefaultParserOptions())
+	if !ok {
+		t.Fatal("no parser")
+	}
+	for name, rest := range map[string]string{
+		"decoded json":   `{"message":"qu\u0061rtz","context":{"pin":918273},"level_name":"ERROR","datetime":"2026-12-26T10:00:00+00:00","channel":"app"}`,
+		"over the limit": strings.Repeat("q", MaxEntryBytes+1),
+	} {
+		done := joinAll(t, auto, part("login password="), line(rest))
+		if len(done) == 0 {
+			t.Fatalf("%s: no entry", name)
+		}
+		last := done[len(done)-1].entry
+		got := fmt.Sprint(last.Raw, last.Message, last.Fields)
+		for _, hidden := range []string{"quartz", "918273", "qqqq"} {
+			if strings.Contains(got, hidden) {
+				t.Errorf("%s: %q is left", name, hidden)
+			}
+		}
 	}
 }
