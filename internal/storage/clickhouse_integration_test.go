@@ -12,7 +12,7 @@ import (
 // Integration tests require running ClickHouse with a blazelog_test database.
 // Run with: BLAZELOG_TEST_CLICKHOUSE=localhost:9000 make test-integration
 
-func setupClickHouseTest(t *testing.T) (*ClickHouseStorage, func()) {
+func setupClickHouseTest(t testing.TB) (*ClickHouseStorage, func()) {
 	t.Helper()
 
 	address := os.Getenv("BLAZELOG_TEST_CLICKHOUSE")

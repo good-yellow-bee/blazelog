@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/storage"
@@ -28,6 +29,8 @@ type mockLogRepository struct {
 	countError    error
 	statsError    error
 	lastFilter    *storage.LogFilter
+	readErrors    []error
+	more          bool
 	queryFunc     func(*storage.LogFilter) []*storage.LogRecord
 	lastAggFilter *storage.AggregationFilter
 	mu            sync.Mutex // protects lastAggFilter for concurrent Stats calls
@@ -38,12 +41,17 @@ func (m *mockLogRepository) InsertBatch(ctx context.Context, entries []*storage.
 }
 
 func (m *mockLogRepository) Query(ctx context.Context, filter *storage.LogFilter) (*storage.LogQueryResult, error) {
+	if len(m.readErrors) > 0 {
+		err := m.readErrors[0]
+		m.readErrors = m.readErrors[1:]
+		return &storage.LogQueryResult{}, err
+	}
 	m.lastFilter = filter
 	if m.queryError != nil {
 		return nil, m.queryError
 	}
 	if m.queryFunc != nil {
-		return &storage.LogQueryResult{Entries: m.queryFunc(filter)}, nil
+		return &storage.LogQueryResult{HasMore: m.more, Entries: m.queryFunc(filter)}, nil
 	}
 	return &storage.LogQueryResult{
 		Entries: m.entries,
@@ -1170,6 +1178,9 @@ func TestStream_SendsEachEntryOnce(t *testing.T) {
 		"id-2": {{ID: "id-3", Timestamp: ts}},
 	}
 	mockRepo.queryFunc = func(filter *storage.LogFilter) []*storage.LogRecord {
+		if !filter.SkipTotal {
+			t.Error("stream requested a total")
+		}
 		if filter.OrderBy != "timestamp" || filter.OrderDesc {
 			t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
 		}
@@ -1256,5 +1267,55 @@ func TestQuery_LargePageWaitsForAPlace(t *testing.T) {
 	mockRepo.lastFilter = nil
 	if code := query(); code != http.StatusGatewayTimeout || mockRepo.lastFilter != nil {
 		t.Errorf("status = %d, filter = %+v, want 504 and no query", code, mockRepo.lastFilter)
+	}
+}
+
+func TestStreamPageLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		calls := 0
+		store, repo := newMockLogStorage()
+		repo.more = true
+		repo.queryFunc = func(f *storage.LogFilter) []*storage.LogRecord {
+			calls++
+			if calls > 6 {
+				t.Fatal("unbounded pages")
+			}
+			return []*storage.LogRecord{{ID: strings.Repeat("x", calls), Timestamp: time.Now()}}
+		}
+		rec := httptest.NewRecorder()
+		NewHandlerWithStorageAndConfig(store, nil, HandlerConfig{StreamPollInterval: time.Second}).Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
+		if calls != 5 || strings.Count(rec.Body.String(), "event: log") != 5 {
+			t.Fatalf("pages %d, body %s", calls, rec.Body)
+		}
+	})
+}
+
+func TestStreamReadFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		store, repo := newMockLogStorage()
+		err := errors.New("read failed")
+		repo.readErrors = []error{err, err, nil, err, err, err}
+		start := time.Now()
+		rec := httptest.NewRecorder()
+		NewHandlerWithStorageAndConfig(store, nil, HandlerConfig{StreamPollInterval: time.Second}).Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
+		if time.Since(start) != 6*time.Second || !strings.Contains(rec.Body.String(), "event: close") || !strings.Contains(rec.Body.String(), "storage_unreachable") {
+			t.Fatalf("stream did not close: %s", rec.Body)
+		}
+	})
+}
+
+func TestZeroRange(t *testing.T) {
+	store, _ := newMockLogStorage()
+	h := NewHandler(store)
+	for _, serve := range []http.HandlerFunc{h.Query, h.Stats} {
+		rec := httptest.NewRecorder()
+		serve(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/?start=0001-01-01T00:00:00Z&end=0001-01-01T00:00:00Z", nil))
+		if rec.Code != 400 {
+			t.Errorf("status %d", rec.Code)
+		}
 	}
 }
