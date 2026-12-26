@@ -380,7 +380,8 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 		spans = p.hiddenSpans(first, loc, with)
 	}
 	// A cut line may no longer show the pattern what it holds.
-	if len(spans) == 0 && line != entry.Raw && p.maskCut(entry, line, with) {
+	group, signIn := p.groupNames["remote_user"]
+	if line != entry.Raw && (len(spans) == 0 || signIn && loc[2*group] < 0) && p.maskCut(entry, line, with) {
 		return
 	}
 	if len(spans) == 0 {
@@ -424,22 +425,16 @@ func (p *CustomParser) maskCut(entry *models.LogEntry, line, with string) bool {
 	rawFirst, _, _ := strings.Cut(entry.Raw, "\n")
 	rejected := entry.Message == rawFirst
 	entry.Raw = replaceSpans(body, 0, len(body), spans) + mark
-	// A text parsed from the cut line can end in the start of a value.
+	// The texts parsed from the cut line hold the values, or their starts.
 	for _, s := range spans {
-		if s.from >= len(body) || s.to <= len(body) {
+		if s.from >= len(body) {
 			continue
 		}
-		tail := body[s.from:] + mark
-		replace := func(text string) string {
-			if head, ok := strings.CutSuffix(text, tail); ok {
-				return head + s.with + mark
-			}
-			return text
-		}
-		entry.Message = replace(entry.Message)
-		for key, value := range entry.Fields {
-			if text, ok := value.(string); ok {
-				entry.Fields[key] = replace(text)
+		value := body[s.from:min(s.to, len(body))]
+		entry.Message = strings.ReplaceAll(entry.Message, value, s.with)
+		for key, field := range entry.Fields {
+			if text, ok := field.(string); ok {
+				entry.Fields[key] = strings.ReplaceAll(text, value, s.with)
 			}
 		}
 	}

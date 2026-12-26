@@ -48,6 +48,8 @@ type openEntry struct {
 	bytes  int
 	cut    int64
 	last   tailer.Line
+	// hidden are the starts of lines that continue a value of what came before them.
+	hidden []string
 }
 
 type joined struct {
@@ -84,14 +86,16 @@ func (j *joiner) add(line *tailer.Line) []joined {
 		first = open.lines[0]
 	}
 	starts := text != "" && j.multi != nil && parser.StartsEntry(j.multi, first, text)
+	var crossed string
 	if j.masker != nil {
-		text = j.maskContinued(id, text, line.Partial)
+		crossed = j.crossed(id, text, line.Partial)
 	}
 	if open == nil && !starts {
 		if text == "" && line.Cut == 0 {
 			return nil
 		}
 		single := &openEntry{}
+		single.hide(crossed)
 		single.add(text, line)
 		return []joined{j.entry(single)}
 	}
@@ -103,15 +107,16 @@ func (j *joiner) add(line *tailer.Line) []joined {
 		j.open[id] = open
 	}
 	open.add(text, line)
+	open.hide(crossed)
 	return done
 }
 
 // halfBytes is how much of an unfinished line is kept to mask its rest with.
 const halfBytes = 1024
 
-// maskContinued returns text, masked together with what came before it in the same line
-// if a value of one reaches into the other.
-func (j *joiner) maskContinued(id position.FileID, text string, partial bool) string {
+// crossed remembers the end of an unfinished line and returns how the next part of it
+// begins, if that continues a value that is masked with what came before.
+func (j *joiner) crossed(id position.FileID, text string, partial bool) string {
 	before, continued := j.half[id]
 	delete(j.half, id)
 	if partial {
@@ -120,26 +125,52 @@ func (j *joiner) maskContinued(id position.FileID, text string, partial bool) st
 		for from < len(kept) && !utf8.RuneStart(kept[from]) {
 			from++
 		}
-		j.half[id] = kept[from:]
+		j.half[id] = strings.Clone(kept[from:]) // not the whole line behind it
 	}
 	if !continued || text == "" {
-		return text
+		return ""
 	}
 	whole, head, alone := j.masker.MaskText(before+text), j.masker.MaskText(before), j.masker.MaskText(text)
 	if whole == head+alone {
-		return text
+		return ""
 	}
 	same := 0
-	for same < min(len(whole), len(head)) && whole[same] == head[same] {
+	for same < min(len(whole), len(alone)) && whole[len(whole)-1-same] == alone[len(alone)-1-same] {
 		same++
 	}
-	for same < len(whole) && !utf8.RuneStart(whole[same]) {
+	for same > 0 && !utf8.RuneStart(alone[len(alone)-same]) {
 		same--
 	}
-	if rest := whole[same:]; rest != "" && showsOnly(rest, alone) {
-		return rest
+	return alone[:len(alone)-same]
+}
+
+func (o *openEntry) hide(start string) {
+	if start != "" {
+		o.hidden = append(o.hidden, start)
 	}
-	return privacy.Secret
+}
+
+// hideCrossed hides them in the texts of the masked entry. A text that shows words of one
+// in another form is hidden whole.
+func hideCrossed(entry *models.LogEntry, hidden []string) {
+	for _, start := range hidden {
+		words := strings.FieldsFunc(placeholders.Replace(start), notInWord)
+		hide := func(text string) string {
+			text = strings.ReplaceAll(text, start, privacy.Secret)
+			if slices.ContainsFunc(strings.FieldsFunc(text, notInWord), func(word string) bool {
+				return slices.Contains(words, word)
+			}) {
+				return privacy.Secret
+			}
+			return text
+		}
+		entry.Raw, entry.Message = hide(entry.Raw), hide(entry.Message)
+		for key, value := range entry.Fields {
+			if text, ok := value.(string); ok {
+				entry.Fields[key] = hide(text)
+			}
+		}
+	}
 }
 
 // add appends a line, as long as the entry has room.
@@ -221,6 +252,7 @@ func (j *joiner) entry(open *openEntry) joined {
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
 		keepHidden(j.masker, entry, before)
 	}
+	hideCrossed(entry, open.hidden)
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
 	entry.Position = &pos

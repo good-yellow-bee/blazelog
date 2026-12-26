@@ -9,47 +9,84 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/tailer"
 )
 
+// joinAll feeds the lines to a joiner and returns the entries.
+func joinAll(t *testing.T, p parser.Parser, lines ...tailer.Line) []joined {
+	t.Helper()
+	j := newJoiner(p, privacy.Default())
+	var done []joined
+	for _, line := range lines {
+		done = append(done, j.add(&line)...)
+	}
+	return append(done, j.closeAll()...)
+}
+
+func rawOf(done []joined) string {
+	var raw []string
+	for _, d := range done {
+		raw = append(raw, d.entry.Raw)
+	}
+	return strings.Join(raw, " | ")
+}
+
+func part(text string) tailer.Line { return tailer.Line{Text: text, Partial: true} }
+func line(text string) tailer.Line { return tailer.Line{Text: text} }
+
 func TestASecretCutByAPauseStaysHidden(t *testing.T) {
-	p, ok := parser.New("nginx", parser.DefaultParserOptions())
+	nginx, ok := parser.New("nginx", parser.DefaultParserOptions())
 	if !ok {
 		t.Fatal("no parser")
 	}
-	for name, test := range map[string]struct {
-		parts []string
-		want  string
-	}{
-		"key before the pause":   {[]string{"login password=", "quartz-owl done"}, "[secret] done"},
-		"pause inside the value": {[]string{"login password=qua", "rtz-owl done"}, " done"},
-		"two pauses":             {[]string{"login pass", "word=", "quartz-owl done"}, "[secret] done"},
-		"only the value":         {[]string{"login password=qua", "rtz-owl"}, "[secret]"},
-		"nothing crosses":        {[]string{"GET /ind", "ex.php done"}, "ex.php done"},
+	for name, lines := range map[string][]tailer.Line{
+		"key before the pause":   {part("login password="), line("quartz-owl done")},
+		"pause inside the value": {part("login password=qua"), line("rtz-owl done")},
+		"two pauses":             {part("login pass"), part("word="), line("quartz-owl done")},
+		"only the value":         {part("login password=qua"), line("rtz-owl")},
 	} {
-		j := newJoiner(p, privacy.Default())
-		var last string
-		for i, part := range test.parts {
-			for _, done := range j.add(&tailer.Line{Text: part, Partial: i < len(test.parts)-1}) {
-				last = done.entry.Raw
-			}
+		if got := rawOf(joinAll(t, nginx, lines...)); strings.Contains(got, "owl") || strings.Contains(got, "rtz") {
+			t.Errorf("%s: %q", name, got)
 		}
-		if last != test.want || strings.Contains(last, "rtz") {
-			t.Errorf("%s: %q, want %q", name, last, test.want)
+	}
+	for name, lines := range map[string][]tailer.Line{
+		"nothing crosses":      {part("GET /ind"), line("ex.php done")},
+		"after a whole line":   {part("login password="), line(""), line("quartz-owl done")},
+		"after an empty value": {line("login password="), line("quartz-owl done")},
+	} {
+		done := joinAll(t, nginx, lines...)
+		if last := done[len(done)-1].entry.Raw; last != lines[len(lines)-1].Text {
+			t.Errorf("%s: %q", name, last)
 		}
 	}
 }
 
-func TestALineAfterACompleteOneIsReadByItself(t *testing.T) {
-	p, ok := parser.New("nginx", parser.DefaultParserOptions())
+// What a format of the user finds by its place, a value over the next lines, and how
+// lines are joined stay as without the pause.
+func TestAPauseTakesNothingFromTheRestOfAnEntry(t *testing.T) {
+	custom, err := parser.NewCustomParser(&parser.CustomParserConfig{Name: "own", Pattern: `^(?P<x>[\w-]+) login (?P<remote_user>\w+)$`},
+		&parser.Options{IncludeRaw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rawOf(joinAll(t, custom, part("password=qua"), line("rtz-owl login jsmith")))
+	if strings.Contains(got, "jsmith") || strings.Contains(got, "rtz") {
+		t.Errorf("custom: %q", got)
+	}
+
+	const head = "[2026-12-26T10:00:00.000000+00:00] main.ERROR: boom [] []"
+	magento, ok := parser.New("magento", parser.DefaultParserOptions())
 	if !ok {
 		t.Fatal("no parser")
 	}
-	j := newJoiner(p, privacy.Default())
-	var last string
-	for _, line := range []tailer.Line{{Text: "login password=", Partial: true}, {Text: ""}, {Text: "quartz-owl done"}} {
-		for _, done := range j.add(&line) {
-			last = done.entry.Raw
-		}
+	got = rawOf(joinAll(t, magento, line(head), part("token=ab"), line(`cd password="quartz`), line(`owlfeather lamp"`)))
+	if strings.Contains(got, "owlfeather") || strings.Contains(got, "quartz") {
+		t.Errorf("value over lines: %q", got)
 	}
-	if last != "quartz-owl done" {
-		t.Errorf("got %q", last)
+
+	auto, ok := parser.New("auto", parser.DefaultParserOptions())
+	if !ok {
+		t.Fatal("no parser")
+	}
+	done := joinAll(t, auto, part("x password="), line(head), line("Stack trace:"), line("#0 a.php(1)"), line("#1 {main}"))
+	if len(done) != 2 {
+		t.Errorf("%d entries: %q", len(done), rawOf(done))
 	}
 }
