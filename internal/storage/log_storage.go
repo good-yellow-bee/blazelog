@@ -2,9 +2,11 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
+	"strings"
 	"time"
 )
 
@@ -159,6 +161,27 @@ type LogPosition struct {
 	ID        string
 }
 
+// LogKey identifies a log row.
+type LogKey struct {
+	Millis int64
+	ID     string
+}
+
+// Compare orders keys as ClickHouse does, which sorts UUIDs by their second half first.
+func (k LogKey) Compare(other LogKey) int {
+	first, second := uuidHalves(k.ID)
+	otherFirst, otherSecond := uuidHalves(other.ID)
+	return cmp.Or(cmp.Compare(k.Millis, other.Millis), strings.Compare(second, otherSecond), strings.Compare(first, otherFirst))
+}
+
+func uuidHalves(id string) (first, second string) {
+	const half = len("00000000-0000-0000")
+	if len(id) <= half {
+		return id, ""
+	}
+	return id[:half], id[half:]
+}
+
 // LogFilter defines query parameters for log retrieval.
 type LogFilter struct {
 	// Project filter.
@@ -185,6 +208,9 @@ type LogFilter struct {
 
 	// After keeps only entries that follow this position in (timestamp, id) order.
 	After *LogPosition
+
+	// Skip leaves these entries out before the page is cut. For use with SkipTotal and without Offset, which count them.
+	Skip map[LogKey]struct{}
 
 	// Pagination.
 	SkipTotal bool // Return entries and HasMore only.

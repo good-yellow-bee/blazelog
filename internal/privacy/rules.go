@@ -60,6 +60,20 @@ var (
 	// 3. Authorization bearer/basic/token
 	reAuthHeader = regexp.MustCompile(`(?i)\b(bearer|basic|token)(\s+)[\w.~+/=-]{8,}`)
 
+	// 3b. An Authorization value with its scheme, whose credential may outlive rule 5
+	reAuthScheme = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?` +
+		`(?:basic|bearer|token|digest|oauth|api-?key|key|hoba|mutual|negotiate|ntlm|aws4-hmac-sha256|sharedkey|hmac|jwt|splunk|ssws|geniekey|hawk|signature)[ \t]`)
+	// What follows an Authorization scheme that rule 5 took for the value: a list of
+	// name=value parameters, or one credential
+	reAuthLeft = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+`)
+	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
+	reAuthOne  = regexp.MustCompile(`^[^\s,;"'<>\\]+`) // one credential without quotes
+
+	// What every form field of the later personal pass holds; that search is not cheap.
+	reFormLabel = regexp.MustCompile(`(?i)[\w\]]\[(?:address|phone|order)\]`)
+
+	reFormIndexes = regexp.MustCompile(`^(?:\[\w*\]){1,9}`)
+
 	// 4. user:pass@ in URL
 	reURLCreds = regexp.MustCompile(`://([^/\s:@]+:[^/\s@]+)@`)
 
@@ -254,6 +268,7 @@ func hasDigit(s string) bool {
 
 func applyBuiltinRules(text string) string {
 	h, digitCount := scanHints(text)
+	original := text
 
 	// Fast exit for plain short identifiers (e.g. map keys "channel", "INFO", "main")
 	if h&(hintDigit|hintAt|hintPercent|hintColon|hintEq|hintSpace|hintSlash|hintQuery|hintDot|hintDash|hintUnderscore) == 0 && len(text) < 15 {
@@ -336,7 +351,7 @@ func applyBuiltinRules(text string) string {
 		if h&hintEq != 0 && strings.Contains(text, "=>") && strings.Contains(text, "[") {
 			text = maskPrintRPersonal(text)
 		}
-		text = maskPersonalFields(text)
+		text = maskPersonalFields(text, false)
 	}
 	if strings.Contains(text, Phone) {
 		text = stripPhoneExtensions(text)
@@ -403,6 +418,16 @@ func applyBuiltinRules(text string) string {
 	// cut before one of them has seen it whole.
 	if fieldSep && mayMatchLateSecret(text) && maybeSecretField(text) {
 		text = maskSecretFields(text, &lateSecrets, true)
+	}
+
+	// Fields of a form, billing[phone], that rule 14 takes for labels like "[phone]:".
+	if fieldSep && reFormLabel.MatchString(text) && maybePersonalField(text) {
+		text = maskPersonalFields(text, true)
+	}
+
+	// Credentials left after an authorization scheme that rule 5 took for the value.
+	if containsFoldASCII(original, "authorization") && reAuthScheme.MatchString(original) {
+		text = maskAuthLeft(text)
 	}
 
 	return text
@@ -893,6 +918,129 @@ func looksLikeNextArrowKey(rest string) bool {
 	return k+1 < len(rest) && rest[k] == '=' && rest[k+1] == '>'
 }
 
+// maskAuthLeft replaces what follows the "[secret]" of an Authorization value.
+func maskAuthLeft(text string) string {
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range reAuthLeft.FindAllStringIndex(text, -1) {
+		start := loc[1]
+		if start < cursor {
+			continue
+		}
+		rest := text[start:]
+		end := 0
+		if reAuthList.MatchString(rest) {
+			end = authListEnd(rest)
+		} else {
+			end = authCredential(rest)
+		}
+		if end == 0 {
+			continue
+		}
+		b.WriteString(text[cursor:start])
+		b.WriteString(Secret)
+		cursor = start + end
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// authCredential is the length of the one credential at the start of s, or 0.
+func authCredential(s string) int {
+	slashes := len(s) - len(strings.TrimLeft(s, `\`))
+	if slashes == len(s) || s[slashes] != '"' && s[slashes] != '\'' {
+		if one := reAuthOne.FindString(s); rePlaceholderExact.FindString(one) != one {
+			return len(one)
+		}
+		return 0
+	}
+	// The closing quote has the backslashes of the opening one.
+	value, run := slashes+1, 0
+	for i := value; i < len(s) && s[i] != '\n'; i++ {
+		if s[i] == '\\' {
+			run++
+			continue
+		}
+		if s[i] == s[slashes] && run != slashes && run%(2*slashes+2) == slashes {
+			return lineEnd(s) // the value ends with a backslash, or holds this quote
+		}
+		if s[i] == s[slashes] && run == slashes {
+			if i == value+slashes {
+				return 0 // empty
+			}
+			return i + 1
+		}
+		run = 0
+	}
+	// Never closed: the first word is the credential.
+	if one := reAuthOne.FindString(s[value:]); strings.Trim(one, "}]") != "" {
+		return value + len(one)
+	}
+	return 0
+}
+
+// authListEnd is the length of the parameters at the start of s: the rest of the line, or
+// up to the quote that closes a string around the header. A quote behind "=" opens a value,
+// which ends at the same quote with as many backslashes before it.
+func authListEnd(s string) int {
+	var last byte // the last byte that is no space or backslash
+	slashes := 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\r', '\n':
+			return i
+		case '\\':
+			if i+1 < len(s) && (s[i+1] == 'n' || s[i+1] == 'r') {
+				return i
+			}
+			slashes++
+			continue
+		case ' ', '\t':
+		case '"', '\'':
+			if last == '=' {
+				closing := closingQuote(s, i+1, c, slashes)
+				if closing < 0 {
+					return len(s[:i]) + lineEnd(s[i:])
+				}
+				i = closing
+			} else if i+1 == len(s) || strings.IndexByte(",}] \t\r\n", s[i+1]) >= 0 {
+				return i - slashes
+			}
+			last = c
+		default:
+			last = c
+		}
+		slashes = 0
+	}
+	return len(s)
+}
+
+// closingQuote finds quote from i on with slashes backslashes before it, or returns -1.
+func closingQuote(s string, i int, quote byte, slashes int) int {
+	run := 0
+	for ; i < len(s) && s[i] != '\n'; i++ {
+		if s[i] == quote && run == slashes {
+			return i
+		}
+		if s[i] == '\\' {
+			run++
+		} else {
+			run = 0
+		}
+	}
+	return -1
+}
+
+func lineEnd(s string) int {
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		return i
+	}
+	return len(s)
+}
+
 // --- Rule 7 & 8: Name before email & Emails ---
 
 func maskNameBeforeEmail(text string) string {
@@ -1180,7 +1328,8 @@ func maskPrintRPersonal(text string) string {
 	return b.String()
 }
 
-func maskPersonalFields(text string) string {
+// late takes only the bracketed keys of forms, which the first pass leaves as labels.
+func maskPersonalFields(text string, late bool) string {
 	var b strings.Builder
 	cursor := 0
 	odd := foldsBeyondASCII(text)
@@ -1207,6 +1356,11 @@ func maskPersonalFields(text string) string {
 		} else if text[keyStart] == '"' || text[keyStart] == '\'' {
 			keyStart++
 		}
+		if late && !isFormKey(text, keyStart, key) {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
 		if !escapedQuote && keyStart > 0 {
 			prev := text[keyStart-1]
 			if isWordByte(prev) || prev == '\\' || prev == '-' {
@@ -1219,15 +1373,18 @@ func maskPersonalFields(text string) string {
 				cursor = end
 				continue
 			}
-			if prev == '[' {
-				lowKey := strings.ToLower(key)
-				if (lowKey == "address" || lowKey == "phone" || lowKey == "order") &&
-					keyStart+len(key) < len(text) && text[keyStart+len(key)] == ']' {
-					b.WriteString(text[cursor:end])
-					cursor = end
-					continue
-				}
+			if !late && prev == '[' && isLabelKey(text, keyStart, key) {
+				b.WriteString(text[cursor:end])
+				cursor = end
+				continue
 			}
+		}
+
+		// A form value the query rule has masked is followed by the rest of a request line.
+		if late && strings.HasPrefix(text[end:], Query+" HTTP/") {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
 		}
 
 		// Do not match "::" (e.g. Address::validate)
@@ -1264,6 +1421,28 @@ func maskPersonalFields(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// isLabelKey reports "address]", "phone]" or "order]" at text[i], as in a placeholder.
+func isLabelKey(text string, i int, key string) bool {
+	low := strings.ToLower(key)
+	return (low == "address" || low == "phone" || low == "order") && i+len(key) < len(text) && text[i+len(key)] == ']'
+}
+
+// isFormKey reports a label key at text[i] that is a form field, as in "billing[phone]=".
+func isFormKey(text string, i int, key string) bool {
+	return i >= 2 && text[i-1] == '[' && (isWordByte(text[i-2]) || text[i-2] == ']') &&
+		isLabelKey(text, i, key) && isFormSeparator(text[i+len(key)+1:])
+}
+
+// isFormSeparator reports what follows the key of a form field. "[phone]:" and "[phone] "
+// are how text goes on after a placeholder, and "==" is code.
+func isFormSeparator(s string) bool {
+	s = s[len(reFormIndexes.FindString(s)):]
+	if t := strings.TrimLeft(s, " \t"); strings.HasPrefix(t, "=") {
+		return !strings.HasPrefix(t, "==")
+	}
+	return s != "" && strings.IndexByte(`"'\`, s[0]) >= 0 || len(s) >= 3 && strings.EqualFold(s[:3], "%3d")
 }
 
 // scanPersonalValue scans the value of a personal-data-named field starting at text[start].
