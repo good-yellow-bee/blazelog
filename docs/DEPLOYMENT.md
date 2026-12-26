@@ -219,10 +219,11 @@ docker compose exec -T server /blazelog-server health -c /etc/blazelog/server.ya
 
 Use a **separate checkout** with the matching build and configuration, no `certs/` directory and a fresh, unique `COMPOSE_PROJECT_NAME` exported in the shell. Check that the selected project is different from the active one. Restore its private `.env` from the vault with the new project name, the original keys and the matching ClickHouse password. Set `ARCHIVE` and export the archive key as above. Keep the active installation out of this project. Allow space on the Docker host for all decrypted tar files during verification.
 
-1. Restore only into new volumes. Expect `restore complete` and the same schema, digest and SSH count as the backup. An existing target, missing file, bad authentication, version mismatch or failed check stops recovery.
+1. Use the physical checkout path so the certificate and configuration mounts match even when you entered through a symbolic link. Restore only into new volumes. Expect `restore complete` and the same schema, digest and SSH count as the backup. An existing target, missing file, bad authentication, version mismatch or failed check stops recovery.
 
 ```sh
 set -euo pipefail
+cd -P .
 ./installation.sh restore "$ARCHIVE" 1 1 1
 ```
 
