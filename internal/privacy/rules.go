@@ -69,6 +69,9 @@ var (
 	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
 	reAuthOne  = regexp.MustCompile(`^(?:"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
 
+	// What every form field of the later personal pass holds; that search is not cheap.
+	reFormLabel = regexp.MustCompile(`(?i)[\w\]]\[(?:address|phone|order)\]`)
+
 	reFormIndexes = regexp.MustCompile(`^(?:\[\w*\]){1,9}`)
 
 	// 4. user:pass@ in URL
@@ -418,7 +421,7 @@ func applyBuiltinRules(text string) string {
 	}
 
 	// Fields of a form, billing[phone], that rule 14 takes for labels like "[phone]:".
-	if fieldSep && strings.IndexByte(text, ']') >= 0 && maybePersonalField(text) {
+	if fieldSep && reFormLabel.MatchString(text) && maybePersonalField(text) {
 		text = maskPersonalFields(text, true)
 	}
 
