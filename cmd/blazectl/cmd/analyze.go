@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -91,7 +92,7 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	}
 
 	// Create context with cancellation
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(cmd.Context())
 	defer cancel()
 
 	// Handle signals
@@ -112,7 +113,27 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	interrupted := ctx.Err() != nil
+	for _, warning := range report.Errors {
+		fmt.Fprintln(os.Stderr, "Warning:", warning)
+	}
 
+	if err := writeReport(report); err != nil {
+		return err
+	}
+
+	cmd.SilenceUsage = true
+	switch {
+	case interrupted:
+		return errors.New("interrupted, the report is partial")
+	case report.Incomplete:
+		return errors.New("the report is incomplete, see the warnings")
+	}
+	return nil
+}
+
+// writeReport exports the report if asked to, else prints it.
+func writeReport(report *batch.Report) error {
 	// Handle export if requested
 	if analyzeExport != "" {
 		format, ok := batch.ParseExportFormat(analyzeExport)
@@ -259,19 +280,6 @@ func outputReportTable(report *batch.Report) {
 			fmt.Fprintf(w, "  %s\t%d\n", src, s.SourceCounts[src])
 		}
 		w.Flush()
-		fmt.Println()
-	}
-
-	// Errors
-	if len(report.Errors) > 0 {
-		fmt.Printf("Warnings (%d):\n", len(report.Errors))
-		for i, err := range report.Errors {
-			if i >= 5 {
-				fmt.Printf("  ... and %d more\n", len(report.Errors)-5)
-				break
-			}
-			fmt.Printf("  - %s\n", err)
-		}
 		fmt.Println()
 	}
 }

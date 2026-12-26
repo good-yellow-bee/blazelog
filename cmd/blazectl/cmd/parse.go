@@ -223,7 +223,8 @@ func runParse(cmd *cobra.Command, args []string) {
 }
 
 func outputEntries(entries []*models.LogEntry) {
-	if len(entries) == 0 {
+	// JSON stays JSON when there is nothing to show.
+	if len(entries) == 0 && GetOutput() != "json" {
 		fmt.Println("No entries parsed.")
 		return
 	}

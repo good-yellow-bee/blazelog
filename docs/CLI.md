@@ -134,6 +134,8 @@ Prints new lines until Ctrl+C.
 | `--alert-rules` | Check the lines against the rules of a file ([example](../configs/alerts.yaml)); needs `--parser` and a `--notify-*` flag |
 | `--notify-email`, `--notify-slack`, `--notify-teams` | Where matches are sent; need `--alert-rules`, see `blazelog tail --help` |
 
+Problems with a file are written to standard error. With `--follow=false` the command then exits with 1.
+
 ### analyze
 
 ```bash
@@ -150,6 +152,8 @@ Counts entries by level and type.
 | `--export` | `json` or `csv`, to standard output or to the file in `--export-to` |
 | `--limit`, `-n` | Entries per file (default 0: no limit) |
 | `--workers` | Files read at the same time (default 0: chosen automatically) |
+
+`analyze` writes its warnings to standard error. It exits with 1, after printing or exporting the report of the files it could read, when a path or pattern matches no file, a file cannot be read, its format or the `--parser` is unknown, or the run is interrupted. A file that is empty or holds only blank lines is not a failure.
 
 `-o table|json|plain` sets the output of `parse`, `tail` and `analyze`; `version` takes `-o json`. Another value is refused. The other commands have no such flag.
 

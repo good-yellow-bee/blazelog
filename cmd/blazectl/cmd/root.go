@@ -101,6 +101,6 @@ func PrintError(msg string, fatal bool) {
 // PrintVerbose prints a message only if verbose mode is enabled.
 func PrintVerbose(format string, args ...interface{}) {
 	if verbose {
-		fmt.Printf(format+"\n", args...)
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
 	}
 }

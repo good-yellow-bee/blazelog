@@ -3,16 +3,21 @@ package batch
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 )
+
+var errEmptyFile = errors.New("file is empty")
 
 // AnalyzerOptions configures batch analysis.
 type AnalyzerOptions struct {
@@ -61,10 +66,13 @@ func NewAnalyzer(opts *AnalyzerOptions) *Analyzer {
 func (a *Analyzer) Analyze(ctx context.Context, patterns []string) (*Report, error) {
 	startTime := time.Now()
 
+	warnings := skippedPaths(patterns)
+	incomplete := len(warnings) > 0
+
 	// Expand glob patterns to file list
 	files := expandGlobs(patterns)
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no files match the specified patterns")
+		return nil, fmt.Errorf("no files match the specified patterns: %s", strings.Join(patterns, ", "))
 	}
 
 	// Create worker pool
@@ -85,7 +93,6 @@ func (a *Analyzer) Analyze(ctx context.Context, patterns []string) (*Report, err
 
 	// Collect results
 	var results []*FileStats
-	var errors []string
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
@@ -106,7 +113,9 @@ func (a *Analyzer) Analyze(ctx context.Context, patterns []string) (*Report, err
 		defer wg.Done()
 		for err := range pool.Errors() {
 			mu.Lock()
-			errors = append(errors, err.Error())
+			warnings = append(warnings, err.Error())
+			// A file emptied by rotation has nothing to add.
+			incomplete = incomplete || !errors.Is(err, errEmptyFile)
 			mu.Unlock()
 		}
 	}()
@@ -123,7 +132,9 @@ func (a *Analyzer) Analyze(ctx context.Context, patterns []string) (*Report, err
 		Duration:  duration,
 		Files:     results,
 		Summary:   Aggregate(results, duration),
-		Errors:    errors,
+		Errors:    warnings,
+
+		Incomplete: incomplete,
 	}
 
 	// Add date range info
@@ -195,7 +206,10 @@ func (a *Analyzer) analyzeFile(ctx context.Context, path string) (*FileStats, er
 	}
 
 	stats.ParseTime = time.Since(parseStart)
-	return stats, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return stats, nil
 }
 
 func (a *Analyzer) parseSingleLine(ctx context.Context, scanner *bufio.Scanner, p parser.Parser, stats *FileStats, path string) (parseErrors, parsed, errors int64) {
@@ -369,7 +383,7 @@ func (a *Analyzer) getParser(file *os.File, path string) (parser.Parser, error) 
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	if firstLine == "" {
-		return nil, fmt.Errorf("file is empty: %s", path)
+		return nil, fmt.Errorf("%w: %s", errEmptyFile, path)
 	}
 
 	p, ok := parser.AutoDetect(firstLine)
@@ -378,6 +392,55 @@ func (a *Analyzer) getParser(file *os.File, path string) (parser.Parser, error) 
 	}
 
 	return p, nil
+}
+
+// skippedPaths says which paths asked for will not be read.
+func skippedPaths(patterns []string) []string {
+	var skipped []string
+	for _, pattern := range patterns {
+		matches, _ := filepath.Glob(pattern) // a bad pattern matches nothing
+		found := false
+		for _, match := range matches {
+			info, err := os.Stat(match)
+			if err != nil {
+				skipped = append(skipped, err.Error())
+			} else if !info.IsDir() {
+				found = true
+			}
+		}
+		if !found {
+			skipped = append(skipped, "no files match: "+pattern)
+		}
+		skipped = append(skipped, unreadableDirs(pattern)...)
+	}
+	return skipped
+}
+
+// unreadableDirs reports the directories under a wildcard that cannot be looked
+// into, which filepath.Glob passes over.
+func unreadableDirs(pattern string) []string {
+	dir, name := filepath.Split(pattern)
+	dir = filepath.Clean(dir)
+	if !strings.ContainsAny(dir, "*?[") {
+		return nil
+	}
+	var unreadable []string
+	dirs, _ := filepath.Glob(dir)
+	for _, d := range dirs {
+		if info, err := os.Stat(d); err != nil || !info.IsDir() {
+			continue
+		}
+		var err error
+		if strings.ContainsAny(name, "*?[") {
+			_, err = os.ReadDir(d)
+		} else {
+			_, err = os.Lstat(filepath.Join(d, name))
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			unreadable = append(unreadable, err.Error())
+		}
+	}
+	return unreadable
 }
 
 // expandGlobs expands glob patterns to absolute file paths.

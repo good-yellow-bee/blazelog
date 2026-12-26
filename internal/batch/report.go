@@ -13,6 +13,8 @@ type Report struct {
 	Summary   *Summary       `json:"summary"`
 	DateRange *DateRange     `json:"date_range,omitempty"`
 	Errors    []string       `json:"errors,omitempty"`
+	// Incomplete is set when something asked for is missing from the report.
+	Incomplete bool `json:"-"`
 }
 
 // FileStats contains per-file statistics.
