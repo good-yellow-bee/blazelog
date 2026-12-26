@@ -171,11 +171,6 @@ templ ProjectMembersModal() {
 								</div>
 							</div>
 							<div class="flex items-center gap-2">
-								<span
-									class="badge"
-									:class="member.role === 'admin' ? 'badge-teal' : member.role === 'operator' ? 'badge-sky' : 'badge-slate'"
-									x-text="member.role"
-								></span>
 								<button
 									@click="removeMember(member.user_id)"
 									class="text-danger hover:text-ink text-sm"
@@ -210,14 +205,9 @@ templ ProjectMembersModal() {
 								<option :value="u.id" x-text="u.username + ' (' + u.email + ')'"></option>
 							</template>
 						</select>
-						<select x-model="memberRole" aria-label="Role in the project" class="select-field w-32">
-							<option value="viewer">Viewer</option>
-							<option value="operator">Operator</option>
-							<option value="admin">Admin</option>
-						</select>
 						<button
 							@click="addMember()"
-							:disabled="!memberUserId || saving"
+							:disabled="!memberUserId || !membersLoaded || saving"
 							class="btn-primary w-auto px-4"
 						>
 							Add
@@ -266,9 +256,11 @@ templ ProjectsScript(cspNonce string) {
 				formDescription: '',
 				nameError: '',
 				memberUserId: '',
-				memberRole: 'viewer',
+				membersLoaded: false, // without the list a user may already be a member
+				deleteOpenings: 0,
 
 				get availableUsers() {
+					if (!this.membersLoaded) return [];
 					const memberIds = this.members.map(m => m.user_id);
 					return this.allUsers.filter(u => !memberIds.includes(u.id));
 				},
@@ -410,6 +402,7 @@ templ ProjectsScript(cspNonce string) {
 				},
 
 				async openDelete(project) {
+					const opening = ++this.deleteOpenings;
 					this.selectedProject = project;
 					this.formError = '';
 					this.logCount = null;
@@ -418,9 +411,9 @@ templ ProjectsScript(cspNonce string) {
 					try {
 						const res = await request(`/api/v1/projects/${project.id}/logs/count`);
 						const count = (await res.json()).data.count;
-						if (this.selectedProject === project) this.logCount = count;
+						if (opening === this.deleteOpenings) this.logCount = count;
 					} catch (e) {
-						if (this.selectedProject !== project || !this.showDeleteModal) return;
+						if (opening !== this.deleteOpenings || !this.showDeleteModal) return;
 						if (e.code === 'LOG_STORAGE_NOT_CONFIGURED') {
 							this.noLogStorage = true;
 						} else {
@@ -433,7 +426,6 @@ templ ProjectsScript(cspNonce string) {
 					this.selectedProject = project;
 					this.members = [];
 					this.memberUserId = '';
-					this.memberRole = 'viewer';
 					this.formError = '';
 					this.showMembersModal = true;
 					await this.loadMembers();
@@ -442,10 +434,14 @@ templ ProjectsScript(cspNonce string) {
 				async loadMembers() {
 					const project = this.selectedProject;
 					this.loadingMembers = true;
+					this.membersLoaded = false;
 					try {
 						const res = await request(`/api/v1/projects/${project.id}/users`);
 						const members = (await res.json()).data || [];
-						if (project === this.selectedProject) this.members = members;
+						if (project === this.selectedProject) {
+							this.members = members;
+							this.membersLoaded = true;
+						}
 					} catch (e) {
 						if (project === this.selectedProject && this.showMembersModal) this.formError = e.message;
 					} finally {
@@ -477,10 +473,9 @@ templ ProjectsScript(cspNonce string) {
 				},
 
 				async addMember() {
-					const body = { user_id: this.memberUserId, role: this.memberRole };
+					const body = { user_id: this.memberUserId };
 					if (await this.submit(`/api/v1/projects/${this.selectedProject.id}/users`, 'POST', body)) {
 						this.memberUserId = '';
-						this.memberRole = 'viewer';
 						await this.loadMembers();
 					}
 				},

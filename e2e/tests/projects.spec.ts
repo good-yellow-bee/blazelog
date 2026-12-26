@@ -1,3 +1,4 @@
+import type { Route } from '@playwright/test';
 import { test, expect, api, modalByTitle } from '../fixtures/auth';
 
 test.describe('Projects Settings', () => {
@@ -90,13 +91,54 @@ test.describe('Projects Settings', () => {
       await page.locator('#projects-tbody tr', { hasText: name }).getByText('Manage').click();
       const dialog = modalByTitle(page, `Members: ${name}`);
       await dialog.getByLabel('User').selectOption({ label: 'viewer (viewer@example.test)' });
-      await dialog.getByLabel('Role in the project').selectOption('operator');
       await dialog.getByRole('button', { name: 'Add', exact: true }).click();
       await expect(dialog.getByText('viewer@example.test', { exact: true })).toBeVisible();
-      expect((await api(request, 'GET', `/projects/${project.id}/users`))[0].role).toBe('operator');
+      expect((await api(request, 'GET', `/projects/${project.id}/users`))[0].role).toBe('viewer');
 
       await dialog.getByText('Remove').click();
       await expect(dialog.getByText('No members yet')).toBeVisible();
+    } finally {
+      await api(request, 'DELETE', `/projects/${project.id}`);
+    }
+  });
+
+  test('adding a member waits for the list of members', async ({ page, request }) => {
+    const name = `E2E No List ${Date.now()}`;
+    const project = await api(request, 'POST', '/projects', { name });
+    try {
+      await page.route('**/projects/*/users', (route) =>
+        route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'no list' } } }));
+      await page.goto('/settings/projects');
+      await page.locator('#projects-tbody tr', { hasText: name }).getByText('Manage').click();
+      const dialog = modalByTitle(page, `Members: ${name}`);
+      await expect(dialog.getByRole('alert')).toBeVisible();
+      await expect(dialog.getByLabel('User').locator('option')).toHaveCount(1);
+      await expect(dialog.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+    } finally {
+      await api(request, 'DELETE', `/projects/${project.id}`);
+    }
+  });
+
+  test('a late count of an earlier delete window is ignored', async ({ page, request }) => {
+    const name = `E2E Late Count ${Date.now()}`;
+    const project = await api(request, 'POST', '/projects', { name });
+    try {
+      const held: Route[] = [];
+      await page.route('**/logs/count', (route) => { held.push(route); });
+      await page.goto('/settings/projects');
+      const row = page.locator('#projects-tbody tr', { hasText: name });
+      const dialog = modalByTitle(page, 'Delete Project');
+      await row.getByRole('button', { name: 'Delete' }).click();
+      await expect.poll(() => held.length).toBe(1);
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await row.getByRole('button', { name: 'Delete' }).click();
+      await expect.poll(() => held.length).toBe(2);
+      const late = page.waitForResponse('**/logs/count');
+      await held[0].fulfill({ json: { data: { count: 1234 } } });
+      await late;
+      await expect(dialog).toContainText('Counting its log entries');
+      await held[1].fulfill({ json: { data: { count: 5 } } });
+      await expect(dialog).toContainText('5 log entries are deleted with it');
     } finally {
       await api(request, 'DELETE', `/projects/${project.id}`);
     }
