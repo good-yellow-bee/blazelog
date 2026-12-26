@@ -90,7 +90,7 @@ test('a failed dashboard request shows its error', async ({ page, loginAsAdmin }
   await expect(page.getByRole('alert').filter({ hasText: 'The server could not complete the request.' })).toBeVisible();
 });
 
-test('daily volume chart shows dates, empty days, timezone, and Errors + fatal label', async ({ browser, loginAsAdmin }) => {
+test('daily volume chart shows dates, empty days, timezone, and Errors + fatal label', async ({ browser }) => {
   const context = await browser.newContext({ timezoneId: 'Europe/Warsaw' });
   const page = await context.newPage();
   try {

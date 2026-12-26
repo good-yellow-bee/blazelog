@@ -301,6 +301,8 @@ func bucketStep(interval string) time.Duration {
 	}
 }
 
+const maxVolumeBuckets = 1000
+
 func convertVolume(vol []*storage.VolumePoint, start, end time.Time, interval string) []VolumeData {
 	if vol == nil {
 		return nil
@@ -311,19 +313,27 @@ func convertVolume(vol []*storage.VolumePoint, start, end time.Time, interval st
 
 	counts := make(map[int64]VolumeData, len(vol))
 	var volFirst, volLast time.Time
-	for i, v := range vol {
+	hasPoints := false
+	for _, v := range vol {
+		if v == nil {
+			continue
+		}
 		bucket := truncateBucket(v.Timestamp, interval)
 		key := bucket.Unix()
 		cur := counts[key]
 		cur.TotalCount += v.TotalCount
 		cur.ErrorCount += v.ErrorCount
 		counts[key] = cur
-		if i == 0 || bucket.Before(volFirst) {
+		if !hasPoints || bucket.Before(volFirst) {
 			volFirst = bucket
 		}
-		if i == 0 || bucket.After(volLast) {
+		if !hasPoints || bucket.After(volLast) {
 			volLast = bucket
 		}
+		hasPoints = true
+	}
+	if !hasPoints {
+		return []VolumeData{}
 	}
 
 	first := truncateBucket(start, interval)
@@ -340,8 +350,24 @@ func convertVolume(vol []*storage.VolumePoint, start, end time.Time, interval st
 	}
 
 	step := bucketStep(interval)
-	n := int(last.Sub(first)/step) + 1
-	result := make([]VolumeData, 0, n)
+	stepSec := int64(step / time.Second)
+	spanBuckets := (last.Unix()-first.Unix())/stepSec + 1
+	if spanBuckets <= 0 || spanBuckets > maxVolumeBuckets {
+		result := make([]VolumeData, 0, len(vol))
+		for _, v := range vol {
+			if v == nil {
+				continue
+			}
+			result = append(result, VolumeData{
+				Timestamp:  truncateBucket(v.Timestamp, interval).Format(time.RFC3339),
+				TotalCount: v.TotalCount,
+				ErrorCount: v.ErrorCount,
+			})
+		}
+		return result
+	}
+
+	result := make([]VolumeData, 0, int(spanBuckets))
 	for t := first; !t.After(last); t = t.Add(step) {
 		c := counts[t.Unix()]
 		result = append(result, VolumeData{

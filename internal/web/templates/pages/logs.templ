@@ -827,8 +827,9 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				const params = new URLSearchParams(timeWindow || this.getTimeRange());
 				if (this.projectId) params.set('project_id', this.projectId);
 				// An advanced filter takes precedence over the single filters
-				if (this.filterExpr) {
-					params.set('filter', this.filterExpr);
+				const expr = this.filterExpr.trim();
+				if (expr) {
+					params.set('filter', expr);
 					return params;
 				}
 				if (this.searchText) params.set('q', this.searchText);
@@ -879,7 +880,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 					this.logs = [];
 					this.total = 0;
 					this.totalPages = 0;
-					if (this.filterExpr && err.message.includes('filter')) {
+					if (this.hasAdvancedFilter() && err.message.includes('filter')) {
 						this.filterError = err.message;
 						this.showMessage('The advanced filter is not valid', 'text-danger');
 					} else if (err.status === 403 && this.hasNoProject()) {
@@ -1154,8 +1155,9 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				const project = this.projects.find(p => p.id === this.projectId);
 				const parts = ['range: ' + this.range];
 				if (project) parts.push('project: ' + project.name);
-				if (this.filterExpr) {
-					parts.push('advanced filter: ' + this.filterExpr);
+				const expr = this.filterExpr.trim();
+				if (expr) {
+					parts.push('advanced filter: ' + expr);
 				} else {
 					if (this.searchText) parts.push('search: "' + this.searchText + '"');
 					if (this.level) parts.push('level: ' + this.level);

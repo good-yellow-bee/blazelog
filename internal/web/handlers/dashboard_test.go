@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
@@ -205,6 +206,10 @@ func (r *spyAlertRepo) ListByProject(ctx context.Context, projectID string) ([]*
 }
 
 func TestDashboard_SkipsAlertsWhenFeatureDisabled(t *testing.T) {
+	prev := features.Alerts
+	features.Alerts = false
+	t.Cleanup(func() { features.Alerts = prev })
+
 	alertRepo := &spyAlertRepo{}
 	store := &spyAlertStorage{alerts: alertRepo}
 	logStore := &mockLogStorage{
