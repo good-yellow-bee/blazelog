@@ -102,14 +102,61 @@ if [ -z "$project_name" ] && [ -f .env ]; then
 fi
 project_name="${project_name:-blazelog}"
 data_vol="${project_name}-data"
+# Resolve database.path from config/server.yaml (supports block and inline YAML, default /data/blazelog.db).
+configured_db_path="/data/blazelog.db"
+if [ -f config/server.yaml ]; then
+    parsed_db_path=$(awk '
+        function clean(v) {
+            sub(/^[[:space:]]*/, "", v)
+            if (v ~ /^"/) {
+                sub(/^"/, "", v)
+                sub(/".*$/, "", v)
+                return v
+            }
+            if (v ~ /^'\''/) {
+                sub(/^'\''/, "", v)
+                sub(/'\''.*$/, "", v)
+                return v
+            }
+            sub(/[[:space:]]*(#.*)?$/, "", v)
+            return v
+        }
+        /^[[:space:]]*#/ { next }
+        /^database:[[:space:]]*\{/ {
+            line = $0
+            if (sub(/^.*[{,[:space:]]path:[[:space:]]*/, "", line) > 0) {
+                if (line !~ /^["'\'']/) {
+                    sub(/[},].*$/, "", line)
+                }
+                val = clean(line)
+                if (val != "") { print val; exit }
+            }
+            next
+        }
+        /^database:[[:space:]]*(#.*)?$/ { in_db = 1; next }
+        in_db && /^[^[:space:]]/ { in_db = 0 }
+        in_db && /^[[:space:]]+path:/ {
+            line = $0
+            sub(/^[^:]*:[[:space:]]*/, "", line)
+            val = clean(line)
+            if (val != "") { print val; exit }
+        }
+    ' config/server.yaml)
+    if [ -n "$parsed_db_path" ]; then
+        configured_db_path="$parsed_db_path"
+    fi
+fi
+
 db_exists=false
 vol_rc=0
 vol_out=$(docker volume inspect "$data_vol" 2>&1) || vol_rc=$?
 if [ "$vol_rc" -eq 0 ]; then
     if [ -n "$vol_out" ]; then
-        probe=$(docker run --rm -v "${data_vol}:/data:ro" --entrypoint sh alpine:3.25 -c '
-            found=$(find /data -maxdepth 3 \( -name "*.db" -o -name "*.db-wal" -o -name "*.db-shm" -o -name "*.db-journal" \) 2>/dev/null | head -n 1)
-            if [ -n "$found" ]; then echo exists; else echo absent; fi') || {
+        probe=$(docker run --rm -e "DB_PATH=${configured_db_path}" -v "${data_vol}:/data:ro" --entrypoint sh alpine:3.25 -euc '
+            for f in "$DB_PATH" "${DB_PATH}-wal" "${DB_PATH}-shm" "${DB_PATH}-journal"; do
+                if [ -e "$f" ] || [ -L "$f" ]; then echo exists; exit 0; fi
+            done
+            echo absent') || {
             echo "Failed to inspect existing volume ${data_vol}; refusing to modify .env." >&2
             exit 1
         }

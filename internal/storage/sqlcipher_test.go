@@ -380,7 +380,7 @@ func TestSQLCipher_RefusalsLeaveFilesByteForByteUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		foreignDB := sql.OpenDB(newSQLCipherConnector(dsn, foreignPath, secretKey, false))
+		foreignDB := sql.OpenDB(newSQLCipherConnector(dsn, foreignPath, secretKey, false, false))
 		if _, err := foreignDB.ExecContext(ctx, "CREATE TABLE other_app (id INTEGER PRIMARY KEY)"); err != nil {
 			foreignDB.Close()
 			t.Fatal(err)
@@ -478,6 +478,128 @@ func TestSQLCipher_RefusalsLeaveFilesByteForByteUnchanged(t *testing.T) {
 		}
 		if !bytes.Equal(walBefore, walAfter) {
 			t.Fatal("refused foreign DB WAL file was modified/truncated")
+		}
+	})
+
+	t.Run("foreign encrypted SQLCipher DB with hot rollback journal refused unchanged", func(t *testing.T) {
+		dir := t.TempDir()
+		foreignPath := filepath.Join(dir, "foreign-journal.db")
+		dsn, err := buildSQLiteURI(foreignPath, "rwc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Create a rollback-journal foreign SQLCipher DB, then snapshot the hot -journal mid-transaction.
+		drv := &sqlite3.SQLiteDriver{
+			KeyHook: func(conn *sqlite3.SQLiteConn) error {
+				if err := conn.Key(secretKey); err != nil {
+					return err
+				}
+				for _, p := range []string{
+					"PRAGMA cipher_compatibility = 4",
+					"PRAGMA cipher_memory_security = ON",
+					"PRAGMA temp_store = MEMORY",
+				} {
+					if _, err := conn.Exec(p, nil); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+			ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+				_, err := conn.Exec("PRAGMA journal_mode = DELETE", nil)
+				return err
+			},
+		}
+		foreignDB := sql.OpenDB(&sqlCipherConnector{dsn: dsn, drv: drv})
+		if _, err := foreignDB.ExecContext(ctx, "CREATE TABLE other_app (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO other_app VALUES (1, 'initial');"); err != nil {
+			_ = foreignDB.Close()
+			t.Fatal(err)
+		}
+		tx, err := foreignDB.BeginTx(ctx, nil)
+		if err != nil {
+			_ = foreignDB.Close()
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE other_app SET v = 'uncommitted' WHERE id = 1"); err != nil {
+			_ = tx.Rollback()
+			_ = foreignDB.Close()
+			t.Fatal(err)
+		}
+		// Copy both main DB and hot -journal to a sibling path to simulate an unrecovered crash state.
+		dbSnap, err := os.ReadFile(foreignPath)
+		if err != nil {
+			_ = tx.Rollback()
+			_ = foreignDB.Close()
+			t.Fatal(err)
+		}
+		journalSnap, err := os.ReadFile(foreignPath + "-journal")
+		if err != nil || len(journalSnap) == 0 {
+			_ = tx.Rollback()
+			_ = foreignDB.Close()
+			t.Fatalf("expected non-empty hot rollback journal, err=%v len=%d", err, len(journalSnap))
+		}
+		_ = tx.Rollback()
+		_ = foreignDB.Close()
+
+		crashDir := t.TempDir()
+		crashPath := filepath.Join(crashDir, "crashed-foreign.db")
+		if err := os.WriteFile(crashPath, dbSnap, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(crashPath+"-journal", journalSnap, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := dirSnapshot(t, crashDir)
+
+		store := NewSQLiteStorage(crashPath, masterKey, secretKey)
+		err = store.Open()
+		if !errors.Is(err, ErrDatabaseUnrecognized) {
+			if err == nil {
+				_ = store.Close()
+			}
+			t.Fatalf("expected ErrDatabaseUnrecognized for foreign DB with hot journal, got %v", err)
+		}
+		assertSnapshotEqual(t, before, dirSnapshot(t, crashDir))
+	})
+
+	t.Run("init resolves symlink parent with dot-dot consistently and refuses existing file", func(t *testing.T) {
+		dir := t.TempDir()
+		existingPath := filepath.Join(dir, "store.db")
+		if err := os.WriteFile(existingPath, []byte("existing-data-do-not-overwrite"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		subTarget := filepath.Join(dir, "sub", "target")
+		if err := os.MkdirAll(subTarget, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(dir, "link")
+		if err := os.Symlink(subTarget, linkPath); err != nil {
+			t.Skipf("symlink not supported: %v", err)
+		}
+		existingBefore, err := os.ReadFile(existingPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Do not filepath.Join here because Go cleans ".." before Init sees the raw path.
+		rawPath := linkPath + string(filepath.Separator) + ".." + string(filepath.Separator) + "store.db"
+		store := NewSQLiteStorage(rawPath, masterKey, secretKey)
+		err = store.Init()
+		if !errors.Is(err, ErrDatabaseAlreadyExists) {
+			if err == nil {
+				_ = store.Close()
+			}
+			t.Fatalf("expected ErrDatabaseAlreadyExists for symlink dot-dot path, got %v", err)
+		}
+		existingAfter, err := os.ReadFile(existingPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(existingBefore, existingAfter) {
+			t.Fatal("Init modified existing store.db via symlink dot-dot path")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "sub", "store.db")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Init should not have created %s: err=%v", filepath.Join(dir, "sub", "store.db"), err)
 		}
 	})
 

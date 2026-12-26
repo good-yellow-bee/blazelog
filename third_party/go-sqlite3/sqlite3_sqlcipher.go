@@ -60,9 +60,7 @@ static int _sqlcipher_read_file_header(const char *path, void *buf, int nBuf, in
 	if (maxPath < 512) {
 		maxPath = 512;
 	}
-	// Allocate +2 bytes so the path is double-NUL-terminated (valid sqlite3_filename
-	// with an empty URI query list, as expected by unixOpen for SQLITE_OPEN_MAIN_DB).
-	char *fullPath = (char *)calloc(1, (size_t)maxPath + 2);
+	char *fullPath = (char *)calloc(1, (size_t)maxPath + 1);
 	if (fullPath == NULL) {
 		return SQLITE_NOMEM;
 	}
@@ -71,20 +69,27 @@ static int _sqlcipher_read_file_header(const char *path, void *buf, int nBuf, in
 		free(fullPath);
 		return rc;
 	}
+	// Construct a valid sqlite3_filename (with the 4-NUL header and trailing URI list
+	// layout expected by winOpen/unixOpen when SQLITE_OPEN_MAIN_DB is set).
+	sqlite3_filename zName = sqlite3_create_filename(fullPath, "", "", 0, NULL);
+	free(fullPath);
+	if (zName == NULL) {
+		return SQLITE_NOMEM;
+	}
 	sqlite3_file *pFile = (sqlite3_file *)calloc(1, (size_t)vfs->szOsFile);
 	if (pFile == NULL) {
-		free(fullPath);
+		sqlite3_free_filename(zName);
 		return SQLITE_NOMEM;
 	}
 	int flags = SQLITE_OPEN_MAIN_DB | SQLITE_OPEN_READONLY;
 	int outFlags = 0;
-	rc = vfs->xOpen(vfs, fullPath, pFile, flags, &outFlags);
+	rc = vfs->xOpen(vfs, zName, pFile, flags, &outFlags);
 	if (rc != SQLITE_OK) {
 		if (pFile->pMethods != NULL) {
 			pFile->pMethods->xClose(pFile);
 		}
 		free(pFile);
-		free(fullPath);
+		sqlite3_free_filename(zName);
 		return rc;
 	}
 	sqlite3_int64 fileSize = 0;
@@ -104,7 +109,7 @@ static int _sqlcipher_read_file_header(const char *path, void *buf, int nBuf, in
 	}
 	pFile->pMethods->xClose(pFile);
 	free(pFile);
-	free(fullPath);
+	sqlite3_free_filename(zName);
 	return rc;
 }
 */

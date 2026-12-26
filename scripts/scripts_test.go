@@ -255,6 +255,55 @@ exit 0
 			t.Errorf("setup.sh wrote .env despite volume inspect error: %v", statErr)
 		}
 	})
+
+	t.Run("custom database.path in server.yaml is passed to volume probe", func(t *testing.T) {
+		cases := []struct {
+			name string
+			yaml string
+			want string
+		}{
+			{
+				name: "block yaml",
+				yaml: "database:\n  path: \"/data/custom.sqlite\" # custom location\n",
+				want: "DB_PATH=/data/custom.sqlite",
+			},
+			{
+				name: "inline yaml",
+				yaml: "database: {path: '/data/inline.sqlite', other: true}\n",
+				want: "DB_PATH=/data/inline.sqlite",
+			},
+			{
+				name: "inline yaml without path falls back to default",
+				yaml: "database: {other: true}\n",
+				want: "DB_PATH=/data/blazelog.db",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+				write(t, filepath.Join(dir, "config", "server.yaml"), tc.yaml)
+				write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+				write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
+				log := filepath.Join(dir, "docker.log")
+				write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+echo "$*" >> `+log+`
+case "$1 $2" in
+"volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
+"run --rm") echo exists; exit 0 ;;
+esac
+exit 0
+`)
+				out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+				if err == nil {
+					t.Fatalf("setup.sh succeeded despite existing DB at custom path:\n%s", out)
+				}
+				if !strings.Contains(read(t, log), tc.want) {
+					t.Errorf("expected probe to receive %q, got:\n%s", tc.want, read(t, log))
+				}
+			})
+		}
+	})
 }
 
 // The backup commands of the guide archive the volumes of the project in use.

@@ -156,7 +156,7 @@ func probeCipherEngine(conn *sqlite3.SQLiteConn) engineProbe {
 	return p
 }
 
-func newSQLCipherConnector(dsn string, dbPath string, dbKey []byte, requireSchema bool) *sqlCipherConnector {
+func newSQLCipherConnector(dsn string, dbPath string, dbKey []byte, requireSchema bool, readOnly bool) *sqlCipherConnector {
 	connHolder := &sqlCipherConnector{
 		dsn:     dsn,
 		keyCopy: make([]byte, len(dbKey)),
@@ -216,6 +216,9 @@ func newSQLCipherConnector(dsn string, dbPath string, dbKey []byte, requireSchem
 			return nil
 		},
 		ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+			if readOnly {
+				return nil
+			}
 			if _, err := conn.Exec("PRAGMA query_only = OFF", nil); err != nil {
 				return fmt.Errorf("disable query_only: %w", err)
 			}
@@ -300,7 +303,7 @@ func sidecarPaths(path string) []string {
 	}
 }
 
-func buildSQLiteURI(path string, mode string) (string, error) {
+func resolveDBPath(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("database path is required")
 	}
@@ -311,10 +314,18 @@ func buildSQLiteURI(path string, mode string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve database path: %w", err)
 	}
-	slashed := filepath.ToSlash(absPath)
-	if strings.HasPrefix(slashed, "//") {
+	if strings.HasPrefix(filepath.ToSlash(absPath), "//") {
 		return "", fmt.Errorf("unsupported network database path %q: local filesystem path required", path)
 	}
+	return absPath, nil
+}
+
+func buildSQLiteURI(path string, mode string) (string, error) {
+	absPath, err := resolveDBPath(path)
+	if err != nil {
+		return "", err
+	}
+	slashed := filepath.ToSlash(absPath)
 	encoded := strings.ReplaceAll(slashed, "%", "%25")
 	encoded = strings.ReplaceAll(encoded, "?", "%3F")
 	encoded = strings.ReplaceAll(encoded, "#", "%23")
@@ -325,30 +336,30 @@ func buildSQLiteURI(path string, mode string) (string, error) {
 	return "file:" + encoded + "?mode=" + mode, nil
 }
 
-func inspectExistingDB(path string) error {
-	info, err := os.Lstat(path)
+func inspectExistingDB(absPath string) error {
+	info, err := os.Lstat(absPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			for _, side := range sidecarPaths(path) {
+			for _, side := range sidecarPaths(absPath) {
 				if _, serr := os.Lstat(side); serr == nil {
 					return fmt.Errorf("%w: %s exists without main database %s; refusing to start or modify files",
-						ErrDatabaseOrphanedSidecar, side, path)
+						ErrDatabaseOrphanedSidecar, side, absPath)
 				} else if !errors.Is(serr, os.ErrNotExist) {
 					return fmt.Errorf("stat sidecar %s: %w", side, serr)
 				}
 			}
 			return fmt.Errorf("%w: %s (initialize a new database explicitly with 'blazelog db init --db %s' or 'blazelog-server init-db')",
-				ErrDatabaseNotFound, path, path)
+				ErrDatabaseNotFound, absPath, absPath)
 		}
-		return fmt.Errorf("stat database %s: %w", path, err)
+		return fmt.Errorf("stat database %s: %w", absPath, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%w: %s is a symbolic link", ErrDatabaseUnrecognized, path)
+		return fmt.Errorf("%w: %s is a symbolic link", ErrDatabaseUnrecognized, absPath)
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: %s is not a regular file", ErrDatabaseUnrecognized, path)
+		return fmt.Errorf("%w: %s is not a regular file", ErrDatabaseUnrecognized, absPath)
 	}
-	for _, side := range sidecarPaths(path) {
+	for _, side := range sidecarPaths(absPath) {
 		sideInfo, serr := os.Lstat(side)
 		if errors.Is(serr, os.ErrNotExist) {
 			continue
@@ -364,24 +375,20 @@ func inspectExistingDB(path string) error {
 		}
 	}
 	if info.Size() == 0 {
-		return fmt.Errorf("%w: %s is 0 bytes; refusing to open or overwrite", ErrDatabaseEmpty, path)
+		return fmt.Errorf("%w: %s is 0 bytes; refusing to open or overwrite", ErrDatabaseEmpty, absPath)
 	}
 
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return fmt.Errorf("resolve database path %s: %w", path, err)
-	}
 	header, err := sqlite3.ReadFileHeader(absPath, len(sqlitePlainHeader))
 	if err != nil {
-		return fmt.Errorf("read database header %s: %w", path, err)
+		return fmt.Errorf("read database header %s: %w", absPath, err)
 	}
 	if len(header) == len(sqlitePlainHeader) && bytes.Equal(header, sqlitePlainHeader) {
 		return fmt.Errorf("%w at %s: automatic fallback is disabled; offline conversion is required before starting",
-			ErrDatabasePlaintext, path)
+			ErrDatabasePlaintext, absPath)
 	}
 	if info.Size() < sqlCipherPageSize {
 		return fmt.Errorf("%w at %s: file size %d bytes is smaller than a database page",
-			ErrDatabaseUnrecognized, path, info.Size())
+			ErrDatabaseUnrecognized, absPath, info.Size())
 	}
 	return nil
 }
@@ -441,10 +448,29 @@ func sanitizeKeyError(err error, keys ...[]byte) error {
 	return &redactedKeyError{msg: msg, matched: matched}
 }
 
-func (s *SQLiteStorage) openInternal(dsn string, requireSchema bool) error {
+func (s *SQLiteStorage) validateReadOnly(absPath string) error {
+	roDSN, err := buildSQLiteURI(absPath, "ro")
+	if err != nil {
+		return err
+	}
+	roDSN += "&immutable=1"
+	connector := newSQLCipherConnector(roDSN, absPath, s.dbKey, true, true)
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	err = db.PingContext(context.Background())
+	_ = db.Close()
+	connector.zeroKey()
+	if err != nil {
+		return sanitizeKeyError(fmt.Errorf("open database: %w", err), s.dbKey)
+	}
+	return nil
+}
+
+func (s *SQLiteStorage) openInternal(absPath string, dsn string, requireSchema bool) error {
 	ctx := context.Background()
 
-	connector := newSQLCipherConnector(dsn, s.path, s.dbKey, requireSchema)
+	connector := newSQLCipherConnector(dsn, absPath, s.dbKey, requireSchema, false)
 	db := sql.OpenDB(connector)
 
 	db.SetMaxOpenConns(1)
@@ -480,14 +506,25 @@ func (s *SQLiteStorage) Open() error {
 	if len(s.dbKey) == 0 {
 		return ErrDatabaseKeyRequired
 	}
-	dsn, err := buildSQLiteURI(s.path, "rw")
+	absPath, err := resolveDBPath(s.path)
 	if err != nil {
 		return err
 	}
-	if err := inspectExistingDB(s.path); err != nil {
+	dsn, err := buildSQLiteURI(absPath, "rw")
+	if err != nil {
 		return err
 	}
-	return s.openInternal(dsn, true)
+	if err := inspectExistingDB(absPath); err != nil {
+		return err
+	}
+	// If a rollback journal exists on disk, validate on a strictly read-only connection first
+	// so SQLite's pager never plays back a hot journal onto a rejected or foreign database.
+	if _, jerr := os.Lstat(absPath + "-journal"); jerr == nil {
+		if err := s.validateReadOnly(absPath); err != nil {
+			return err
+		}
+	}
+	return s.openInternal(absPath, dsn, true)
 }
 
 // Init explicitly initializes a new encrypted SQLite database into an empty location,
@@ -499,16 +536,20 @@ func (s *SQLiteStorage) Init() error {
 	if len(s.dbKey) == 0 {
 		return ErrDatabaseKeyRequired
 	}
-	dsn, err := buildSQLiteURI(s.path, "rw")
+	absPath, err := resolveDBPath(s.path)
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(s.path); err == nil {
-		return fmt.Errorf("%w: %s", ErrDatabaseAlreadyExists, s.path)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("stat database %s: %w", s.path, err)
+	dsn, err := buildSQLiteURI(absPath, "rw")
+	if err != nil {
+		return err
 	}
-	for _, side := range sidecarPaths(s.path) {
+	if _, err := os.Lstat(absPath); err == nil {
+		return fmt.Errorf("%w: %s", ErrDatabaseAlreadyExists, absPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat database %s: %w", absPath, err)
+	}
+	for _, side := range sidecarPaths(absPath) {
 		if _, err := os.Lstat(side); err == nil {
 			return fmt.Errorf("%w: %s exists at target location", ErrDatabaseOrphanedSidecar, side)
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -516,20 +557,20 @@ func (s *SQLiteStorage) Init() error {
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o750); err != nil {
 		return fmt.Errorf("create database directory: %w", err)
 	}
 
-	f, err := os.OpenFile(s.path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(absPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("%w: %s", ErrDatabaseAlreadyExists, s.path)
+			return fmt.Errorf("%w: %s", ErrDatabaseAlreadyExists, absPath)
 		}
-		return fmt.Errorf("create database file %s: %w", s.path, err)
+		return fmt.Errorf("create database file %s: %w", absPath, err)
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(s.path)
-		return fmt.Errorf("close new database file %s: %w", s.path, err)
+		_ = os.Remove(absPath)
+		return fmt.Errorf("close new database file %s: %w", absPath, err)
 	}
 
 	cleanupCreated := func(cause error) error {
@@ -537,7 +578,7 @@ func (s *SQLiteStorage) Init() error {
 		if cerr := s.closeDB(); cerr != nil {
 			errs = append(errs, fmt.Errorf("close failed database: %w", cerr))
 		}
-		for _, p := range append([]string{s.path}, sidecarPaths(s.path)...) {
+		for _, p := range append([]string{absPath}, sidecarPaths(absPath)...) {
 			if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				errs = append(errs, fmt.Errorf("remove %s: %w", p, rerr))
 			}
@@ -545,7 +586,7 @@ func (s *SQLiteStorage) Init() error {
 		return sanitizeKeyError(errors.Join(errs...), s.dbKey)
 	}
 
-	if err := s.openInternal(dsn, false); err != nil {
+	if err := s.openInternal(absPath, dsn, false); err != nil {
 		return cleanupCreated(fmt.Errorf("initialize database: %w", err))
 	}
 	if err := s.Migrate(); err != nil {
