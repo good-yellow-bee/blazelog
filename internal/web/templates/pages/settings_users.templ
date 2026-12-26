@@ -115,7 +115,7 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 			)
 		</div>
 
-		@UsersScript(user.ID, cspNonce)
+		@UsersScript(user.UserID, cspNonce)
 	}
 }
 
@@ -611,7 +611,10 @@ templ UsersScript(currentUserID string, cspNonce string) {
 						return;
 					}
 
-					const body = { email: this.editEmail, role: this.editRole };
+					// Only what was changed here, so a stale page does not undo another admin's change.
+					const body = {};
+					if (this.editEmail !== this.selectedUser.email) body.email = this.editEmail;
+					if (this.editRole !== this.selectedUser.role) body.role = this.editRole;
 					if (await this.submit('/api/v1/users/' + this.selectedUser.id, 'PUT', body)) {
 						this.showEditModal = false;
 						this.loadUsers();

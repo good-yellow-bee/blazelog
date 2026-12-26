@@ -238,3 +238,64 @@ func TestTailWaitsForNotificationsBeforeItExits(t *testing.T) {
 		t.Error("tail ended before the notification was sent")
 	}
 }
+
+func TestAnalyzeExportKeepsAnalyzedLogs(t *testing.T) {
+	line := accessLine("/a")
+	file := writeLog(t, line)
+	dir := filepath.Dir(file)
+	hard, soft := filepath.Join(dir, "hard"), filepath.Join(dir, "soft")
+	if err := os.Link(file, hard); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, soft); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{file, hard, soft} {
+		if _, err := runCLI(t, "analyze", filepath.Join(dir, "*.log"), "--export", "csv", "--export-to", target); err == nil {
+			t.Errorf("export to %s was accepted", target)
+		}
+		if data, err := os.ReadFile(file); err != nil || string(data) != line+"\n" {
+			t.Fatalf("the log was changed: %q, %v", data, err)
+		}
+	}
+}
+
+func TestAnalyzeExportReplacesAnotherFile(t *testing.T) {
+	file := writeLog(t, accessLine("/a"))
+	target := writeLog(t, "old report")
+	if _, err := runCLI(t, "analyze", file, "--export", "csv", "--export-to", target); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || !strings.HasPrefix(string(data), "# Summary") {
+		t.Errorf("no report was written: %q, %v", data, err)
+	}
+}
+
+func TestCertKeepsCertificateAuthority(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := runCLI(t, "ca", "init", "--output-dir", dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"server", "agent"} {
+		before := readCA(t, dir)
+		if _, err := runCLI(t, "cert", kind, "--ca-dir", dir, "--name", "ca", "--out", dir+"/."); err == nil {
+			t.Errorf("cert %s --name ca was accepted", kind)
+		}
+		if readCA(t, dir) != before {
+			t.Fatalf("cert %s changed the CA", kind)
+		}
+	}
+}
+
+func readCA(t *testing.T, dir string) string {
+	t.Helper()
+	var all []byte
+	for _, name := range []string{"ca.crt", "ca.key"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, data...)
+	}
+	return string(all)
+}

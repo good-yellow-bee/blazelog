@@ -11,6 +11,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/position"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -59,15 +60,58 @@ func ToProtoLogEntry(entry *models.LogEntry) *blazelogv1.LogEntry {
 	return protoEntry
 }
 
-// marshalEntry encodes an entry, without its fields if they make it too large.
+// marshalEntry encodes an entry, without its fields if they make it too large or
+// nest it too deeply.
 func marshalEntry(entry *blazelogv1.LogEntry) ([]byte, error) {
 	data, err := proto.Marshal(entry)
-	if err != nil || len(data) <= maxEntryBytes || entry.Fields == nil {
-		return data, err
+	if err != nil {
+		return nil, err
 	}
-	log.Printf("[agent] warning: left out the fields of an entry from %s, its %d bytes are over the limit of %d", entry.Source, len(data), maxEntryBytes)
-	entry.Fields = nil
-	return proto.Marshal(entry)
+	if len(data) > maxEntryBytes && entry.Fields != nil {
+		log.Printf("[agent] warning: left out the fields of an entry from %s, its %d bytes are over the limit of %d", entry.Source, len(data), maxEntryBytes)
+		entry.Fields = nil
+		return proto.Marshal(entry)
+	}
+	return fitDepth(data), nil
+}
+
+// maxEntryDepth bounds the nesting of an encoded entry: about 1000 objects or 1500
+// arrays. The server decodes at most 10000 levels and ends the stream above that.
+const maxEntryDepth = 3000
+
+var fieldsNumber = (&blazelogv1.LogEntry{}).ProtoReflect().Descriptor().Fields().ByName("fields").Number()
+
+// fitDepth returns an encoded entry without its fields if they are nested too deeply,
+// with everything else as it was.
+func fitDepth(data []byte) []byte {
+	// A level takes at least two bytes, so a short entry is not looked into.
+	if len(data) < 2*maxEntryDepth {
+		return data
+	}
+	kept := make([]byte, 0, len(data))
+	for rest := data; len(rest) > 0; {
+		number, _, n := protowire.ConsumeField(rest)
+		if n < 0 {
+			return data // not an entry: the server says what is wrong with it
+		}
+		if number != fieldsNumber {
+			kept = append(kept, rest[:n]...)
+		}
+		rest = rest[n:]
+	}
+	if len(data)-len(kept) < 2*maxEntryDepth {
+		return data // long texts, small fields
+	}
+	entry := &blazelogv1.LogEntry{}
+	cause := proto.UnmarshalOptions{RecursionLimit: maxEntryDepth}.Unmarshal(data, entry)
+	if cause == nil {
+		return data
+	}
+	if err := proto.Unmarshal(kept, entry); err != nil {
+		return data
+	}
+	log.Printf("[agent] warning: left out the fields of an entry from %s: %v", entry.Source, cause)
+	return kept
 }
 
 // The server cuts message and raw to these lengths. Together with the limit on

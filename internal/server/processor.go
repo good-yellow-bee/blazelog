@@ -4,6 +4,7 @@ package server
 import (
 	"errors"
 	"log"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -63,7 +64,7 @@ func truncateString(s string, maxLen int) string {
 	for maxLen > 0 && !utf8.RuneStart(s[maxLen]) {
 		maxLen--
 	}
-	return s[:maxLen]
+	return strings.Clone(s[:maxLen])
 }
 
 // The years a stored timestamp may have.

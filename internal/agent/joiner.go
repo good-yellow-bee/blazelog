@@ -44,6 +44,8 @@ type openEntry struct {
 	bytes  int
 	cut    int64
 	last   tailer.Line
+	// starts tells whether a line begins the next entry; set with the second line.
+	starts func(line string) bool
 }
 
 type joined struct {
@@ -75,11 +77,7 @@ func (j *joiner) add(line *tailer.Line) []joined {
 		shorter.Cut += int64(len(text) - len(kept))
 		text, line = kept, &shorter
 	}
-	first := ""
-	if open != nil {
-		first = open.lines[0]
-	}
-	starts := text != "" && j.multi != nil && parser.StartsEntry(j.multi, first, text)
+	starts := text != "" && j.multi != nil && j.startsEntry(open, text)
 	if open == nil && !starts {
 		if text == "" && line.Cut == 0 {
 			return nil
@@ -97,6 +95,16 @@ func (j *joiner) add(line *tailer.Line) []joined {
 	}
 	open.add(text, line)
 	return done
+}
+
+func (j *joiner) startsEntry(open *openEntry, text string) bool {
+	if open == nil {
+		return parser.StartsEntry(j.multi, "", text)
+	}
+	if open.starts == nil {
+		open.starts = parser.StartsAfter(j.multi, open.lines[0])
+	}
+	return open.starts(text)
 }
 
 // add appends a line, as long as the entry has room.

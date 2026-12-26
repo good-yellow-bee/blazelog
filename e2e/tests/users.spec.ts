@@ -143,3 +143,23 @@ test.describe('Users Settings', () => {
     await expect(dialog.getByRole('alert')).toHaveText('You are not allowed to do this.');
   });
 });
+
+test('a stale users page keeps the role another admin set', async ({ page, request, loginAs }) => {
+  await loginAs('admin');
+  const username = `e2e_stale_${Date.now()}`;
+  const user = await api(request, 'POST', '/users', {
+    username, email: `${username}@example.test`, password: 'StrongPass123!', role: 'operator',
+  });
+  await page.goto('/settings/users');
+  const row = page.locator('#users-tbody tr', { hasText: username });
+  await expect(row).toContainText('operator');
+  await api(request, 'PUT', `/users/${user.id}`, { role: 'viewer' });
+
+  await row.getByRole('button', { name: 'Edit' }).click();
+  const dialog = modalByTitle(page, 'Edit User');
+  await dialog.getByLabel('Email').fill(`${username}@other.test`);
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(row).toContainText(`${username}@other.test`);
+  expect((await api(request, 'GET', `/users/${user.id}`)).role).toBe('viewer');
+  await api(request, 'DELETE', `/users/${user.id}`);
+});

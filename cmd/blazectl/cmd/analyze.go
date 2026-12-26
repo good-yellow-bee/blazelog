@@ -3,9 +3,12 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"syscall"
 	"text/tabwriter"
@@ -80,6 +83,19 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid --to: %w", err)
 	}
 
+	// The identities stay valid if a log is rotated during the analysis.
+	var inputs []os.FileInfo
+	if analyzeExport != "" && analyzeExportTo != "" {
+		for _, path := range batch.ExpandGlobs(args) {
+			if info, err := os.Stat(path); err == nil {
+				inputs = append(inputs, info)
+			}
+		}
+		if err := keepInputs(analyzeExportTo, inputs); err != nil {
+			return err
+		}
+	}
+
 	// Create analyzer options
 	opts := &batch.AnalyzerOptions{
 		Workers:    analyzeWorkers,
@@ -122,9 +138,9 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 
 		var writer = os.Stdout
 		if analyzeExportTo != "" {
-			file, err := os.Create(analyzeExportTo)
+			file, err := createExport(analyzeExportTo, inputs)
 			if err != nil {
-				return fmt.Errorf("create export file: %w", err)
+				return err
 			}
 			defer file.Close()
 			writer = file
@@ -136,6 +152,9 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 		}
 
 		if analyzeExportTo != "" {
+			if err := writer.Close(); err != nil {
+				return fmt.Errorf("export: %w", err)
+			}
 			PrintVerbose("Report exported to %s", analyzeExportTo)
 		}
 		return nil
@@ -143,6 +162,45 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 
 	// Output report based on format
 	outputReport(report)
+	return nil
+}
+
+// createExport is os.Create that checks the opened file before emptying it.
+func createExport(target string, inputs []os.FileInfo) (*os.File, error) {
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE, 0o666)
+	if err != nil {
+		return nil, fmt.Errorf("create export file: %w", err)
+	}
+	info, err := file.Stat()
+	if err == nil && isInput(info, inputs) {
+		err = fmt.Errorf("export file %s is one of the files to analyze", target)
+	}
+	if err == nil && info.Mode().IsRegular() {
+		err = file.Truncate(0)
+	}
+	if err != nil {
+		file.Close()
+		return nil, fmt.Errorf("create export file: %w", err)
+	}
+	return file, nil
+}
+
+func isInput(info os.FileInfo, inputs []os.FileInfo) bool {
+	return slices.ContainsFunc(inputs, func(input os.FileInfo) bool { return os.SameFile(info, input) })
+}
+
+// keepInputs refuses an export target that is one of the files to analyze.
+func keepInputs(target string, inputs []os.FileInfo) error {
+	targetInfo, err := os.Stat(target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check export file: %w", err)
+	}
+	if isInput(targetInfo, inputs) {
+		return fmt.Errorf("export file %s is one of the files to analyze", target)
+	}
 	return nil
 }
 
