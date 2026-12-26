@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 )
 
 // autoParser picks the parser for each entry by its first line.
@@ -48,33 +49,43 @@ func (p *autoParser) ParseWithContext(ctx context.Context, line string) (*models
 	return nil, rejected
 }
 
-// MaskSignIn asks the format that reads the line, then the others that match it, until one finds the name.
-func (p *autoParser) MaskSignIn(entry *models.LogEntry, line, with string) {
+// MaskSignIn asks the format that reads the line, then the others that match it, until one
+// finds the name. The values to hide are those of every format that matches the line, also
+// only before it was cut.
+func (p *autoParser) MaskSignIn(entry *models.LogEntry, text, whole string) *NamedValues {
+	line := entry.Raw
 	first, _, _ := strings.Cut(line, "\n")
-	raw := entry.Raw
-	// First the one that reads it: another may match the line and reject its time.
+	var matching, naming []match
 	for _, member := range p.parsers {
-		m, ok := member.(SignInMasker)
-		if !ok || !member.CanParse(first) {
+		custom, ok := member.(*CustomParser)
+		if !ok {
 			continue
 		}
-		if _, err := member.Parse(first); err == nil {
-			m.MaskSignIn(entry, line, with)
-			break
+		m := custom.match(first)
+		if m.loc != nil || custom.config.JSONMode && custom.CanParse(first) {
+			matching = append(matching, m)
+			naming = append(naming, m)
+		} else if whole != first && custom.CanParse(whole) {
+			naming = append(naming, m)
 		}
 	}
-	if entry.Raw != raw {
-		return
-	}
-	for _, member := range p.parsers {
-		// CanParse of a format does not say that it parses the line.
-		if m, ok := member.(SignInMasker); ok && member.CanParse(first) {
-			m.MaskSignIn(entry, line, with)
-			if entry.Raw != raw {
-				return
+	named := findNamed(entry, text, whole, naming)
+	if len(matching) > 1 {
+		// First the one that reads it: another may match the line and reject its time.
+		for _, m := range matching {
+			if m.reads(first) {
+				m.maskSignIn(entry, line, privacy.Name)
+				break
 			}
 		}
 	}
+	for _, m := range matching {
+		if entry.Raw != line {
+			break
+		}
+		m.maskSignIn(entry, line, privacy.Name)
+	}
+	return named
 }
 
 // Name returns the parser name.
