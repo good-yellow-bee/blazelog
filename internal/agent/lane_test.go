@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
+	"github.com/good-yellow-bee/blazelog/internal/models"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -398,5 +399,47 @@ func TestSortEntries_KeepsWhatCannotMove(t *testing.T) {
 	defer closeLanes(agent.lanes)
 	if n := agent.lanes[1].buffer.Len(); n != 5 {
 		t.Errorf("%d entries of shop-b after the next start, want 5", n)
+	}
+}
+
+func TestOpenLane_QueueCapacity(t *testing.T) {
+	dir := t.TempDir()
+	l, err := openLane("shop", dir, buffer.Config{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.buffer.Close()
+	if got := cap(l.entries); got != laneQueueSize {
+		t.Fatalf("lane queue cap = %d, want %d", got, laneQueueSize)
+	}
+}
+
+func BenchmarkLaneThroughput(b *testing.B) {
+	dir := b.TempDir()
+	l, err := openLane("bench", dir, buffer.Config{Dir: dir, MaxSize: 256 * 1024 * 1024})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer l.buffer.Close()
+
+	entry := &models.LogEntry{
+		Source:  "app",
+		Message: "benchmark log message for lane queue throughput",
+		Raw:     "benchmark log message for lane queue throughput",
+	}
+	const batch = 10000
+	b.ResetTimer()
+	for range b.N {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for range batch {
+				<-l.entries
+			}
+		}()
+		for range batch {
+			l.entries <- entry
+		}
+		<-done
 	}
 }

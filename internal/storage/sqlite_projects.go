@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
@@ -69,6 +70,26 @@ func (r *sqliteProjectRepo) GetByName(ctx context.Context, name string) (*models
 	}
 	project.Description = description.String
 	return project, nil
+}
+
+func (r *sqliteProjectRepo) UpdateFields(ctx context.Context, id, name string, description *string, updatedAt time.Time) error {
+	query := `
+		UPDATE projects SET name = COALESCE(NULLIF(?, ''), name),
+			description = COALESCE(?, description), updated_at = ?
+		WHERE id = ?
+	`
+	result, err := r.db.ExecContext(ctx, query, name, description, updatedAt, id)
+	if err != nil {
+		return fmt.Errorf("update project: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update project: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("project not found: %s", id)
+	}
+	return nil
 }
 
 func (r *sqliteProjectRepo) Update(ctx context.Context, project *models.Project) error {

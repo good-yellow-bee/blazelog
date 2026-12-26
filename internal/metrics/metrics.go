@@ -151,13 +151,13 @@ var (
 		},
 	)
 
-	// BufferInsertedTotal counts successfully inserted entries.
+	// BufferInsertedTotal counts entries processed by successful flushes, repeated ones included.
 	BufferInsertedTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Subsystem: "buffer",
 			Name:      "inserted_total",
-			Help:      "Total entries inserted to storage",
+			Help:      "Total entries processed by successful buffer flushes (repeated ones included)",
 		},
 	)
 

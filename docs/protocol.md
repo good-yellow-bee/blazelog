@@ -50,7 +50,6 @@ Core log data structure:
 | fields | Struct | Structured data (status code, request path, etc.) |
 | labels | map | Key-value metadata |
 | file_path | string | Source file path |
-| line_number | int64 | Line number in source |
 | id | string | UUID made by the agent, the same each time the entry is sent |
 
 The server cuts `message` at 64 KiB, `raw` at 128 KiB, `source` at 512 bytes and `file_path` at 1024 bytes.

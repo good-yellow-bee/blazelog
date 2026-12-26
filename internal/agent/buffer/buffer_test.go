@@ -545,3 +545,623 @@ func TestDiskBuffer_Closed(t *testing.T) {
 		t.Errorf("second Close: %v", err)
 	}
 }
+
+func TestDiskBuffer_KeepNoteShrinksAndSurvivesReopen(t *testing.T) {
+	cfg := Config{Dir: t.TempDir()}
+	b := open(t, cfg)
+	big := make([][]byte, 20)
+	for i := range big {
+		big[i] = []byte(strings.Repeat("x", 2048))
+	}
+	if err := b.Write(big, []byte("pos-100")); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	beforeInfo, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.KeepNote([]byte("pos-100"))
+	batch, err := b.Next(100, 1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Entries) != 20 {
+		t.Fatalf("got %d entries, want 20", len(batch.Entries))
+	}
+	if err := b.Ack(batch); err != nil {
+		t.Fatal(err)
+	}
+	if b.Len() != 0 {
+		t.Fatalf("Len = %d, want 0", b.Len())
+	}
+	afterInfo, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Size() >= beforeInfo.Size()/2 || afterInfo.Size() > 256 {
+		t.Fatalf("buffer file did not shrink: before=%d after=%d", beforeInfo.Size(), afterInfo.Size())
+	}
+
+	b = reopen(t, b)
+	if b.Len() != 0 {
+		t.Fatalf("reopened Len = %d, want 0", b.Len())
+	}
+	if got := string(bytes.Join(b.Notes(), []byte(","))); got != "pos-100" {
+		t.Fatalf("reopened Notes = %q, want %q", got, "pos-100")
+	}
+
+	if err := b.ClearKeepNote(); err != nil {
+		t.Fatal(err)
+	}
+	resetInfo, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resetInfo.Size() != headerSize {
+		t.Fatalf("after ClearKeepNote size = %d, want %d", resetInfo.Size(), headerSize)
+	}
+	b = reopen(t, b)
+	if notes := b.Notes(); len(notes) != 0 {
+		t.Fatalf("reopened after ClearKeepNote got notes %q, want none", notes)
+	}
+}
+
+func TestDiskBuffer_KeepNoteSmallWriteAndPartialAck(t *testing.T) {
+	// Small single entry shorter than its note: final Ack must still persist ack and keep note.
+	b := open(t, Config{Dir: t.TempDir()})
+	note := []byte(strings.Repeat("n", 200))
+	if err := b.Write([][]byte{[]byte("tiny")}, note); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	b.KeepNote(note)
+	batch, err := b.Next(10, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Ack(batch); err != nil {
+		t.Fatal(err)
+	}
+	b = reopen(t, b)
+	if b.Len() != 0 {
+		t.Fatalf("small write reopened Len = %d, want 0", b.Len())
+	}
+	if got := string(bytes.Join(b.Notes(), []byte(","))); got != string(note) {
+		t.Fatalf("small write reopened Notes len = %d, want %d", len(got), len(note))
+	}
+
+	// Two separate writes with distinct notes: partial ack of write 1 must keep both notes on reopen.
+	b2 := open(t, Config{Dir: t.TempDir()})
+	if err := b2.Write([][]byte{[]byte("entry-a")}, []byte("note-a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := b2.Write([][]byte{[]byte("entry-b")}, []byte("note-b")); err != nil {
+		t.Fatal(err)
+	}
+	b2.Release()
+	b2.KeepNote([]byte("note-a+b"))
+	batch1, err := b2.Next(1, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b2.Ack(batch1); err != nil {
+		t.Fatal(err)
+	}
+	b2 = reopen(t, b2)
+	if got := string(bytes.Join(b2.Notes(), []byte(","))); got != "note-a,note-b" {
+		t.Fatalf("partial ack reopened Notes = %q, want %q", got, "note-a,note-b")
+	}
+
+	// Small first write followed by a large second write: acknowledging both must shrink the file and leave zero entries.
+	b3 := open(t, Config{Dir: t.TempDir()})
+	if err := b3.Write([][]byte{[]byte("tiny")}, note); err != nil {
+		t.Fatal(err)
+	}
+	big := make([][]byte, 20)
+	for i := range big {
+		big[i] = []byte(strings.Repeat("y", 2048))
+	}
+	if err := b3.Write(big, []byte("note-big")); err != nil {
+		t.Fatal(err)
+	}
+	b3.Release()
+	beforeInfo, err := os.Stat(b3.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b3.KeepNote(note)
+	batch3, err := b3.Next(100, 1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b3.Ack(batch3); err != nil {
+		t.Fatal(err)
+	}
+	afterInfo, err := os.Stat(b3.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Size() >= beforeInfo.Size()/2 {
+		t.Fatalf("multi-write buffer did not shrink: before=%d after=%d", beforeInfo.Size(), afterInfo.Size())
+	}
+	b3 = reopen(t, b3)
+	if b3.Len() != 0 {
+		t.Fatalf("multi-write reopened Len = %d, want 0", b3.Len())
+	}
+	if got := string(bytes.Join(b3.Notes(), []byte(","))); got != string(note) {
+		t.Fatalf("multi-write reopened Notes len = %d, want %d", len(got), len(note))
+	}
+}
+
+func TestDiskBuffer_FailedCompactBoundsPhysicalFile(t *testing.T) {
+	const maxSize = 8 * 1024 * 1024
+	b := open(t, Config{Dir: t.TempDir(), MaxSize: maxSize})
+	payload := []byte(strings.Repeat("a", 1024*1024))
+	for range 5 {
+		if err := b.Write([][]byte{payload}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Release()
+	if err := os.Mkdir(b.path+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(b.path + ".tmp") })
+
+	hitFull := false
+	for range 60 {
+		err := b.Write([][]byte{payload}, nil)
+		if errors.Is(err, ErrBufferFull) {
+			hitFull = true
+			break
+		}
+		if err != nil {
+			t.Fatalf("unexpected Write error: %v", err)
+		}
+		b.Release()
+		batch, err := b.Next(1, 2*1024*1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = b.Ack(batch)
+	}
+	if !hitFull {
+		info, _ := os.Stat(b.path)
+		t.Fatalf("Write never returned ErrBufferFull while compaction failed (physical size=%d, logical=%d)", info.Size(), b.Size())
+	}
+	info, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limit := int64(2*maxSize + 2*compactMin); info.Size() > limit {
+		t.Fatalf("physical size %d exceeded limit %d", info.Size(), limit)
+	}
+}
+
+func TestDiskBuffer_ShrinkToNoteCrashAtEveryStep(t *testing.T) {
+	type diskOp struct {
+		truncate bool
+		off      int64
+		data     []byte
+		size     int64
+	}
+
+	note1 := []byte("pos-a:" + strings.Repeat("a", 120))
+	note2 := []byte("pos-b:" + strings.Repeat("b", 120))
+	combined := append(append([]byte(nil), note1...), append([]byte("|"), note2...)...)
+	bigEntries := func(n int) [][]byte {
+		entries := make([][]byte, n)
+		for i := range entries {
+			entries[i] = []byte(strings.Repeat("y", 2048))
+		}
+		return entries
+	}
+
+	cases := []struct {
+		name       string
+		setup      func(t *testing.T, b *DiskBuffer)
+		keepNotes  [][]byte
+		partialAck bool
+		wantTokens []string
+	}{
+		{
+			name: "non_overlapping",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				if err := b.Write(bigEntries(10), note1); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keepNotes:  [][]byte{note1},
+			wantTokens: []string{string(note1)},
+		},
+		{
+			name: "overlapping_after_partial_ack",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Write(bigEntries(20), note2); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keepNotes:  [][]byte{combined},
+			partialAck: true,
+			wantTokens: []string{string(note1), string(note2)},
+		},
+		{
+			name: "overlapping_single_ack",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Write(bigEntries(20), note2); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keepNotes:  [][]byte{combined},
+			wantTokens: []string{string(note1), string(note2)},
+		},
+		{
+			name: "small_file_larger_kept_note",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				if err := b.Write([][]byte{[]byte("x")}, note1); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keepNotes:  [][]byte{combined},
+			wantTokens: []string{string(note1)},
+		},
+		{
+			name: "file_end_inside_kept_end_plus_4",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				// fileEnd = headerSize + (8 + 2) + (8 + len(note1)) = keptEnd + 2 (between keptEnd and keptEnd+4).
+				if err := b.Write([][]byte{[]byte("ab")}, note1); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keepNotes:  [][]byte{append(append([]byte(nil), note1...), []byte("01234567")...)},
+			wantTokens: []string{string(note1)},
+		},
+		{
+			name: "multi_note_overlapping",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Write(bigEntries(20), note2); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keepNotes:  [][]byte{note1, note2},
+			partialAck: true,
+			wantTokens: []string{string(note1), string(note2)},
+		},
+		{
+			name: "trailing_noteless_space_reused_in_place",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Write(bigEntries(10), nil); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keepNotes:  [][]byte{combined},
+			wantTokens: []string{string(note1)},
+		},
+	}
+
+	assertRecovers := func(t *testing.T, label string, raw []byte, wantTokens []string) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "buffer.dat"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := NewDiskBuffer(Config{Dir: dir})
+		if err != nil {
+			t.Fatalf("%s: NewDiskBuffer failed: %v", label, err)
+		}
+		defer reopened.Close()
+		joined := string(bytes.Join(reopened.Notes(), []byte("\n")))
+		for _, tok := range wantTokens {
+			if !strings.Contains(joined, tok) {
+				t.Fatalf("%s: reopened notes missing %q (got len=%d, damaged=%d, entries=%d)", label, tok[:min(len(tok), 24)], len(joined), reopened.Damaged(), reopened.Len())
+			}
+		}
+	}
+
+	applyWrite := func(base []byte, off int64, data []byte) []byte {
+		end := int(off) + len(data)
+		out := make([]byte, max(len(base), end))
+		copy(out, base)
+		copy(out[off:], data)
+		return out
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := open(t, Config{Dir: t.TempDir()})
+			tc.setup(t, b)
+			b.Release()
+			if err := b.KeepNotes(tc.keepNotes); err != nil {
+				t.Fatal(err)
+			}
+			if tc.partialAck {
+				batch1, err := b.Next(1, 1024)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Ack(batch1); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Sync(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			preShrink, err := os.ReadFile(b.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var ops []diskOp
+			b.onShrinkWrite = func(off int64, data []byte) {
+				ops = append(ops, diskOp{off: off, data: append([]byte(nil), data...)})
+			}
+			b.onShrinkTruncate = func(size int64) {
+				ops = append(ops, diskOp{truncate: true, size: size})
+			}
+
+			for b.Len() > 0 {
+				batch, err := b.Next(100, 1024*1024)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Ack(batch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(ops) == 0 {
+				t.Fatalf("expected shrinkToNote to perform disk operations")
+			}
+
+			if tc.name == "trailing_noteless_space_reused_in_place" {
+				for i, op := range ops {
+					if !op.truncate && op.off+int64(len(op.data)) > int64(len(preShrink)) {
+						t.Fatalf("step %d extended file past %d (off=%d len=%d)", i, len(preShrink), op.off, len(op.data))
+					}
+				}
+			}
+
+			// Replay each recorded write (complete and torn prefixes) and truncate.
+			state := append([]byte(nil), preShrink...)
+			assertRecovers(t, "before_shrink", state, tc.wantTokens)
+			for i, op := range ops {
+				if op.truncate {
+					if int(op.size) < len(state) {
+						state = append([]byte(nil), state[:op.size]...)
+					}
+					assertRecovers(t, fmt.Sprintf("step_%d_truncate_%d", i, op.size), state, tc.wantTokens)
+					continue
+				}
+				seenLens := make(map[int]bool)
+				for _, tornLen := range []int{1, 4, 8, 12, 16, len(op.data) / 4, len(op.data) / 2, len(op.data) - 1} {
+					if tornLen <= 0 || tornLen >= len(op.data) || seenLens[tornLen] {
+						continue
+					}
+					seenLens[tornLen] = true
+					torn := applyWrite(state, op.off, op.data[:tornLen])
+					assertRecovers(t, fmt.Sprintf("step_%d_torn_%d_of_%d_at_%d", i, tornLen, len(op.data), op.off), torn, tc.wantTokens)
+				}
+				state = applyWrite(state, op.off, op.data)
+				assertRecovers(t, fmt.Sprintf("step_%d_write_%d_at_%d", i, len(op.data), op.off), state, tc.wantTokens)
+			}
+
+			// Verify final shrunk buffer contains exact kept notes and zero entries.
+			finalBuf := reopen(t, b)
+			if finalBuf.Len() != 0 {
+				t.Fatalf("final reopened Len = %d, want 0", finalBuf.Len())
+			}
+			gotNotes := finalBuf.Notes()
+			if len(gotNotes) != len(tc.keepNotes) {
+				t.Fatalf("final reopened notes count = %d, want %d", len(gotNotes), len(tc.keepNotes))
+			}
+			for i := range tc.keepNotes {
+				if !bytes.Equal(gotNotes[i], tc.keepNotes[i]) {
+					t.Fatalf("final reopened note[%d] mismatch", i)
+				}
+			}
+		})
+	}
+}
+
+func TestDiskBuffer_KeepNotesFinishesShrinkAfterBackupHeaderCrash(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	note1 := []byte(strings.Repeat("a", 120))
+	note2 := []byte(strings.Repeat("b", 120))
+	if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+		t.Fatal(err)
+	}
+	big := make([][]byte, 20)
+	for i := range big {
+		big[i] = []byte(strings.Repeat("y", 2048))
+	}
+	if err := b.Write(big, note2); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	combined := append(append([]byte(nil), note1...), note2...)
+	if err := b.KeepNotes([][]byte{combined}); err != nil {
+		t.Fatal(err)
+	}
+
+	preShrink, err := os.ReadFile(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type diskOp struct {
+		off  int64
+		data []byte
+	}
+	var writes []diskOp
+	b.onShrinkWrite = func(off int64, data []byte) {
+		writes = append(writes, diskOp{off: off, data: append([]byte(nil), data...)})
+	}
+	batch, err := b.Next(100, 1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Ack(batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(writes) < 2 {
+		t.Fatalf("expected backup stage writes, got %d", len(writes))
+	}
+
+	// Reconstruct state right after writing backup note and switching header to backupOff.
+	crashed := append([]byte(nil), preShrink...)
+	for _, w := range writes[:2] {
+		end := int(w.off) + len(w.data)
+		if end > len(crashed) {
+			grown := make([]byte, end)
+			copy(grown, crashed)
+			crashed = grown
+		}
+		copy(crashed[w.off:], w.data)
+	}
+
+	crashDir := t.TempDir()
+	crashPath := filepath.Join(crashDir, "buffer.dat")
+	if err := os.WriteFile(crashPath, crashed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	recovered := open(t, Config{Dir: crashDir})
+	if recovered.Len() != 0 {
+		t.Fatalf("recovered Len = %d, want 0", recovered.Len())
+	}
+	notes := recovered.Notes()
+	if len(notes) != 1 || !bytes.Equal(notes[0], combined) {
+		t.Fatalf("recovered Notes mismatch: got %d notes", len(notes))
+	}
+	// Calling KeepNotes + Shrink on the already-drained buffer finishes shrinking it.
+	if err := recovered.KeepNotes(notes); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.Shrink(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(crashPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSize := int64(headerSize + recordHeaderSize + len(combined))
+	if info.Size() != wantSize {
+		t.Fatalf("after recovery Shrink size = %d, want %d", info.Size(), wantSize)
+	}
+	again := reopen(t, recovered)
+	againNotes := again.Notes()
+	if len(againNotes) != 1 || !bytes.Equal(againNotes[0], combined) {
+		t.Fatalf("reopened after recovery shrink lost notes")
+	}
+
+	// Reopened already-shrunk buffer with matching notes must do zero disk writes on Shrink.
+	writeCount := 0
+	again.onShrinkWrite = func(int64, []byte) { writeCount++ }
+	if err := again.KeepNotes(againNotes); err != nil {
+		t.Fatal(err)
+	}
+	if err := again.Shrink(); err != nil {
+		t.Fatal(err)
+	}
+	if writeCount != 0 {
+		t.Fatalf("Shrink on already-shrunk buffer performed %d writes, want 0", writeCount)
+	}
+}
+
+func TestDiskBuffer_AdvanceFirstNoteAvoidsBackupGrowth(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	note1 := []byte(strings.Repeat("a", 120))
+	note2 := []byte(strings.Repeat("b", 120))
+	if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+		t.Fatal(err)
+	}
+	big := make([][]byte, 10)
+	for i := range big {
+		big[i] = []byte(strings.Repeat("y", 2048))
+	}
+	if err := b.Write(big, note2); err != nil {
+		t.Fatal(err)
+	}
+	b = reopen(t, b)
+	notes := b.Notes()
+	if len(notes) != 2 {
+		t.Fatalf("Notes() = %d, want 2", len(notes))
+	}
+	b.AdvanceFirstNote(1)
+	if err := b.KeepNotes([][]byte{note2}); err != nil {
+		t.Fatal(err)
+	}
+	preInfo, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.onShrinkWrite = func(off int64, data []byte) {
+		if off+int64(len(data)) > preInfo.Size() {
+			t.Errorf("shrink extended file past %d (off=%d len=%d)", preInfo.Size(), off, len(data))
+		}
+	}
+	batch, err := b.Next(100, 1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Ack(batch); err != nil {
+		t.Fatal(err)
+	}
+	reopened := reopen(t, b)
+	if got := reopened.Notes(); len(got) != 1 || !bytes.Equal(got[0], note2) {
+		t.Fatalf("reopened Notes mismatch after AdvanceFirstNote shrink")
+	}
+}
+
+func TestDiskBuffer_KeepNotesRejectsAndPreservesOnOversizedNote(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir(), MaxSize: 128 * 1024 * 1024})
+	big := make([][]byte, 70)
+	for i := range big {
+		big[i] = bytes.Repeat([]byte("x"), 1024*1024)
+	}
+	if err := b.Write(big[:35], []byte("note-1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Write(big[35:], []byte("note-2")); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+
+	oversized := bytes.Repeat([]byte("n"), maxRecordSize+1)
+	if err := b.KeepNotes([][]byte{oversized}); err == nil {
+		t.Fatalf("KeepNotes accepted oversized note of %d bytes, want error", len(oversized))
+	}
+
+	// Even if KeepNote receives an oversized note, shrinkToNote must reject it
+	// without overwriting or losing the original valid notes on disk.
+	b.KeepNote(oversized)
+	var ackErr error
+	for b.Len() > 0 {
+		batch, err := b.Next(100, 128*1024*1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ackErr = b.Ack(batch)
+	}
+	if ackErr == nil {
+		t.Fatalf("Ack succeeded with oversized KeepNote, want error")
+	}
+
+	reopened := reopen(t, b)
+	got := string(bytes.Join(reopened.Notes(), []byte(",")))
+	if got != "note-1,note-2" {
+		t.Fatalf("reopened Notes = %q, want %q", got, "note-1,note-2")
+	}
+}

@@ -1477,7 +1477,7 @@ func scanPersonalValue(text string, start int, ph string) (int, string) {
 	if rest[0] == '[' || rest[0] == '{' {
 		return blockEnd(text, start), ""
 	}
-	if strings.HasPrefix(strings.ToLower(rest), "array") {
+	if len(rest) >= 5 && strings.EqualFold(rest[:5], "array") {
 		afterArr := strings.TrimLeft(rest[5:], " \t")
 		if strings.HasPrefix(afterArr, "(") {
 			openParen := start + len(rest) - len(afterArr)
@@ -1689,11 +1689,12 @@ func maskPolishPostcodes(text string) string {
 	}
 	var b strings.Builder
 	cursor := 0
+	blankTail := len(strings.TrimRightFunc(text, unicode.IsSpace))
 	for _, loc := range locs {
 		matched := text[loc[0]:loc[1]]
 		hasTown := len(matched) > 6
 		afterAddr := loc[0] >= len(Address+", ") && text[loc[0]-len(Address+", "):loc[0]] == Address+", "
-		atEnd := strings.TrimSpace(text[loc[1]:]) == ""
+		atEnd := loc[1] >= blankTail
 
 		if !hasTown && !afterAddr && !atEnd {
 			continue

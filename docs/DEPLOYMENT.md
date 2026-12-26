@@ -73,7 +73,7 @@ Every agent has a key of its own and one or more projects. The server stores its
 
 **Several shops with one agent:** give the agent all their projects and set `project_id` for each source in `agent.yaml`. The IDs are in `agent list`. An agent with one project needs no `project_id`.
 
-**When something is wrong**, both logs say why: an unknown key, or a source whose project is not one of the agent's. The entries wait in the agent's disk buffer, each project in its own, and are sent after you correct the key, the projects or `project_id`. Other projects go on meanwhile. After a change of `project_id` and a restart, waiting entries go to the project the source has then, and entries of a source no longer in the file to the one it had. If those are refused, add the source again under its old name, with a `project_id`. Waiting entries that the server had already stored, but whose answer was lost, are stored again if their source now has another project, so both projects have them. `buffer_max_size` counts for each project; when a buffer reaches it, reading that project's files pauses.
+**When something is wrong**, both logs say why: an unknown key, or a source whose project is not one of the agent's. The entries wait in the agent's disk buffer, each project in its own, and are sent after you correct the key, the projects or `project_id`. Other projects go on meanwhile. After a change of `project_id` and a restart, waiting entries go to the project the source has then, and entries of a source no longer in the file to the one it had. If an agent has no explicit `project_id` in its configuration, wait until its buffer is empty (or set `project_id` explicitly) before switching the agent to another project with `agent set-projects`, so queued entries from a removed source are not sent to the new project. If those are refused, add the source again under its old name, with a `project_id`. Waiting entries that the server had already stored, but whose answer was lost, are stored again if their source now has another project, so both projects have them. `buffer_max_size` counts for each project; when a buffer reaches it, reading that project's files pauses.
 
 **Certificate or key only:** the documented install uses both. To use the key alone, still encrypted, leave `server.tls.client_ca_file` empty on the server, and `cert_file` and `key_file` under `server.tls` on the agent.
 
@@ -140,6 +140,8 @@ Variables in `.env`, besides the [secrets](#secrets):
 
 ClickHouse has no published port and sits in a network of its own. To query it: `docker compose exec clickhouse clickhouse-client`.
 
+With the default project name the volumes are:
+
 | Volume | Content |
 |--------|---------|
 | `blazelog-data` | SQLite database: users, projects, agents |
@@ -163,6 +165,10 @@ while nobody else writes to the table. With two servers, entries sent again afte
 be stored twice. When you replace a server, stop the old one before you start the new one. To
 split the load, give each server its own database (`clickhouse.database`).
 
+Likewise, point `clickhouse.addresses` at a single ClickHouse server (or multiple aliases/proxies
+for the same server), not independent nodes with separate local `MergeTree` tables. Failover across
+independent nodes splits confirmed writes and causes reads and erasures to miss entries on the other node.
+
 After a crash the server also waits for the inserts it left running, for which it must be
 able to see them. The ClickHouse user of the Docker install is. If the server's log says
 "cannot see running inserts" or "cannot see whether a change of the logs table is running", run this as a ClickHouse administrator, with the user from
@@ -180,26 +186,33 @@ deletion is still running.
 
 ## Backup
 
-Keep copies of `.env`, `certs/` and the two data volumes:
+Keep copies of `.env`, `certs/` and the two data volumes. Their names start with the project name, `blazelog` unless you set `COMPOSE_PROJECT_NAME`:
 
 ```sh
+project=$(docker compose config | sed -n 's/^name: //p' | tr -d '"')
 docker compose stop
-for volume in blazelog-data blazelog-clickhouse-data; do
-  docker run --rm -v "$volume:/from:ro" -v "$HOME:/to" alpine \
-    sh -c "umask 077 && tar -czf /to/$volume.tar.gz -C /from ."
+for volume in "$project-data" "$project-clickhouse-data"; do
+  docker volume inspect "$volume" >/dev/null &&
+    docker run --rm -v "$volume:/from:ro" -v "$HOME:/to" alpine \
+      sh -c "umask 077 && tar -czf /to/$volume.tar.gz -C /from ."
 done
 docker compose start
 ```
+
+Check that both archives were written: a missing volume is reported and skipped.
+
+The queue of the agent on this machine (`<project>-agent-data`, entries not sent yet) is not part of the backup. Only when you move the installation to another machine, stop with `docker compose --profile agent stop`, add `"$project-agent-data"` to the volumes of both loops, leave out `docker compose start` and do not start the old installation again. Never restore this volume on the machine it came from: its old reading positions would replace the newer ones and drop the current queue.
 
 The archives are in your home folder and not encrypted: store them on an encrypted disk, readable only by their owner.
 
 To restore, put `.env` and `certs/` back, run `./setup.sh` (it keeps what is there and sets the owners of the keys), then replace both volumes with the archives. This deletes what the volumes hold now; a volume without its archive is left alone:
 
 ```sh
+project=$(docker compose config | sed -n 's/^name: //p' | tr -d '"')
 docker compose --profile agent down
-for volume in blazelog-data blazelog-clickhouse-data; do
-  [ -f "$HOME/$volume.tar.gz" ] &&
-    docker volume rm -f "$volume" &&
+for volume in "$project-data" "$project-clickhouse-data"; do
+  [ -f "$HOME/$volume.tar.gz" ] || { echo "no $HOME/$volume.tar.gz, $volume is left alone" >&2; continue; }
+  docker volume rm -f "$volume" &&
     docker run --rm -v "$volume:/to" -v "$HOME:/from:ro" alpine \
       tar -xzf "/from/$volume.tar.gz" -C /to
 done
@@ -236,7 +249,7 @@ Agents authenticate with a key, so every agent needs one after this update, and 
 This version refuses weak secrets and unencrypted connections. Before you upgrade:
 
 1. **Stop the old containers**, still with the old files: `docker compose --profile dev --profile prod down`. Never add `-v`, it deletes the data.
-2. **Back up** `.env` and the volumes, with the loop from [Backup](#backup). The containers are gone, so its `stop` and `start` do nothing here. If you used certificates, copy them out of their old volume:
+2. **Back up** `.env` and the volumes, with the commands from [Backup](#backup), but with `project=blazelog` as their first line: the old volumes always have that name. The containers are gone, so `stop` and `start` do nothing here. If you used certificates, copy them out of their old volume:
 
    ```sh
    mkdir -p certs/server certs/ca
@@ -253,7 +266,7 @@ This version refuses weak secrets and unencrypted connections. Before you upgrad
    | `CLICKHOUSE_PASSWORD` | Delete a bad line. No other effect, server and database both read it from `.env` |
    | `BLAZELOG_DB_KEY` | Delete a bad line. No other effect in this version |
    | `BLAZELOG_MASTER_KEY` | Delete a bad line. Stored SSH credentials can't be read any more; this version does not use them |
-   | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Delete the line, it is not used once `admin` exists. The account keeps its password: change it in step 6 |
+   | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Delete the line, it is not used once `admin` exists, even if step 5 writes a new one. The account keeps its password: change it in step 6 |
 
 5. **Run `./setup.sh`** with the names your clients and agents use. It adds the missing secrets and certificates and keeps the existing ones. An old server certificate usually lacks the name `server`, which the agent on this machine connects to: if you use that agent, delete `certs/server/server.crt` and `server.key` first. The new ones come from the same CA.
 6. **Start**: `docker compose up -d --build --wait`. Compose may warn that the volumes were created for another project; they are the right ones. If `admin` still had a password from the old instructions, change it: `docker compose exec server /blazelog user passwd --username admin`.
@@ -370,7 +383,7 @@ sudo sh -c 'set -a; . /etc/blazelog/server.env
 
 | Metric | Meaning |
 |--------|---------|
-| `blazelog_http_requests_total{method,path,status}` | HTTP requests |
+| `blazelog_http_requests_total{method,path,status}` | HTTP requests; `path` is the route pattern, not the requested path (an unknown path counts as `/*`, `/api/v1/*` or `unmatched`); a non-standard `method` is `other` |
 | `blazelog_http_request_duration_seconds{method,path}` | Their duration |
 | `blazelog_http_requests_in_flight` | HTTP requests being answered |
 | `blazelog_grpc_streams_active` | Open log streams of agents, one for each project of an agent |
@@ -380,7 +393,7 @@ sudo sh -c 'set -a; . /etc/blazelog/server.env
 | `blazelog_grpc_project_refusals_total` | Batches not stored because of their project |
 | `blazelog_grpc_agents_registered` | Agents that registered or sent a heartbeat and are still active |
 | `blazelog_buffer_pending_entries` | Entries waiting in memory for the log database |
-| `blazelog_buffer_inserted_total`, `blazelog_buffer_flushes_total` | Entries inserted, and inserts |
+| `blazelog_buffer_inserted_total`, `blazelog_buffer_flushes_total` | Entries processed by successful flushes (repeated ones included), and flushes |
 | `blazelog_buffer_flush_errors_total` | Failed inserts |
 | `blazelog_buffer_dropped_total` | Entries dropped from memory, 0 with agents of this version |
 | `blazelog_build_info{version,commit,build_time}` | Version |

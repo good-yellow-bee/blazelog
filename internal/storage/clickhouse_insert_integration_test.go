@@ -161,6 +161,46 @@ func TestInsertBatch_FailedInsertIsNotSettled_Integration(t *testing.T) {
 	}
 }
 
+func TestInsertBatch_DisablesAsyncInsert_Integration(t *testing.T) {
+	store := openEmptyDatabase(t)
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, store, "ALTER TABLE logs ADD CONSTRAINT only_good CHECK message != 'bad'")
+
+	user := "async_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	mustExec(t, store, fmt.Sprintf(
+		"CREATE USER %s IDENTIFIED WITH no_password SETTINGS async_insert = 1, wait_for_async_insert = 0, async_insert_busy_timeout_ms = 60000",
+		user,
+	))
+	t.Cleanup(func() {
+		mustExec(t, store, "DROP USER IF EXISTS "+user)
+	})
+	mustExec(t, store, fmt.Sprintf("GRANT SELECT, INSERT ON %s.* TO %s", store.config.Database, user))
+	mustExec(t, store, fmt.Sprintf("GRANT SELECT ON system.processes TO %s", user))
+
+	cfg := *store.config
+	cfg.Username = user
+	cfg.Password = ""
+	asyncStore := NewClickHouseStorage(&cfg)
+	if err := asyncStore.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = asyncStore.Close() })
+
+	records := recordsAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), 0, 2)
+	records[0].Message = "bad"
+	if err := asyncStore.Logs().InsertBatch(context.Background(), records[:1]); err == nil {
+		t.Fatal("InsertBatch succeeded on a constraint-rejected row under an async_insert profile; expected synchronous rejection")
+	}
+	if err := asyncStore.Logs().InsertBatch(context.Background(), records[1:]); err != nil {
+		t.Fatalf("InsertBatch failed on valid row: %v", err)
+	}
+	if rows, _ := rowCount(t, store); rows != 1 {
+		t.Errorf("%d rows, want 1", rows)
+	}
+}
+
 // The logs table as the first releases created it.
 const firstLogsTable = `
 	CREATE TABLE logs (
@@ -217,5 +257,44 @@ func TestInsertBatch_ExistingDatabase_Integration(t *testing.T) {
 	}
 	if after := checksum(); after != before {
 		t.Error("the entries stored before have changed")
+	}
+}
+
+func TestMigrate_FailsWhenProjectColumnMissing_Integration(t *testing.T) {
+	admin := openEmptyDatabase(t)
+	mustExec(t, admin, firstLogsTable)
+
+	user := "nocol_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	mustExec(t, admin, "CREATE USER "+user+" IDENTIFIED WITH no_password")
+	t.Cleanup(func() {
+		mustExec(t, admin, "DROP USER IF EXISTS "+user)
+	})
+	mustExec(t, admin, fmt.Sprintf(
+		"GRANT CREATE TABLE, CREATE VIEW, SELECT, INSERT, ALTER MODIFY TTL, ALTER ADD INDEX, ALTER MATERIALIZE INDEX ON %s.* TO %s",
+		admin.config.Database, user,
+	))
+	mustExec(t, admin, "GRANT SELECT ON system.processes TO "+user)
+
+	cfg := *admin.config
+	cfg.Username = user
+	cfg.Password = ""
+	limited := NewClickHouseStorage(&cfg)
+	if err := limited.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = limited.Close() })
+
+	if err := limited.Migrate(); err == nil {
+		t.Fatal("Migrate succeeded even though logs table is missing project_id and user cannot ADD COLUMN")
+	}
+
+	// Once the column exists, the same restricted user can migrate and insert.
+	mustExec(t, admin, "ALTER TABLE logs ADD COLUMN project_id String DEFAULT '' AFTER id")
+	if err := limited.Migrate(); err != nil {
+		t.Fatalf("Migrate failed after project_id was added: %v", err)
+	}
+	records := recordsAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), 0, 1)
+	if err := limited.Logs().InsertBatch(context.Background(), records); err != nil {
+		t.Fatalf("InsertBatch failed for restricted user: %v", err)
 	}
 }

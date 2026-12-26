@@ -326,7 +326,9 @@ func TestLongAndUnfinishedLines(t *testing.T) {
 	}
 	l.expectText("short")
 	started := time.Now()
-	l.expectText("unfinished")
+	if line, _ := l.next(5 * time.Second); line.Text != "unfinished" || !line.Partial {
+		t.Errorf("want the unfinished line marked, got %+v", line)
+	}
 	if waited := time.Since(started); waited < 100*time.Millisecond {
 		t.Errorf("unfinished line came after %v", waited)
 	}
@@ -1410,5 +1412,163 @@ func TestIsRotated(t *testing.T) {
 	}
 	if !slices.ContainsFunc([]string{"x.gz", "x.zst"}, compressedName.MatchString) {
 		t.Error("compressed names not recognized")
+	}
+}
+
+func BenchmarkReaderDiscover(b *testing.B) {
+	for _, n := range []int{1, 100, 1000} {
+		b.Run(fmt.Sprintf("files=%d", n), func(b *testing.B) {
+			dir := b.TempDir()
+			for i := range n {
+				path := filepath.Join(dir, fmt.Sprintf("f%04d.log", i))
+				if err := os.WriteFile(path, []byte("line\n"), 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			opts := DefaultOptions()
+			opts.Follow = true
+			mt, err := NewMultiTailer([]string{filepath.Join(dir, "*.log")}, opts)
+			if err != nil {
+				b.Fatal(err)
+			}
+			r := &reader{
+				mt:       mt,
+				opts:     opts,
+				reported: make(map[string]string),
+			}
+			if err := r.open(true); err != nil {
+				b.Fatal(err)
+			}
+			defer r.close()
+			b.ResetTimer()
+			for range b.N {
+				r.discover()
+			}
+		})
+	}
+}
+
+func TestNewWildcardFileCreatedAndRotatedWhileOff(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("old.log.1", 90, 95)
+	d.add("a.log", 1, 1)
+	d.restart("*.log", true, 1, 0)
+
+	d.add("b.log", 2, 3)
+	d.rename("b.log", "b.log.1")
+	d.restart("*.log", true, 2, 3)
+	d.restart("*.log", true, 1, 0)
+}
+
+func TestCandidatesSkipsUnrelatedSiblings(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.add("app.log", 1, 5)
+	for i := range 10 {
+		name := fmt.Sprintf("unrelated-%d.txt", i)
+		d.add(name, 1, 2)
+		d.deny(name, 0)
+	}
+
+	r := d.reader("app.log")
+	r.collect(1, 5)
+	saved := []position.Position{r.streams[0].mark()}
+	saved[0].Path = d.file("app.log")
+	saved[0].File = r.streams[0].id
+	matched, _ := r.match()
+
+	cands, hidden := r.candidates(saved, matched)
+	defer closeAll(cands)
+	if len(cands) != 1 {
+		t.Fatalf("got %d candidates, want 1", len(cands))
+	}
+	if len(hidden) != 0 {
+		t.Fatalf("got %d hidden unrelated files, want 0", len(hidden))
+	}
+}
+
+func TestFirstStartBeginningDuringCopytruncateReadsOnce(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log.2", 100, 105)
+	d.add("app.log", 1, 10)
+	d.copy("app.log", "app.log.1")
+	r := d.reader("app.log*")
+
+	r.pass()
+	got := make(map[int]int)
+	for _, text := range r.texts() {
+		var n int
+		if _, err := fmt.Sscanf(text, "line %d", &n); err != nil {
+			t.Fatalf("unexpected line %q: %v", text, err)
+		}
+		got[n]++
+	}
+	for n := 1; n <= 10; n++ {
+		if got[n] != 1 {
+			t.Errorf("line %d seen %d times, want 1", n, got[n])
+		}
+	}
+	for n := 100; n <= 105; n++ {
+		if got[n] != 1 {
+			t.Errorf("control archive line %d seen %d times, want 1", n, got[n])
+		}
+	}
+
+	d.must(os.Truncate(d.file("app.log"), 0))
+	d.add("app.log", 11, 11)
+	r.collect(11, 11)
+}
+
+func TestFirstStartBeginningTruncatedBeforeFirstPassPreservesArchive(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 10)
+	d.copy("app.log", "app.log.1")
+	r := d.reader("app.log*")
+
+	// Truncate the live file after open() but before the first pass().
+	d.must(os.Truncate(d.file("app.log"), 0))
+	r.collect(1, 10)
+}
+
+func TestWildcardSymlinkOutsideDirWarnsOnce(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "other.log")
+	d.must(os.WriteFile(outsideFile, []byte("line 00001\nline 00002\n"), 0o600))
+	d.must(os.Symlink(outsideFile, d.file("link.log")))
+
+	subDir := d.file("sub")
+	d.must(os.MkdirAll(subDir, 0o700))
+	insideFile := filepath.Join(subDir, "inside.log")
+	d.must(os.WriteFile(insideFile, []byte("line 00003\n"), 0o600))
+	d.must(os.Symlink(insideFile, d.file("inlink.log")))
+
+	r := d.reader("*.log")
+	r.pass()
+	r.pass()
+
+	var warnings, lines int
+	for len(r.mt.lines) > 0 {
+		line := <-r.mt.lines
+		if line.Err != nil {
+			if strings.Contains(line.Err.Error(), "outside") {
+				warnings++
+			}
+			continue
+		}
+		if !line.Quiet {
+			lines++
+		}
+	}
+	if warnings != 1 {
+		t.Fatalf("got %d outside-directory warnings, want 1", warnings)
+	}
+	if lines != 3 {
+		t.Fatalf("got %d lines read, want 3 (symlink reading must not be blocked)", lines)
 	}
 }

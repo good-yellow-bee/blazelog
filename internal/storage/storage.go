@@ -35,8 +35,12 @@ type UserRepository interface {
 	GetByID(ctx context.Context, id string) (*models.User, error)
 	GetByUsername(ctx context.Context, username string) (*models.User, error)
 	GetByEmail(ctx context.Context, email string) (*models.User, error)
+	// Update keeps the stored email or role when the given one is empty.
 	Update(ctx context.Context, user *models.User) error
 	UpdatePassword(ctx context.Context, id, passwordHash string) error
+	// ReplacePassword is UpdatePassword only if the password has not changed since
+	// tokenVersion was read; false means nothing was written. keepAdmin also refuses an admin.
+	ReplacePassword(ctx context.Context, id, passwordHash string, tokenVersion int, keepAdmin bool) (bool, error)
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context) ([]*models.User, error)
 	Count(ctx context.Context) (int64, error)
@@ -48,6 +52,8 @@ type ProjectRepository interface {
 	GetByID(ctx context.Context, id string) (*models.Project, error)
 	GetByName(ctx context.Context, name string) (*models.Project, error)
 	Update(ctx context.Context, project *models.Project) error
+	// UpdateFields writes only what is given: an empty name and a nil description keep the stored ones.
+	UpdateFields(ctx context.Context, id, name string, description *string, updatedAt time.Time) error
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context) ([]*models.Project, error)
 	AddUser(ctx context.Context, projectID, userID string, role models.Role) error
@@ -89,6 +95,9 @@ type TokenRepository interface {
 	GetByTokenHash(ctx context.Context, tokenHash string) (*models.RefreshToken, error)
 	Revoke(ctx context.Context, id string) error
 	RevokeByTokenHash(ctx context.Context, tokenHash string) error
+	// Rotate revokes a token that is not revoked and stores next, both or neither.
+	// False means there was no such token.
+	Rotate(ctx context.Context, oldHash string, next *models.RefreshToken) (bool, error)
 	RevokeAllForUser(ctx context.Context, userID string) error
 	DeleteExpired(ctx context.Context) (int64, error)
 }

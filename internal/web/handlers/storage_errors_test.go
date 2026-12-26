@@ -109,7 +109,7 @@ func TestStreamUsesSearchModeAndSaysStorageIsDown(t *testing.T) {
 	defer cancel()
 	logs := &brokenLogStorage{down: true}
 	rec := httptest.NewRecorder()
-	NewHandler(nil, logs, nil, "csrf").StreamLogs(rec, signedIn(ctx, "/logs/stream?q=a.b&search_mode=substring"))
+	serveStream(t, logs, rec, signedIn(ctx, "/logs/stream?q=a.b&search_mode=substring"))
 	if !strings.Contains(rec.Body.String(), "event: close") || !strings.Contains(rec.Body.String(), logStorageUnreachable) {
 		t.Errorf("body = %q", rec.Body)
 	}
@@ -153,13 +153,13 @@ func TestStreamAppliesFilterExpression(t *testing.T) {
 	defer cancel()
 	logs := &brokenLogStorage{down: true}
 	h := NewHandler(nil, logs, nil, "csrf")
-	h.StreamLogs(httptest.NewRecorder(), signedIn(ctx, "/logs/stream?level=info&q=x&filter="+url.QueryEscape(`level == "error"`)))
+	serveStream(t, h.logStorage, httptest.NewRecorder(), signedIn(ctx, "/logs/stream?level=info&q=x&filter="+url.QueryEscape(`level == "error"`)))
 	if f := logs.filter; f == nil || f.FilterSQL == "" || f.Level != "" || f.MessageContains != "" {
 		t.Errorf("filter = %+v, want only the expression", f)
 	}
 
 	rec := httptest.NewRecorder()
-	h.StreamLogs(rec, signedIn(ctx, "/logs/stream?filter=nonsense"))
+	serveStream(t, h.logStorage, rec, signedIn(ctx, "/logs/stream?filter=nonsense"))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, body = %q", rec.Code, rec.Body)
 	}
@@ -170,7 +170,7 @@ func TestStreamStopsOnAFilterStorageRefuses(t *testing.T) {
 	defer cancel()
 	rec := httptest.NewRecorder()
 	h := NewHandler(nil, &brokenLogStorage{err: storage.ErrFilter}, nil, "csrf")
-	h.StreamLogs(rec, signedIn(ctx, "/logs/stream?filter="+url.QueryEscape(`level == "error"`)))
+	serveStream(t, h.logStorage, rec, signedIn(ctx, "/logs/stream?filter="+url.QueryEscape(`level == "error"`)))
 	if ctx.Err() != nil || !strings.Contains(rec.Body.String(), "event: close") {
 		t.Errorf("body = %q", rec.Body)
 	}

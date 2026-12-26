@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"regexp"
@@ -15,6 +16,48 @@ import (
 
 	"github.com/google/uuid"
 )
+
+func TestSearchQuerySettings_Integration(t *testing.T) {
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, filter := range []*LogFilter{
+		{MessageContains: "sampletoken"},
+		{MessageContains: "samplesubstring", SearchMode: SearchModeSubstring},
+		{FilterSQL: "message = ?", FilterArgs: []any{"sampleexpression"}},
+	} {
+		if _, err := s.Logs().Query(t.Context(), filter); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Logs().Count(t.Context(), filter); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Logs().Query(t.Context(), &LogFilter{Source: "ordinarypage"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Logs().Count(t.Context(), &LogFilter{Source: "ordinarycount"}); err != nil {
+		t.Fatal(err)
+	}
+	bad := &LogFilter{FilterSQL: "missing_column = ?", FilterArgs: []any{"sampleinvalid"}}
+	if _, err := s.Logs().Query(t.Context(), bad); err == nil {
+		t.Fatal("expected invalid expression to fail")
+	}
+	mustExec(t, s, "SYSTEM FLUSH LOGS")
+	for _, term := range []string{"sampletoken", "samplesubstring", "sampleexpression", "sampleinvalid", "ordinarypage", "ordinarycount"} {
+		var count uint64
+		err := s.db.QueryRowContext(t.Context(), `SELECT count() FROM system.query_log
+			WHERE current_database = currentDatabase() AND position(concat(query, exception), concat(?, ?)) > 0`,
+			term[:4], term[4:]).Scan(&count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (count > 0) != strings.HasPrefix(term, "ordinary") {
+			t.Errorf("%s: unexpected query log count %d", term, count)
+		}
+	}
+}
 
 func TestRetentionChange_Integration(t *testing.T) {
 	s := openEmptyDatabase(t)
@@ -415,5 +458,217 @@ func TestInterruptedInsertDoesNotHoldTheFlush_Integration(t *testing.T) {
 	entry := &LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: "a", Timestamp: time.Now().UTC(), Message: "new"}
 	if err := s.Logs().InsertBatch(limited, []*LogRecord{entry}); err != nil {
 		t.Fatalf("insert after the interruption: %v", err)
+	}
+}
+
+func TestDeleteByProjectText_JSONFieldsAndNullMaps_Integration(t *testing.T) {
+	ctx := context.Background()
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	rowLabel := &LogRecord{
+		ID: uuid.NewString(), ProjectID: "proj-a", AgentID: "a", Timestamp: now,
+		Level: "error", Message: "ordinary-1", Raw: "ordinary-1",
+		Labels: map[string]string{"shop": "A&B"},
+	}
+	rowField := &LogRecord{
+		ID: uuid.NewString(), ProjectID: "proj-a", AgentID: "a", Timestamp: now,
+		Level: "error", Message: "ordinary-2", Raw: "ordinary-2",
+		Fields: map[string]interface{}{"meta": map[string]interface{}{"user": `DOMAIN\name`}},
+	}
+	rowNoMaps := &LogRecord{
+		ID: uuid.NewString(), ProjectID: "proj-a", AgentID: "a", Timestamp: now,
+		Level: "error", Message: "ordinary-3", Raw: "ordinary-3",
+	}
+	rowLiteralNull := &LogRecord{
+		ID: uuid.NewString(), ProjectID: "proj-a", AgentID: "a", Timestamp: now,
+		Level: "error", Message: "null", Raw: "null",
+	}
+	rowOtherProj := &LogRecord{
+		ID: uuid.NewString(), ProjectID: "proj-b", AgentID: "b", Timestamp: now,
+		Level: "error", Message: "null", Raw: "null",
+		Labels: map[string]string{"shop": "A&B"},
+		Fields: map[string]interface{}{"user": `DOMAIN\name`},
+	}
+
+	if err := s.Logs().InsertBatch(ctx, []*LogRecord{rowLabel, rowField, rowNoMaps, rowLiteralNull, rowOtherProj}); err != nil {
+		t.Fatalf("InsertBatch: %v", err)
+	}
+
+	// 1. Label containing '&' (JSON-escaped as \u0026)
+	if cnt, err := s.Logs().CountByProjectText(ctx, "proj-a", "A&B"); err != nil || cnt != 1 {
+		t.Fatalf("CountByProjectText(A&B) = %d, %v; want 1", cnt, err)
+	}
+	if del, err := s.Logs().DeleteByProjectText(ctx, "proj-a", "A&B"); err != nil || del != 1 {
+		t.Fatalf("DeleteByProjectText(A&B) = %d, %v; want 1", del, err)
+	}
+
+	// 2. Nested field containing backslash (JSON-escaped as \\)
+	if cnt, err := s.Logs().CountByProjectText(ctx, "proj-a", `DOMAIN\name`); err != nil || cnt != 1 {
+		t.Fatalf("CountByProjectText(DOMAIN\\name) = %d, %v; want 1", cnt, err)
+	}
+	if del, err := s.Logs().DeleteByProjectText(ctx, "proj-a", `DOMAIN\name`); err != nil || del != 1 {
+		t.Fatalf("DeleteByProjectText(DOMAIN\\name) = %d, %v; want 1", del, err)
+	}
+
+	// 3. Searching "null" must match only the literal message "null", not missing maps.
+	if cnt, err := s.Logs().CountByProjectText(ctx, "proj-a", "null"); err != nil || cnt != 1 {
+		t.Fatalf("CountByProjectText(null) = %d, %v; want 1", cnt, err)
+	}
+	if del, err := s.Logs().DeleteByProjectText(ctx, "proj-a", "null"); err != nil || del != 1 {
+		t.Fatalf("DeleteByProjectText(null) = %d, %v; want 1", del, err)
+	}
+
+	// Verify what stays: rowNoMaps in proj-a and rowOtherProj in proj-b.
+	if cnt, err := s.Logs().CountByProject(ctx, "proj-a"); err != nil || cnt != 1 {
+		t.Fatalf("proj-a remaining = %d, %v; want 1", cnt, err)
+	}
+	if got, err := s.Logs().GetByID(ctx, rowNoMaps.ID); err != nil || got == nil {
+		t.Fatalf("rowNoMaps should survive, got %v, %v", got, err)
+	}
+	if got, err := s.Logs().GetByID(ctx, rowOtherProj.ID); err != nil || got == nil {
+		t.Fatalf("rowOtherProj should survive, got %v, %v", got, err)
+	}
+}
+
+func TestDeleteByProjectText_RefusesWithoutMutationsGrant_Integration(t *testing.T) {
+	ctx := context.Background()
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	rowDelete := &LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: "a", Timestamp: now, Level: "error", Message: "for person-one"}
+	rowKeep := &LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: "a", Timestamp: now, Level: "error", Message: "for person-two"}
+	if err := s.Logs().InsertBatch(ctx, []*LogRecord{rowDelete, rowKeep}); err != nil {
+		t.Fatal(err)
+	}
+
+	user := "mut_limited_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	mustExec(t, s, "CREATE USER "+user+" IDENTIFIED WITH no_password")
+	t.Cleanup(func() {
+		mustExec(t, s, "DROP USER IF EXISTS "+user)
+	})
+	mustExec(t, s, "GRANT ALL ON "+s.config.Database+".* TO "+user)
+
+	mustExec(t, s, "SYSTEM STOP MERGES logs")
+	t.Cleanup(func() {
+		_, _ = s.db.Exec("SYSTEM START MERGES logs")
+	})
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := s.Logs().DeleteByProjectText(ctx, "p", "person-one")
+		firstDone <- err
+	}()
+	for deadline, running := time.Now().Add(time.Minute), 0; running == 0; time.Sleep(100 * time.Millisecond) {
+		if err := s.db.QueryRowContext(ctx, "SELECT toInt64(count()) FROM system.mutations WHERE database = currentDatabase() AND table = 'logs' AND NOT is_done").Scan(&running); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first deletion mutation did not start")
+		}
+	}
+
+	cfg := *s.config
+	cfg.Username = user
+	cfg.Password = ""
+	limited := NewClickHouseStorage(&cfg)
+	if err := limited.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = limited.Close() })
+
+	_, secondErr := limited.Logs().DeleteByProjectText(ctx, "p", "no-such-text")
+
+	var staged int64
+	if err := s.db.QueryRowContext(ctx, "SELECT count() FROM erasure_ids").Scan(&staged); err != nil {
+		t.Fatal(err)
+	}
+
+	mustExec(t, s, "SYSTEM START MERGES logs")
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first deletion failed: %v", err)
+	}
+
+	if !errors.Is(secondErr, ErrMutationsUnreadable) {
+		t.Fatalf("second deletion = %v (staged ids left=%d); want ErrMutationsUnreadable", secondErr, staged)
+	}
+	if staged != 1 {
+		t.Fatalf("erasure_ids count = %d, want 1 (must not truncate before checking mutations)", staged)
+	}
+	if got, err := s.Logs().GetByID(ctx, rowDelete.ID); err != nil || got != nil {
+		t.Fatalf("rowDelete should be gone, got %v, %v", got, err)
+	}
+	if got, err := s.Logs().GetByID(ctx, rowKeep.ID); err != nil || got == nil {
+		t.Fatalf("rowKeep should survive, got %v, %v", got, err)
+	}
+}
+
+func TestRebuildSummaryViews_SingleStatementPerView_Integration(t *testing.T) {
+	ctx := context.Background()
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Hour)
+	var records []*LogRecord
+	const numAgents = 5
+	for i := 0; i < numAgents; i++ {
+		agent := fmt.Sprintf("agent-%d", i)
+		// One matching entry to erase and one surviving entry per agent.
+		records = append(records,
+			&LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: agent, Timestamp: now, Level: "error", Type: "magento", Message: "erase-me", HTTPStatus: 500},
+			&LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: agent, Timestamp: now, Level: "error", Type: "magento", Message: "keep-me", HTTPStatus: 500},
+		)
+	}
+	if err := s.Logs().InsertBatch(ctx, records); err != nil {
+		t.Fatal(err)
+	}
+
+	mustExec(t, s, "SYSTEM FLUSH LOGS")
+	var beforeStmts uint64
+	if err := s.db.QueryRowContext(ctx, `SELECT count() FROM system.query_log
+		WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+		  AND query_kind IN ('Alter', 'Insert') AND position(query, '.inner_id.') > 0`).Scan(&beforeStmts); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := s.Logs().DeleteByProjectText(ctx, "p", "erase-me")
+	if err != nil || deleted != numAgents {
+		t.Fatalf("DeleteByProjectText = %d, %v; want %d", deleted, err, numAgents)
+	}
+
+	mustExec(t, s, "SYSTEM FLUSH LOGS")
+	var afterStmts uint64
+	if err := s.db.QueryRowContext(ctx, `SELECT count() FROM system.query_log
+		WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+		  AND query_kind IN ('Alter', 'Insert') AND position(query, '.inner_id.') > 0`).Scan(&afterStmts); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3 summary views x (1 delete + 1 insert) = 6 statements regardless of agent count.
+	if got := afterStmts - beforeStmts; got != 6 {
+		t.Fatalf("summary rebuild ran %d statements for %d agents, want 6", got, numAgents)
+	}
+
+	// Verify each summary view matches the surviving 1 entry per agent.
+	for view, col := range map[string]string{
+		"logs_hourly_errors_mv": "count",
+		"logs_daily_volume_mv":  "total_count",
+		"logs_http_stats_mv":    "count",
+	} {
+		var total uint64
+		if err := s.db.QueryRowContext(ctx, "SELECT sum("+col+") FROM "+view).Scan(&total); err != nil {
+			t.Fatalf("query %s: %v", view, err)
+		}
+		if total != numAgents {
+			t.Errorf("%s total = %d, want %d", view, total, numAgents)
+		}
 	}
 }
