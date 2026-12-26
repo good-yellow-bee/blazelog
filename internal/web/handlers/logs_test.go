@@ -54,9 +54,8 @@ func TestShowLogs_WithSession(t *testing.T) {
 
 func TestShowLogs_AdvancedFilterPlaceholderParses(t *testing.T) {
 	h := NewHandler(nil, nil, nil, "csrf")
-	req := httptest.NewRequest("GET", "/logs", nil)
 	sess := &session.Session{Username: "test", Role: "viewer"}
-	req = req.WithContext(context.WithValue(req.Context(), SessionContextKey, sess))
+	req := httptest.NewRequestWithContext(context.WithValue(context.Background(), SessionContextKey, sess), "GET", "/logs", nil)
 
 	rec := httptest.NewRecorder()
 	h.ShowLogs(rec, req)

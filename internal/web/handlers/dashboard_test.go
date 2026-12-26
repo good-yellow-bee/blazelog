@@ -219,8 +219,7 @@ func TestDashboard_SkipsAlertsWhenFeatureDisabled(t *testing.T) {
 	sess := &session.Session{UserID: "u1", Username: "admin", Role: "admin"}
 
 	// Initial page render should not query alerts when disabled.
-	pageReq := httptest.NewRequest("GET", "/dashboard", nil)
-	pageReq = pageReq.WithContext(context.WithValue(pageReq.Context(), SessionContextKey, sess))
+	pageReq := httptest.NewRequestWithContext(context.WithValue(context.Background(), SessionContextKey, sess), "GET", "/dashboard", nil)
 	pageRec := httptest.NewRecorder()
 	h.ShowDashboard(pageRec, pageReq)
 	if pageRec.Code != http.StatusOK {
@@ -231,8 +230,7 @@ func TestDashboard_SkipsAlertsWhenFeatureDisabled(t *testing.T) {
 	}
 
 	// Stats JSON endpoint should not query alerts and should return active_alerts=0.
-	statsReq := httptest.NewRequest("GET", "/dashboard/stats?range=24h", nil)
-	statsReq = statsReq.WithContext(context.WithValue(statsReq.Context(), SessionContextKey, sess))
+	statsReq := httptest.NewRequestWithContext(context.WithValue(context.Background(), SessionContextKey, sess), "GET", "/dashboard/stats?range=24h", nil)
 	statsRec := httptest.NewRecorder()
 	h.GetDashboardStats(statsRec, statsReq)
 	if statsRec.Code != http.StatusOK {
@@ -263,8 +261,7 @@ func TestGetDashboardStats_DailyVolumeIncludesDatesAndEmptyDays(t *testing.T) {
 	h := NewHandler(nil, logStore, nil, "csrf")
 	sess := &session.Session{UserID: "u1", Username: "admin", Role: "admin"}
 
-	req := httptest.NewRequest("GET", "/dashboard/stats?range=7d", nil)
-	req = req.WithContext(context.WithValue(req.Context(), SessionContextKey, sess))
+	req := httptest.NewRequestWithContext(context.WithValue(context.Background(), SessionContextKey, sess), "GET", "/dashboard/stats?range=7d", nil)
 	rec := httptest.NewRecorder()
 	h.GetDashboardStats(rec, req)
 	if rec.Code != http.StatusOK {
