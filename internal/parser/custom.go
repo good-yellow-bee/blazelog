@@ -336,6 +336,9 @@ func isSignIn(user string) bool { return user != "" && user != "-" && user != `"
 
 // MaskSignIn replaces the text of the remote_user group or JSON key.
 func (p *CustomParser) MaskSignIn(entry *models.LogEntry, text, whole string) *NamedValues {
+	if !p.config.JSONMode && len(p.named) == 0 {
+		return nil
+	}
 	first, _, _ := strings.Cut(entry.Raw, "\n")
 	m := p.match(first)
 	named := findNamed(entry, text, whole, []match{m})

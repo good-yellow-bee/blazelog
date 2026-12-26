@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
@@ -196,12 +198,45 @@ func TestValuesOfNamedGroupsAreHiddenInEveryText(t *testing.T) {
 			"a=jsmith:violet b=jsmith:violet", "a=jsmith:[secret] b=[name]:violet", "[name]:[secret]",
 			map[string]string{"msg": "[name]:[secret]"},
 		},
+		"part of a JSON text": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true, MessageField: "msg"},
+				{Name: "pin", Pattern: `code (?P<password>\w+)`},
+			},
+			`{"msg":"code violet ok"}`, `{"msg":"code [secret] ok"}`, "code [secret] ok", map[string]string{"msg": "code [secret] ok"},
+		},
+		"part of a nested JSON text": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `code (?P<password>\w+)`},
+			},
+			`{"in":{"b":["code violet","x"]}}`, `{"in":{"b":["code [secret]","x"]}}`, "", map[string]string{"in": "map[b:[code [secret] x]]"},
+		},
+		"a JSON number": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `"in":(?P<password>\d+)`},
+			},
+			`{"in":1234,"n":5}`, `{"in":[secret],"n":5}`, "", map[string]string{"in": "[secret]", "n": "5"},
+		},
+		"a numeric name": {
+			[]parser.CustomParserConfig{{JSONMode: true}},
+			`{"at":"2026-12-26T10:01:00Z","remote_user":1,"status":201}`,
+			`{"at":"2026-12-26T10:01:00Z","remote_user":"[name]","status":201}`, "", map[string]string{"status": "201"},
+		},
+		"a value in brackets": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `"x":"(?P<password>[^"]+)"`},
+			},
+			`{"x":"{violet}","y":""}`, `{"x":"[secret]","y":""}`, "", map[string]string{"x": "[secret]", "y": ""},
+		},
 		"a pattern beside a JSON format": {
 			[]parser.CustomParserConfig{
 				{Name: "json", JSONMode: true, MessageField: "msg"},
 				{Name: "pin", Pattern: `"pin":"(?P<password>[^"]+)"`},
 			},
-			`{"pin":"a\/b","ctx":["a/b"],"msg":"pin a\/b"}`, `{"pin":"[secret]","ctx":["a/b"],"msg":"pin a\/b"}`, "pin a/b",
+			`{"pin":"a\/b","ctx":["a/b"],"msg":"pin a\/b"}`, `{"pin":"[secret]","ctx":["a/b"],"msg":"pin a\/b"}`, "pin [secret]",
 			map[string]string{"pin": "[secret]", "ctx": "[[secret]]"},
 		},
 	} {
@@ -216,6 +251,42 @@ func TestValuesOfNamedGroupsAreHiddenInEveryText(t *testing.T) {
 			if got := fmt.Sprint(entry.Fields[key]); got != want {
 				t.Errorf("%s: field %s = %q, want %q", name, key, got, want)
 			}
+		}
+	}
+}
+
+func TestValuesAreHiddenInWhatABuiltInParserReads(t *testing.T) {
+	registry := parser.DefaultRegistry
+	parser.DefaultRegistry = parser.NewRegistry()
+	defer func() { parser.DefaultRegistry = registry }()
+	parser.Register(parser.NewNginxAccessParser(nil))
+	if err := parser.RegisterCustomParsers(parser.DefaultRegistry, []parser.CustomParserConfig{{Name: "own", Pattern: `/reset/(?P<code_token>\w+)`}}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := parser.New("auto", parser.DefaultParserOptions())
+	entry := maskedLines(t, newJoiner(p, privacy.Default()), `192.0.2.1 - - [26/Dec/2026:10:00:00 +0000] "GET /reset/violet HTTP/1.1" 200 12 "-" "check"`)
+	if got := fmt.Sprint(entry.Raw, entry.Message, entry.Fields); entry.Type != models.LogTypeNginx || strings.Contains(got, "violet") {
+		t.Errorf("%s: %s", entry.Type, got)
+	}
+}
+
+func TestARepetitiveLineTakesLittleTimeAndMemory(t *testing.T) {
+	for name, test := range map[string]struct {
+		cfg  parser.CustomParserConfig
+		line string
+	}{
+		"one long value": {parser.CustomParserConfig{Pattern: `^(?P<password>.*)$`}, strings.Repeat("a@b.co x ", MaxEntryBytes/9)},
+		"many values":    {parser.CustomParserConfig{JSONMode: true}, "{\"a\x00\":[" + strings.Repeat(`{"remote_user":"jsmith"},`, 2500) + "1]}"},
+	} {
+		test.cfg.Name = "own"
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		ownMasked(t, test.line, test.cfg)
+		took := time.Since(start)
+		runtime.ReadMemStats(&after)
+		if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 200 || took > 2*time.Second {
+			t.Errorf("%s: %d MB, %v", name, used, took)
 		}
 	}
 }
