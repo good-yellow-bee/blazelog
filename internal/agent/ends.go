@@ -84,8 +84,8 @@ func lastEnds(ends []position.Position) []position.Position {
 }
 
 // lastEndsFromNotes keeps the last position of each file across notes in order,
-// and returns the index of the earliest note that still contributes a position.
-func lastEndsFromNotes(noteEnds [][]position.Position) ([]position.Position, int) {
+// and returns which notes still contribute a position.
+func lastEndsFromNotes(noteEnds [][]position.Position) ([]position.Position, []bool) {
 	type file struct {
 		source, pattern string
 		id              position.FileID
@@ -107,14 +107,9 @@ func lastEndsFromNotes(noteEnds [][]position.Position) ([]position.Position, int
 			from = append(from, noteIdx)
 		}
 	}
-	if len(from) == 0 {
-		return nil, -1
+	needed := make([]bool, len(noteEnds))
+	for _, idx := range from {
+		needed[idx] = true
 	}
-	earliest := from[0]
-	for _, idx := range from[1:] {
-		if idx < earliest {
-			earliest = idx
-		}
-	}
-	return last, earliest
+	return last, needed
 }

@@ -36,6 +36,8 @@ In a format of your own, the value of a group with such a name is masked in the 
 
 In the agent's config you can add patterns of your own under `masking.patterns`, or turn masking off for one source with `masking: false`, see [Configuration](CONFIGURATION.md#agent). Both count for new entries only. Entries stored before stay as they are.
 
+If the agent restarts between two writes to the same line, it loses the masking context from the first part and may leave the continuation readable.
+
 ### Where data is kept
 
 | Place | Content | How long |
