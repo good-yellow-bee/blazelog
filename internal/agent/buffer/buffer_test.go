@@ -910,6 +910,25 @@ func TestDiskBuffer_ShrinkToNoteCrashAtEveryStep(t *testing.T) {
 		},
 	}
 
+	// The large entry starts anywhere around the end of the kept note.
+	for extra := 2; extra <= 22; extra++ {
+		small := []byte("B!")
+		tc := cases[0]
+		tc.name = fmt.Sprintf("disk_full_kept_note_%d_longer", extra)
+		tc.setup = func(t *testing.T, b *DiskBuffer) {
+			if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Write(bigEntries(1), small); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tc.keepNotes = [][]byte{append(append(append([]byte(nil), note1...), small...), make([]byte, extra-2)...)}
+		tc.diskFull = true
+		tc.wantTokens = []string{string(note1), string(small)}
+		cases = append(cases, tc)
+	}
+
 	assertRecovers := func(t *testing.T, label string, raw []byte, wantTokens []string) {
 		t.Helper()
 		dir := t.TempDir()
@@ -1266,8 +1285,16 @@ func expectOnlyNote(t *testing.T, b *DiskBuffer, note []byte) {
 	}
 }
 
+func expectBothNotes(t *testing.T, b *DiskBuffer, when string) {
+	t.Helper()
+	notes := string(bytes.Join(b.Notes(), []byte("|")))
+	if !strings.Contains(notes, "first") || !strings.Contains(notes, "later") {
+		t.Fatalf("%s: got notes %q, want first and later", when, notes)
+	}
+}
+
 func TestDiskBuffer_FullDiskShrinkGoesOnAfterCrash(t *testing.T) {
-	kept := []byte("first|" + strings.Repeat("k", 200))
+	kept := []byte("first|later|" + strings.Repeat("k", 200))
 	b := drained(t, kept, nil, func(b *DiskBuffer) {
 		for range 12 {
 			if err := b.Write([][]byte{[]byte(strings.Repeat("s", 40))}, []byte("later")); err != nil {
@@ -1296,9 +1323,7 @@ func TestDiskBuffer_FullDiskShrinkGoesOnAfterCrash(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := open(t, Config{Dir: dir})
-		if !bytes.Contains(bytes.Join(b.Notes(), nil), []byte("first")) {
-			t.Fatalf("step %d: first note is lost", i)
-		}
+		expectBothNotes(t, b, fmt.Sprintf("step %d", i))
 		b.KeepNote(kept)
 		failGrowth(b, int64(len(raw)))
 		for b.Len() > 0 {
@@ -1320,6 +1345,9 @@ func TestDiskBuffer_FullDiskShrinkGoesOnAfterCrash(t *testing.T) {
 func TestDiskBuffer_FullDiskShrinkGoesOnAfterError(t *testing.T) {
 	kept := []byte("first|" + strings.Repeat("k", 200))
 	for failAt := 0; ; failAt++ {
+		if failAt > 50 {
+			t.Fatal("shrinking never succeeds")
+		}
 		b := drained(t, kept, nil, func(b *DiskBuffer) {
 			if err := b.Write([][]byte{[]byte(strings.Repeat("s", 1000))}, []byte("later")); err != nil {
 				t.Fatal(err)
@@ -1395,4 +1423,169 @@ func TestDiskBuffer_FullDiskShrinkUsesRepeatedNotes(t *testing.T) {
 	if got := b.Notes(); len(got) != 5 || string(got[0]) != "first" {
 		t.Fatalf("got notes %q, want all 5", got)
 	}
+}
+
+func TestDiskBuffer_FullDiskShrinkTakesNewerNoteAfterError(t *testing.T) {
+	b := drained(t, []byte("first|"+strings.Repeat("k", 200)), nil, func(b *DiskBuffer) {
+		if err := b.Write([][]byte{[]byte(strings.Repeat("s", 1000))}, []byte("later")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	noGrowth := b.failShrinkWrite
+	b.failShrinkWrite = func(off int64, data []byte) error {
+		if b.staged != nil {
+			return syscall.EIO
+		}
+		return noGrowth(off, data)
+	}
+	if err := b.Shrink(); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Shrink: %v, want EIO", err)
+	}
+	b.failShrinkWrite = noGrowth
+	newer := []byte("first|" + strings.Repeat("K", 200))
+	b.KeepNote(newer)
+	if err := b.Shrink(); err != nil {
+		t.Fatal(err)
+	}
+	expectOnlyNote(t, b, newer)
+}
+
+func TestDiskBuffer_DamagedEntryBeforeStagedNoteCountsOnce(t *testing.T) {
+	b := open(t, Config{Dir: t.TempDir()})
+	if err := b.Write([][]byte{[]byte("damaged")}, []byte("repeated")); err != nil {
+		t.Fatal(err)
+	}
+	noteOff := b.end - recordHeaderSize - int64(len("repeated"))
+	if err := b.Write([][]byte{[]byte("whole")}, []byte("last")); err != nil {
+		t.Fatal(err)
+	}
+	for off, c := range map[int64]byte{headerSize + recordHeaderSize: 'X', noteOff: (noteFlag | stagedFlag) >> 24} {
+		if _, err := b.file.WriteAt([]byte{c}, off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b = reopen(t, b)
+	batch, err := b.Next(10, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Entries) != 1 || b.Len() != 1 || b.Damaged() != 1 {
+		t.Fatalf("read %d entries, %d waiting, %d damaged, want 1 of each", len(batch.Entries), b.Len(), b.Damaged())
+	}
+}
+
+func TestDiskBuffer_FailedBackupLeadsHeaderBackBeforeCutting(t *testing.T) {
+	kept := []byte("first|" + strings.Repeat("k", 200))
+	b := drained(t, kept, nil, func(b *DiskBuffer) {
+		if err := b.Write([][]byte{[]byte(strings.Repeat("s", 1000))}, []byte("later")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	past := header(b.end - b.base) // as left by a sync that failed
+	if _, err := b.file.WriteAt(past, 0); err != nil {
+		t.Fatal(err)
+	}
+	cut := false
+	b.onShrinkTruncate = func(int64) {
+		if !cut && b.diskMatches(0, past) {
+			t.Error("the backup was cut while the header led to it")
+		}
+		cut = true
+	}
+	if err := b.Shrink(); err != nil {
+		t.Fatal(err)
+	}
+	if !cut {
+		t.Error("nothing was cut")
+	}
+	expectOnlyNote(t, b, kept)
+}
+
+func TestDiskBuffer_FullDiskShrinkRetryKeepsNotesReachable(t *testing.T) {
+	kept := []byte("first|later|" + strings.Repeat("k", 200))
+	for failAt := 0; ; failAt++ {
+		if failAt > 50 {
+			t.Fatal("shrinking never succeeds")
+		}
+		b := drained(t, kept, nil, func(b *DiskBuffer) {
+			if err := b.Write([][]byte{[]byte(strings.Repeat("s", 1000))}, []byte("later")); err != nil {
+				t.Fatal(err)
+			}
+		})
+		noGrowth := b.failShrinkWrite
+		n := 0
+		b.failShrinkWrite = func(off int64, data []byte) error {
+			if err := noGrowth(off, data); err != nil {
+				return err
+			}
+			n++
+			if n > failAt {
+				return syscall.EIO
+			}
+			return nil
+		}
+		if err := b.Shrink(); err == nil {
+			b.Close()
+			return
+		}
+
+		b.failShrinkWrite = noGrowth
+		var states [][]byte
+		snapshot := func() {
+			raw, err := os.ReadFile(b.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			states = append(states, raw)
+		}
+		b.onShrinkWrite = func(int64, []byte) { snapshot() }
+		b.onShrinkTruncate = func(int64) { snapshot() }
+		if err := b.Shrink(); err != nil {
+			t.Fatalf("failed at write %d: retry: %v", failAt, err)
+		}
+		expectOnlyNote(t, b, kept)
+		for i, raw := range states {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "buffer.dat"), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			crashed := open(t, Config{Dir: dir})
+			expectBothNotes(t, crashed, fmt.Sprintf("failed at write %d, step %d of the retry", failAt, i))
+			crashed.Close()
+		}
+	}
+}
+
+func TestDiskBuffer_DamagedStagedNoteDoesNotStopOpening(t *testing.T) {
+	b := drained(t, []byte("first|"+strings.Repeat("k", 200)), nil, func(b *DiskBuffer) {
+		if err := b.Write([][]byte{[]byte(strings.Repeat("s", 1000))}, []byte("later")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var raw []byte
+	b.onShrinkWrite = func(off int64, _ []byte) {
+		if b.staged != nil && off == 0 && raw == nil {
+			var err error
+			if raw, err = os.ReadFile(b.path); err != nil {
+				t.Fatal(err)
+			}
+			raw[b.stagedOff+recordHeaderSize+20] ^= 1
+		}
+	}
+	if err := b.Shrink(); err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "buffer.dat"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	b = open(t, Config{Dir: dir})
+	if b.Damaged() == 0 {
+		t.Error("the damage was not counted")
+	}
+	// The originals are still there, before the start was rewritten.
+	expectBothNotes(t, b, "damaged copy")
+	write(t, b, 1, 3)
 }

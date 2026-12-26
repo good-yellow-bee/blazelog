@@ -247,13 +247,9 @@ func (b *DiskBuffer) scan() error {
 		}
 		pos += rec.size
 		switch {
-		case rec.staged && !rec.note:
-		case rec.staged:
-			bad = nil
-			b.count += count
-			whole, count = pos, 0
 		case rec.note:
 			switch {
+			case rec.staged:
 			case len(bad) == 0:
 				b.notes = append(b.notes, rec.data)
 				b.noteOffsets = append(b.noteOffsets, pos-rec.size)
@@ -279,7 +275,7 @@ func (b *DiskBuffer) scan() error {
 			bad = nil
 			b.count += count
 			whole, count = pos, 0
-		case rec.data != nil:
+		case rec.data != nil && !rec.staged:
 			count++
 		}
 	}
@@ -922,13 +918,22 @@ func (b *DiskBuffer) shrinkToNote() error {
 				copy(payload[gap:], keptRecs)
 			}
 			if err := b.shrinkWriteSynced(payload, writeOff, "kept note backup"); err != nil {
+				// An earlier try can have left the header leading past fileEnd.
+				if headerErr := b.shrinkWriteSynced(header(noteOff), 0, "acknowledged position"); headerErr != nil {
+					return errors.Join(err, headerErr)
+				}
 				if writeOff == fileEnd {
 					_ = b.shrinkTruncate(fileEnd)
 				}
-				_ = b.shrinkWriteSynced(header(noteOff), 0, "acknowledged position")
-				// The disk may be full.
-				if ok, stageErr := b.shrinkStaged(keptRecs, noteOff); ok || stageErr != nil {
-					return stageErr
+				if writeOff == fileEnd {
+					// The disk may be full.
+					ok, stageErr := b.shrinkStaged(keptRecs, noteOff)
+					if stageErr != nil {
+						return errors.Join(err, stageErr)
+					}
+					if ok {
+						return nil
+					}
 				}
 				return err
 			}
@@ -945,7 +950,11 @@ func (b *DiskBuffer) shrinkToNote() error {
 		}
 	}
 
-	return b.rewriteStart(keptRecs, max(b.end, prevEnd))
+	if err := b.rewriteStart(keptRecs, max(b.end, prevEnd)); err != nil {
+		return err
+	}
+	b.keptOnDisk = true
+	return nil
 }
 
 // rewriteStart puts the kept note records at the start of the file and cuts the rest.
@@ -974,7 +983,6 @@ func (b *DiskBuffer) rewriteStart(keptRecs []byte, prevEnd int64) error {
 	if err := b.file.Sync(); err != nil {
 		return fmt.Errorf("sync shrunk buffer: %w", err)
 	}
-	b.keptOnDisk = true
 	return nil
 }
 
@@ -1013,8 +1021,9 @@ func (b *DiskBuffer) shrinkStaged(keptRecs []byte, noteOff int64) (bool, error) 
 		dataOff, end := off+recordHeaderSize, off+rec.size
 		var inner []byte
 		if off < keptEnd+4 {
-			// rewriteStart overwrites the head of this record. What follows can be a record within it.
-			off = keptEnd + 4
+			// rewriteStart overwrites the head of this record. What follows can be a record
+			// within it, after its own header, which is still needed until then.
+			off = max(keptEnd+4, dataOff)
 			dataOff = off + recordHeaderSize
 			if dataOff < end {
 				inner = binary.BigEndian.AppendUint32(nil, uint32(end-dataOff)|stagedFlag)
@@ -1086,11 +1095,8 @@ func (b *DiskBuffer) finishStaged(off int64) error {
 	}
 	if keptRecs == nil {
 		b.damaged++ // as with a damaged header
-	} else {
-		if err := b.rewriteStart(keptRecs, b.end); err != nil {
-			return err
-		}
-		b.keptOnDisk = false
+	} else if err := b.rewriteStart(keptRecs, b.end); err != nil {
+		return err
 	}
 	b.acked = b.base + headerSize
 	b.next = b.acked
