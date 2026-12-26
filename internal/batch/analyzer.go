@@ -72,7 +72,7 @@ func (a *Analyzer) Analyze(ctx context.Context, patterns []string) (*Report, err
 	// Expand glob patterns to file list
 	files := ExpandGlobs(patterns)
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no files match the specified patterns: %s", strings.Join(patterns, ", "))
+		return nil, fmt.Errorf("no file to analyze: %s", strings.Join(warnings, "; "))
 	}
 
 	// Create worker pool
@@ -406,6 +406,8 @@ func skippedPaths(patterns []string) []string {
 				skipped = append(skipped, err.Error())
 			} else if !info.IsDir() {
 				found = true
+			} else if match == pattern {
+				skipped = append(skipped, match+" is a directory")
 			}
 		}
 		if !found {
@@ -416,14 +418,17 @@ func skippedPaths(patterns []string) []string {
 	return skipped
 }
 
-// unreadableDirs reports the directories under a wildcard that cannot be looked
-// into, which filepath.Glob passes over.
+// unreadableDirs reports the directories on the way to a path or under a wildcard that
+// cannot be looked into, which filepath.Glob passes over.
 func unreadableDirs(pattern string) []string {
-	dir, name := filepath.Split(pattern)
-	dir = filepath.Clean(dir)
-	if !strings.ContainsAny(dir, "*?[") {
+	if !strings.ContainsAny(pattern, "*?[") {
+		if _, err := os.Lstat(pattern); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return []string{err.Error()}
+		}
 		return nil
 	}
+	dir, name := filepath.Split(pattern)
+	dir = filepath.Clean(dir)
 	unreadable := unreadableDirs(dir) // a wildcard further up
 	dirs, _ := filepath.Glob(dir)
 	for _, d := range dirs {

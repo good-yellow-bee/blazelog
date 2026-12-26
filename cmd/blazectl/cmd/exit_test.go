@@ -184,3 +184,60 @@ func TestParseJSONIsAlwaysJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestParseAutoEndsLikeOtherFormatsOnAnEmptyFile(t *testing.T) {
+	for _, content := range []string{"", "\n\n"} {
+		empty := filepath.Join(t.TempDir(), "rotated.log")
+		if err := os.WriteFile(empty, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range [][]string{{"-o", "table"}, {"-o", "json"}, {"-o", "plain"}} {
+			want, _, err := runStderr(t, append([]string{"parse", "nginx", empty}, mode...)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, stderr, err := runStderr(t, append([]string{"parse", "auto", empty}, mode...)...)
+			if err != nil || got != want || stderr != "" {
+				t.Errorf("%q %v: %v, %q, stderr %q; want %q", content, mode, err, got, stderr, want)
+			}
+		}
+	}
+}
+
+func TestAnalyzeSaysWhyNoFileCanBeRead(t *testing.T) {
+	root := t.TempDir()
+	closed := filepath.Join(root, "closed")
+	if err := os.MkdirAll(filepath.Join(closed, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(closed, "access.log"), []byte(accessLine("/a")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(root, "dangling.log")
+	if err := os.Symlink(filepath.Join(root, "gone.log"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		root:                             root + " is a directory",
+		dangling:                         "no such file",
+		filepath.Join(root, "none.log"):  "no files match: " + filepath.Join(root, "none.log"),
+		filepath.Join(root, "none*.log"): "no files match: ",
+	} {
+		if _, err := runCLI(t, "analyze", path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", path, err, want)
+		}
+	}
+
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	if _, err := os.ReadDir(closed); err == nil {
+		t.Skip("this user can read any directory")
+	}
+	for _, name := range []string{"access.log", "*.log", "logs/access.log", "logs/*.log"} {
+		if _, err := runCLI(t, "analyze", filepath.Join(closed, name)); err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

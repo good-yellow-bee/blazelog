@@ -273,7 +273,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	// Only the fields of the request are written, so a concurrent change of the
 	// other one stays.
-	changes := &models.User{ID: user.ID, Username: user.Username}
+	changes := &models.User{ID: user.ID, Username: user.Username, UpdatedAt: time.Now()}
 
 	// Update email if provided
 	if req.Email != "" {
@@ -294,12 +294,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		user.Email = strings.TrimSpace(req.Email)
-		changes.Email = user.Email
+		changes.Email = strings.TrimSpace(req.Email)
 	}
 
 	// Update role if provided (admin only)
-	oldRole := user.Role
 	if req.Role != "" {
 		// Only admin can change roles
 		if currentUserRole != models.RoleAdmin {
@@ -318,14 +316,11 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusBadRequest, errCodeValidationFailed, err.Error())
 			return
 		}
-		user.Role = role
 		changes.Role = role
 	}
 
-	user.UpdatedAt = time.Now()
-	changes.UpdatedAt = user.UpdatedAt
-
-	if user.Role != oldRole && h.storage.Tokens() != nil {
+	roleChanged := changes.Role != "" && changes.Role != user.Role
+	if roleChanged && h.storage.Tokens() != nil {
 		if err := h.storage.Tokens().RevokeAllForUser(ctx, userID); err != nil {
 			log.Printf("update user error: revoke tokens: %v", err)
 			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
@@ -333,13 +328,18 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.storage.Users().Update(ctx, changes); err != nil {
+	user, err = h.storage.Users().Update(ctx, changes)
+	if err != nil {
 		log.Printf("update user error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
 	}
+	if user == nil {
+		jsonError(w, http.StatusNotFound, errCodeNotFound, "user not found")
+		return
+	}
 
-	if user.Role != oldRole && h.sessions != nil {
+	if roleChanged && h.sessions != nil {
 		h.sessions.DeleteByUserID(userID)
 	}
 

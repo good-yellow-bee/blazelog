@@ -475,3 +475,18 @@ func TestLogBuffer_ByteBudgetCountsDeeplyNestedFields(t *testing.T) {
 		t.Fatalf("first batch failed: %v", err)
 	}
 }
+
+func TestValueBytesOfAWideListAllocatesNothing(t *testing.T) {
+	list := make([]any, 10_000)
+	for i := range list {
+		list[i] = "ab"
+	}
+	value := any(map[string]any{"list": list, "n": 1.5})
+	got := 0
+	if allocs := testing.AllocsPerRun(10, func() { got = valueBytes(value) }); allocs != 0 {
+		t.Errorf("%v allocations", allocs)
+	}
+	if want := 32 + (4 + 32) + (24 + 10_000*(16+2)) + (1 + 32 + 16); got != want {
+		t.Errorf("valueBytes = %d, want %d", got, want)
+	}
+}
