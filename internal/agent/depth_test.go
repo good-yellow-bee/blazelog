@@ -89,10 +89,10 @@ func TestAgent_SendsAnEntryStoredTooDeep(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []*blazelogv1.LogEntry
-	server.answer = func(batch *blazelogv1.LogBatch) *blazelogv1.StreamResponse {
+	server.setAnswer(func(batch *blazelogv1.LogBatch) *blazelogv1.StreamResponse {
 		got = append(got, batch.Entries...)
 		return &blazelogv1.StreamResponse{}
-	}
+	})
 	a.start(t)
 	eventually(t, "all are stored", func() bool { return server.count() == 3 && a.BufferLen() == 0 })
 	server.mu.Lock()
