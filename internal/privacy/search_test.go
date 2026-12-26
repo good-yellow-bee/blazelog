@@ -26,7 +26,7 @@ func checkSearches(t *testing.T, text string) {
 		}
 	}
 	for name, s := range map[string]*startsAt{
-		"labelled phones": &labelledPhones, "national phones": &nationalPhones, "order words": &orderWords,
+		"phones after a label": &labelledPhones, "national phones": &nationalPhones, "order words": &orderWords,
 		"English streets": &englishStreets, "UK postcodes": &ukPostcodes, "URL queries": &urlQueries,
 	} {
 		same(name, s.findAll(text), s.full.FindAllStringSubmatchIndex(text, -1))
@@ -51,7 +51,7 @@ func TestEveryNameBeginsWithASearchWord(t *testing.T) {
 
 // firstLetters are the literal beginnings of everything the expression can match.
 func firstLetters(re *syntax.Regexp) []string {
-	switch re.Op {
+	switch re.Op { //nolint:exhaustive // nothing else has a literal beginning
 	case syntax.OpLiteral:
 		return []string{strings.ToLower(string(re.Rune))}
 	case syntax.OpCapture:
