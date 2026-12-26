@@ -18,6 +18,42 @@ type sqliteTokenRepo struct {
 
 // Create inserts a new refresh token.
 func (r *sqliteTokenRepo) Create(ctx context.Context, token *models.RefreshToken) error {
+	return insertToken(ctx, r.db, token)
+}
+
+// Rotate replaces one refresh token by another in a single transaction.
+func (r *sqliteTokenRepo) Rotate(ctx context.Context, oldHash string, next *models.RefreshToken) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(ctx,
+		"UPDATE refresh_tokens SET revoked = 1, revoked_at = ? WHERE token_hash = ? AND revoked = 0",
+		time.Now(), oldHash)
+	if err != nil {
+		return false, fmt.Errorf("revoke old token: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("revoke old token: %w", err)
+	}
+	if rows != 1 {
+		return false, nil
+	}
+	if err := insertToken(ctx, tx, next); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit token rotation: %w", err)
+	}
+	return true, nil
+}
+
+func insertToken(ctx context.Context, db interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, token *models.RefreshToken) error {
 	if token.ID == "" {
 		token.ID = uuid.New().String()
 	}
@@ -30,7 +66,7 @@ func (r *sqliteTokenRepo) Create(ctx context.Context, token *models.RefreshToken
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`
 
-	_, err := r.db.ExecContext(ctx, query,
+	_, err := db.ExecContext(ctx, query,
 		token.ID,
 		token.UserID,
 		token.TokenHash,
