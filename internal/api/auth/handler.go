@@ -233,13 +233,12 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	// Revoke the refresh token
+	// An unknown or revoked token is no error; an error here is the database's.
 	if err := h.tokenService.RevokeRefreshToken(ctx, req.RefreshToken); err != nil {
 		log.Printf("logout error: revoke token: %v", err)
-		// Don't return error - token might already be revoked
+	} else {
+		log.Printf("logout success")
 	}
-
-	log.Printf("logout success")
 
 	jsonNoContent(w)
 }
