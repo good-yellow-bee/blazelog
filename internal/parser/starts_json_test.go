@@ -34,6 +34,9 @@ func TestPHPMessageOfTheSameWorkerWithoutLevelStartsAnEntry(t *testing.T) {
 	if !StartsEntry(p, first, wrapped("PHP message: PHP Fatal error:  second")) {
 		t.Error("the second message joined the first")
 	}
+	if !StartsEntry(p, first, wrapped("PHP message: PHP Error:  third")) {
+		t.Error("an error joined the first message")
+	}
 	for _, more := range []string{"and more of the first", "PHP Stack trace:", "PHP   1. {main}() /var/www/a.php:0"} {
 		if StartsEntry(p, first, wrapped("PHP message: "+more)) {
 			t.Errorf("%q began an entry", more)

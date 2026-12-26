@@ -34,7 +34,7 @@ var (
 	// count, so a line of a message such as "ERROR: x" does not split it.
 	fpmStart = regexp.MustCompile(`^(?:DEBUG|NOTICE|WARNING|ERROR|ALERT): (?:(?:pid \d+, )?\S+\(\), line \d+: +)?(?:PHP message: |Access to the script |\[pool |failed to |unable to )`)
 	// fpmBare is a diagnostic of PHP itself without the level of PHP-FPM; stack trace lines are not.
-	fpmBare  = regexp.MustCompile(`^PHP message: PHP (?:(?:Recoverable |Catchable )?[Ff]atal error|Parse error|Warning|Notice|Deprecated|Strict Standards): `)
+	fpmBare  = regexp.MustCompile(`^PHP message: PHP (?:(?:Recoverable |Catchable )?[Ff]atal error|Parse error|Error|Warning|Notice|Deprecated|Strict Standards): `)
 	fpmPool  = regexp.MustCompile(`^\[pool ([^\]]+)\] (.*)$`)
 	fpmChild = regexp.MustCompile(`^child \d+ said into std(?:out|err): "(.*?)"?(?:, pipe is closed)?$`)
 	// fpmWorker matches a line of a worker that PHP-FPM wrapped (decorate_workers_output = yes).
