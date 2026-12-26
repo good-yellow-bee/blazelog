@@ -239,38 +239,76 @@ func TestInterruptionAfterVerdictChangesNothing(t *testing.T) {
 	}
 }
 
-func TestInterruptionWhileReportsAreWritten(t *testing.T) {
-	work := t.TempDir()
-	// Writing report.json blocks until the test reads it.
-	pipe := filepath.Join(work, "report.json")
+// whileReportsAreWritten runs act between report.md and report.json, then returns the verdict.
+func whileReportsAreWritten(t *testing.T, l *longRun, act func()) (ok bool, err error) {
+	t.Helper()
+	// Writing report.json blocks until the pipe is read.
+	pipe := filepath.Join(l.d.work, "report.json")
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		t.Skip(err)
 	}
-	l := passedRun(work)
-	type verdict struct {
-		ok  bool
-		err error
-	}
-	got := make(chan verdict)
+	done := make(chan struct{})
 	go func() {
-		ok, err := l.verdict("shop 1")
-		got <- verdict{ok, err}
+		defer close(done)
+		ok, err = l.verdict("shop 1")
 	}()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(work, "report.md")); err == nil {
+		if _, err := os.Stat(filepath.Join(l.d.work, "report.md")); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("no report")
 		}
 	}
-	l.interrupt("stopped by signal")
+	act()
 	if _, err := os.ReadFile(pipe); err != nil {
 		t.Fatal(err)
 	}
-	v := <-got
-	if s := l.state.get(); v.ok || !errors.Is(v.err, errInterrupted) || s.State != stateInterrupted {
-		t.Errorf("ok %v, error %v, state %s", v.ok, v.err, s.State)
+	<-done
+	return ok, err
+}
+
+func TestInterruptionWhileReportsAreWritten(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "one")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l := passedRun(work)
+	ok, err := whileReportsAreWritten(t, l, func() { l.interrupt("stopped by signal") })
+	if ok || !errors.Is(err, errInterrupted) {
+		t.Errorf("ok %v, error %v", ok, err)
+	}
+	if l.fail("a later error") {
+		t.Error("an interrupted run was recorded as failed")
+	}
+	report, err := os.ReadFile(filepath.Join(work, "report.md"))
+	if err != nil || !strings.Contains(string(report), "T16 INTERRUPTED") || strings.Contains(string(report), "PASSED") {
+		t.Errorf("%v: %s", err, report)
+	}
+	var status strings.Builder
+	if err := printStatus(&status, root); err != nil || !strings.Contains(status.String(), stateInterrupted) {
+		t.Errorf("%v: %s", err, status.String())
+	}
+	if _, err := os.Lstat(filepath.Join(work, "report.json")); err == nil {
+		t.Error("report.json is left behind")
+	}
+}
+
+func TestUnwrittenSummaryFails(t *testing.T) {
+	l := passedRun(t.TempDir())
+	report := filepath.Join(l.d.work, "report.md")
+	ok, err := whileReportsAreWritten(t, l, func() {
+		if err := os.Chmod(report, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if f, err := os.OpenFile(report, os.O_APPEND|os.O_WRONLY, 0); err == nil {
+			f.Close()
+			t.Log("this user can write any file")
+		}
+	})
+	if os.Geteuid() != 0 && (ok || err == nil || !strings.Contains(err.Error(), "report.md")) {
+		t.Errorf("ok %v, error %v", ok, err)
 	}
 }
 

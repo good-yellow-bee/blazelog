@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"maps"
 	"math/rand/v2"
@@ -59,11 +60,24 @@ func (l *longRun) interrupt(reason string) {
 	l.end.Lock()
 	defer l.end.Unlock()
 	if l.decided || l.interrupted() {
+		log.Printf("the run has its outcome already, not interrupted: %s", reason)
 		return
 	}
 	log.Printf("interrupted: %s", reason)
 	l.save(func(s *runState) { s.State, s.Reason = stateInterrupted, reason })
 	close(l.stop)
+}
+
+// fail records that the run broke off, unless it was interrupted first.
+func (l *longRun) fail(reason string) (recorded bool) {
+	l.end.Lock()
+	defer l.end.Unlock()
+	if l.interrupted() {
+		return false
+	}
+	l.decided = true
+	l.save(func(s *runState) { s.State, s.Reason = stateFailed, reason })
+	return true
 }
 
 // decide records the verdict, unless the run was interrupted first.
@@ -518,8 +532,9 @@ func (d *driver) long(title string) (ok bool, err error) {
 		return false, err
 	}
 	defer func() {
-		if err != nil && !errors.Is(err, errInterrupted) {
-			l.save(func(s *runState) { s.State, s.Reason = stateFailed, err.Error() })
+		if err != nil && !errors.Is(err, errInterrupted) && !l.fail(err.Error()) {
+			log.Print(err)
+			ok, err = false, errInterrupted
 		}
 	}()
 	l.progress("T16: %d errors in %s, seed %d, commit %s", len(plan), *duration, *seed, d.commit)
@@ -627,6 +642,10 @@ func (l *longRun) verdict(title string) (ok bool, err error) {
 			l.c.mu.Unlock()
 		}
 		fmt.Print("\n", report)
+		// Results written just before the interruption would read like a verdict.
+		if err := os.Remove(filepath.Join(l.d.work, "report.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Print(err)
+		}
 		if err := os.WriteFile(filepath.Join(l.d.work, "report.md"), []byte(report), 0o600); err != nil {
 			log.Print(err) // still no verdict
 		}
@@ -639,6 +658,10 @@ func (l *longRun) verdict(title string) (ok bool, err error) {
 	}
 
 	if ok, err = l.d.report(title); err != nil {
+		if l.interrupted() {
+			log.Print(err)
+			return interrupted()
+		}
 		return false, err
 	}
 	state := statePassed
