@@ -1625,10 +1625,10 @@ func maskPasswordCalls(text string) string {
 		b.WriteString(text[cursor:open])
 		b.WriteString(Secret)
 		cursor = open + end
-		// The list named a later field, whose value may go on past the ")": no telling where
-		// it ends, so nothing after it stays.
+		// The list took in the name of a later field. Where its value ends, and what else holds
+		// it, cannot be told any more, so nothing of the message stays.
 		if reLateSecretFieldPrefix.MatchString(text[open:cursor]) {
-			cursor = len(text)
+			return Secret
 		}
 	}
 	if cursor == 0 {
