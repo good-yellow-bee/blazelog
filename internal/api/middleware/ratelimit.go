@@ -211,7 +211,7 @@ func getClientIP(r *http.Request) string {
 	// Only trust proxy headers if request comes from a trusted proxy
 	if isTrustedProxy(directIP) {
 		// X-Forwarded-For is "client, proxy1, proxy2": each proxy appends the address
-		// it saw, so only what is right of the first untrusted one can be believed.
+		// it saw, so the rightmost untrusted address is the client; what is left of it can be forged.
 		if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xff != "" {
 			parts := strings.Split(xff, ",")
 			for i := len(parts) - 1; i >= 0; i-- {
