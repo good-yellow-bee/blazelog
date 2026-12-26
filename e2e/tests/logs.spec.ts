@@ -154,6 +154,72 @@ test.describe('Log Viewer', () => {
     await expect(page.locator('#logs-advanced-filter')).toHaveValue('');
   });
 
+  test('collapsed advanced filter stays visible with a clear button', async ({ page }) => {
+    const queries = await mockLogs(page, []);
+    await page.goto('/logs');
+    await page.click('text=Show Advanced');
+    await page.fill('#logs-advanced-filter', 'level == "error"');
+    await expect.poll(() => queries.at(-1)?.get('filter')).toBe('level == "error"');
+
+    await page.click('text=Hide Advanced');
+    await expect(page.locator('#logs-active-advanced-filter')).toBeVisible();
+    await expect(page.locator('#logs-active-advanced-filter')).toContainText('level == "error"');
+
+    await page.getByRole('button', { name: 'Clear advanced filter' }).click();
+    await expect(page.locator('#logs-active-advanced-filter')).toBeHidden();
+    await expect.poll(() => queries.at(-1)?.get('filter')).toBeNull();
+  });
+
+  test('changing filter dims old rows and blocks clicks while loading', async ({ page }) => {
+    const { opened, release } = gate();
+    await page.route('**/logs/data?*', async (route) => {
+      const level = new URL(route.request().url()).searchParams.get('level') ?? 'all';
+      if (level === 'error') await opened;
+      const items = [{ id: level, timestamp: new Date().toISOString(), level: 'info', message: `row ${level}` }];
+      await route.fulfill({ json: { items, total: 1, page: 1, per_page: 50, total_pages: 1 } });
+    });
+
+    await page.goto('/logs');
+    await expect(page.locator('#logs-tbody')).toContainText('row all');
+
+    const pendingReq = page.waitForRequest((req) => new URL(req.url()).searchParams.get('level') === 'error');
+    await page.selectOption('#logs-level-filter', 'error');
+    await pendingReq;
+
+    await expect(page.locator('#logs-tbody')).toHaveClass(/opacity-50/);
+    await expect(page.locator('#logs-tbody')).toHaveClass(/pointer-events-none/);
+    await expect(page.locator('#logs-tbody')).toHaveAttribute('aria-busy', 'true');
+    await page.locator('#logs-tbody tr').first().dispatchEvent('click');
+    await expect(page.getByRole('dialog', { name: 'Log entry' })).toBeHidden();
+
+    release();
+    await expect(page.locator('#logs-tbody')).toContainText('row error');
+    await expect(page.locator('#logs-tbody')).not.toHaveClass(/opacity-50/);
+    await page.locator('#logs-tbody tr').first().click();
+    await expect(page.getByRole('dialog', { name: 'Log entry' })).toBeVisible();
+  });
+
+  test('changing export format while pending keeps the requested file extension', async ({ page }) => {
+    await mockLogs(page, []);
+    const { opened, release } = gate();
+    await page.route('**/logs/export?*', async (route) => {
+      await opened;
+      await route.fulfill({ body: '[]', contentType: 'application/json' });
+    });
+
+    await page.goto('/logs');
+    await page.getByRole('button', { name: 'Export' }).first().click();
+    const exportReq = page.waitForRequest('**/logs/export?*');
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('dialog').getByRole('button', { name: 'Export' }).click();
+    await exportReq;
+
+    await page.selectOption('#logs-export-format', 'csv');
+    release();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/\.json$/);
+  });
+
   test('a failed export shows its error in the window', async ({ page }) => {
     await page.route('**/logs/export?*', (route) => route.fulfill({ status: 429, contentType: 'text/plain', body: 'export rate limit exceeded, try again later' }));
     await page.goto('/logs');

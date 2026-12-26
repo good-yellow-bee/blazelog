@@ -156,11 +156,10 @@ templ LogFilters() {
 					type="text"
 					x-model="filterExpr"
 					@input.debounce.500ms="applyFilters()"
-					placeholder='level == "error" OR http_status >= 500'
+					placeholder='level == "error" or http_status >= 500'
 					class="input-field font-mono text-sm"
 				/>
 				<p x-show="filterError" x-cloak class="text-sm text-danger mt-1" x-text="filterError" role="alert"></p>
-				<p x-show="filterExpr" x-cloak class="text-sm text-muted mt-1">While an advanced filter is set, only the project and the time range apply besides it.</p>
 				<!-- Filter Help -->
 				<div x-show="showFilterHelp" x-collapse class="mt-2 p-3 bg-subtle rounded-lg text-sm">
 					<h4 class="font-semibold text-body mb-2">Filter Syntax</h4>
@@ -229,6 +228,27 @@ templ LogFilters() {
 			</div>
 		</div>
 
+		<!-- Active Advanced Filter Notice -->
+		<div
+			id="logs-active-advanced-filter"
+			x-show="hasAdvancedFilter()"
+			x-cloak
+			class="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-hairline bg-subtle px-3 py-2 text-sm"
+		>
+			<div class="min-w-0 flex-1 text-body">
+				<span class="font-medium text-ink">Advanced filter active:</span>
+				<code class="ml-1 font-mono text-xs text-ink break-words" x-text="filterExpr.trim()"></code>
+				<span class="ml-1 text-muted">(only project and time range apply alongside it)</span>
+			</div>
+			<button
+				type="button"
+				@click="clearAdvancedFilter()"
+				class="self-start sm:self-auto text-sm font-medium text-link hover:text-ink shrink-0"
+			>
+				Clear advanced filter
+			</button>
+		</div>
+
 		<!-- Toggle Advanced -->
 		<div class="mt-4 flex justify-between items-center">
 			<button
@@ -266,7 +286,12 @@ templ LogTable() {
 					</th>
 				</tr>
 			</thead>
-			<tbody id="logs-tbody" class="block sm:table-row-group divide-y divide-hairline">
+			<tbody
+				id="logs-tbody"
+				:class="listLoading ? 'opacity-50 pointer-events-none transition-opacity duration-150' : 'transition-opacity duration-150'"
+				:aria-busy="listLoading"
+				class="block sm:table-row-group divide-y divide-hairline"
+			>
 				<!-- Populated by JavaScript using safe DOM methods -->
 				<tr class="block sm:table-row">
 					<td colspan="4" class="block sm:table-cell px-4 py-8 text-center text-muted">
@@ -724,6 +749,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			total: 0,
 			totalPages: 0,
 			loading: false,
+			listLoading: false,
 			isLive: false,
 			liveTimer: null,
 			liveHeld: false,
@@ -801,8 +827,9 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				const params = new URLSearchParams(timeWindow || this.getTimeRange());
 				if (this.projectId) params.set('project_id', this.projectId);
 				// An advanced filter takes precedence over the single filters
-				if (this.filterExpr) {
-					params.set('filter', this.filterExpr);
+				const expr = this.filterExpr.trim();
+				if (expr) {
+					params.set('filter', expr);
 					return params;
 				}
 				if (this.searchText) params.set('q', this.searchText);
@@ -817,6 +844,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			async loadLogs(liveReload = false, reuseWindow = false) {
 				const sequence = ++this.loadSequence;
 				this.loading = true;
+				if (!liveReload) this.listLoading = true;
 				this.filterError = null;
 				this.liveError = '';
 				try {
@@ -852,7 +880,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 					this.logs = [];
 					this.total = 0;
 					this.totalPages = 0;
-					if (this.filterExpr && err.message.includes('filter')) {
+					if (this.hasAdvancedFilter() && err.message.includes('filter')) {
 						this.filterError = err.message;
 						this.showMessage('The advanced filter is not valid', 'text-danger');
 					} else if (err.status === 403 && this.hasNoProject()) {
@@ -861,7 +889,10 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 						this.showMessage(err.message, 'text-danger');
 					}
 				} finally {
-					if (sequence === this.loadSequence) this.loading = false;
+					if (sequence === this.loadSequence) {
+						this.loading = false;
+						this.listLoading = false;
+					}
 				}
 			},
 
@@ -994,6 +1025,7 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			},
 
 			selectLog(index) {
+				if (this.listLoading) return;
 				this.selectedLog = this.logs[index];
 				this.modalView = 'detail';
 			},
@@ -1011,6 +1043,16 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				this.copyState = done ? 'Copied' : 'Copying failed';
 				clearTimeout(this.copyTimer);
 				this.copyTimer = setTimeout(() => { this.copyState = ''; }, 2000);
+			},
+
+			hasAdvancedFilter() {
+				return this.filterExpr.trim().length > 0;
+			},
+
+			clearAdvancedFilter() {
+				this.filterExpr = '';
+				this.filterError = null;
+				this.applyFilters();
 			},
 
 			applyFilters() {
@@ -1113,8 +1155,9 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 				const project = this.projects.find(p => p.id === this.projectId);
 				const parts = ['range: ' + this.range];
 				if (project) parts.push('project: ' + project.name);
-				if (this.filterExpr) {
-					parts.push('advanced filter: ' + this.filterExpr);
+				const expr = this.filterExpr.trim();
+				if (expr) {
+					parts.push('advanced filter: ' + expr);
 				} else {
 					if (this.searchText) parts.push('search: "' + this.searchText + '"');
 					if (this.level) parts.push('level: ' + this.level);
@@ -1132,15 +1175,17 @@ templ LogsScript(isAdmin bool, cspNonce string) {
 			async exportLogs() {
 				this.exporting = true;
 				this.exportError = '';
+				const format = this.exportFormat;
+				const limit = this.exportLimit;
 				try {
 					const params = this.filterParams();
-					params.set('format', this.exportFormat);
-					params.set('limit', this.exportLimit);
+					params.set('format', format);
+					params.set('limit', limit);
 					const blob = await (await request(`/logs/export?${params}`)).blob();
 					const url = URL.createObjectURL(blob);
 					const a = document.createElement('a');
 					a.href = url;
-					a.download = 'logs-export-' + new Date().toISOString().slice(0,10) + '.' + this.exportFormat;
+					a.download = 'logs-export-' + new Date().toISOString().slice(0,10) + '.' + format;
 					a.click();
 					URL.revokeObjectURL(url);
 					this.showExport = false;
