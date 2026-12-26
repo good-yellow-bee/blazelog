@@ -505,12 +505,24 @@ func (p *monologParser) Type() models.LogType { return p.logType }
 // CanParse returns true if the line looks like a line written by Monolog.
 func (p *monologParser) CanParse(line string) bool {
 	if strings.HasPrefix(line, "{") {
-		return monologStart.MatchString(line) && strings.Contains(line, `"level_name":`)
+		return monologStart.MatchString(line) && strings.Contains(line, `"level_name":`) || isJSONRecord(line)
 	}
 	return monologRegex.MatchString(line)
 }
 
 // IsStartOfEntry returns true if the line is the start of a new log entry.
 func (p *monologParser) IsStartOfEntry(line string) bool {
-	return monologStart.MatchString(line)
+	return monologStart.MatchString(line) || isJSONRecord(line)
+}
+
+// isJSONRecord recognizes a record of a formatter that writes the keys in another order.
+func isJSONRecord(line string) bool {
+	if !strings.HasPrefix(line, "{") || !strings.Contains(line, `"level_name":`) || !strings.Contains(line, `"datetime":`) {
+		return false
+	}
+	var record struct {
+		Level    string          `json:"level_name"`
+		Datetime json.RawMessage `json:"datetime"`
+	}
+	return json.Unmarshal([]byte(line), &record) == nil && record.Level != "" && record.Datetime != nil
 }
