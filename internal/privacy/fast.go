@@ -293,7 +293,8 @@ func maybeNationalPhone(s string) bool {
 }
 
 // maskCardsFast replaces 13-19 digit card-like numbers (with optional single spaces or dashes)
-// bounded by non-alphanumeric characters (and not preceded by '.' or followed by '.'/',' + digit).
+// bounded by non-alphanumeric characters, not preceded by '.' nor followed by '.' + digit;
+// before ',' + digit only a number with a valid check digit is taken.
 func maskCardsFast(text string) string {
 	n := len(text)
 	var b strings.Builder

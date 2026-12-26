@@ -15,6 +15,9 @@ func TestAuthorizationCredentialsAfterTheScheme(t *testing.T) {
 		"Authorization: AWS4-HMAC-SHA256 Credential=a/b, Signature=c":                  "Authorization: [secret] [secret]",
 		`Authorization: Digest username = "jan", response = "abc123"`:                  "Authorization: [secret] [secret]",
 		"Authorization: Basic YTo=, status=401":                                        "Authorization: [secret] [secret], status=401",
+		`Authorization: ApiKey "VioletBird123456"`:                                     "Authorization: [secret] [secret]",
+		`{"m":"Authorization: ApiKey user=jan","status":500}`:                          `{"m":"Authorization: [secret] [secret]","status":500}`,
+		"Authorization: Digest username=jan, request took 20 ms":                       "Authorization: [secret] [secret], request took 20 ms",
 		"Authorization: failed for user":                                               "Authorization: [secret] for user",
 		"Authorization: Basic authentication":                                          "Authorization: [secret] [token]",
 	})
@@ -34,14 +37,19 @@ func TestCardNumberBeforeACommaAndADigit(t *testing.T) {
 func TestBracketedPersonalFieldsOfAForm(t *testing.T) {
 	t.Parallel()
 	masks(t, map[string]string{
-		"billing[phone]=601234567":        "billing[phone]=[phone]",
-		`{"billing[phone]":"601234567"}`:  `{"billing[phone]":[phone]}`,
-		"shipping[address]=Lipowa":        "shipping[address]=[address]",
-		"data[0][phone]=601234567":        "data[0][phone]=[phone]",
-		"a=1&x[Phone]=601234567":          "a=1&x[Phone]=[query]",
-		"[phone]: ready":                  "[phone]: ready",
-		"fax%3d[phone]:private":           "fax%3d[phone]:private",
-		"see [order]: created":            "see [order]: created",
-		"billing[phone]=601 234 567 tail": "billing[phone]=[phone]",
+		"billing[phone]=601234567":                                        "billing[phone]=[phone]",
+		`{"billing[phone]":"601234567"}`:                                  `{"billing[phone]":[phone]}`,
+		"shipping[address]=Lipowa":                                        "shipping[address]=[address]",
+		"data[0][phone]=601234567":                                        "data[0][phone]=[phone]",
+		"a=1&x[Phone]=601234567":                                          "a=1&x[Phone]=[query]",
+		"billing[address] = Lipowa":                                       "billing[address] = [address]",
+		"billing[address][0]=Lipowa":                                      "billing[address][0]=[address]",
+		`if ($a[phone]=="") {`:                                            `if ($a[phone]=="") {`,
+		"/x?billing[phone]=601234567 HTTP/1.1":                            "/x?billing[phone]=[query] HTTP/1.1",
+		"billing[phone]=601234567 mysqli_connect('db', 'shop', 'violet')": "billing[phone]=[phone]])",
+		"[phone]: ready":                                                  "[phone]: ready",
+		"fax%3d[phone]:private":                                           "fax%3d[phone]:private",
+		"see [order]: created":                                            "see [order]: created",
+		"billing[phone]=601 234 567 tail":                                 "billing[phone]=[phone]",
 	})
 }

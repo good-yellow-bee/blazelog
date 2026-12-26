@@ -27,6 +27,9 @@ const (
 	printRPersonalSuffix = `\]\s*=>\s*`
 	personalSuffix       = `(?:\]?\[\w*\])*\]?(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*`
 
+	// one name=value of an Authorization header; "==" is the padding of a credential
+	authParam = `[\w-]+[ \t]*=[ \t]*(?:\\?"[^"\\\r\n]*\\?"|[^\s,;="'<>\\][^\s,;"'<>\\]*)`
+
 	anyPersonalPattern = personalNamePattern + `|` + personalAddressPattern + `|` + personalPhonePattern + `|` + personalOrderPattern
 
 	upChars  = "A-ZÀ-ÖØ-ÞĄĆĘŁŃŚŹŻ"
@@ -62,10 +65,12 @@ var (
 
 	// 3b. An Authorization value with its scheme, whose credential may outlive rule 5
 	reAuthScheme = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?` +
-		`(?:basic|bearer|token|digest|oauth|api-?key|key|hoba|mutual|negotiate|ntlm|aws4-hmac-sha256|sharedkey|hmac|jwt)[ \t]`)
-	// The credential, or the rest of the line where it is a list of name=value
+		`(?:basic|bearer|token|digest|oauth|api-?key|negotiate|ntlm|aws4-hmac-sha256|sharedkey|hmac|jwt|splunk|ssws|geniekey|hawk|signature)[ \t]`)
+	// The credential, quoted or not, or a list of name=value parameters
 	reAuthLeft = regexp.MustCompile(`(?i)(authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+)` +
-		`([\w-]+(?:=[^=\s,;]|[ \t]+=[ \t]*[^=\s,;]|=[ \t]+")[^\r\n]*|[^\s,;"'<>\\]+)`)
+		`(` + authParam + `(?:[ \t]*,[ \t]*` + authParam + `)*|"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
+
+	reFormIndexes = regexp.MustCompile(`^(?:\[\w*\]){1,9}`)
 
 	// 4. user:pass@ in URL
 	reURLCreds = regexp.MustCompile(`://([^/\s:@]+:[^/\s@]+)@`)
@@ -401,6 +406,12 @@ func applyBuiltinRules(text string) string {
 		text = maskURLQueries(text)
 	}
 
+	// 21. Password arguments, the whole list goes, with what other rules left of it.
+	// Before the pass below, which could take the name of a call for a value.
+	if maybePasswordCall(text) {
+		text = maskPasswordCalls(text)
+	}
+
 	// Secret fields the first pass cannot read. After all other rules, so that no value is
 	// cut before one of them has seen it whole.
 	if fieldSep && (strings.IndexByte(text, '\n') >= 0 || strings.IndexByte(text, ']') >= 0) && maybeSecretField(text) {
@@ -415,11 +426,6 @@ func applyBuiltinRules(text string) string {
 	// Credentials left after an authorization scheme that rule 5 took for the value.
 	if containsFoldASCII(original, "authorization") && reAuthScheme.MatchString(original) {
 		text = maskAuthLeft(text)
-	}
-
-	// 21. Password arguments, last: the whole list goes, with what other rules left of it
-	if maybePasswordCall(text) {
-		text = maskPasswordCalls(text)
 	}
 
 	return text
@@ -1229,6 +1235,13 @@ func maskPersonalFields(text string, late bool) string {
 			}
 		}
 
+		// A form value the query rule has masked is followed by the rest of a request line.
+		if late && strings.HasPrefix(text[end:], Query) {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
 		// Do not match "::" (e.g. Address::validate)
 		prefix := text[start:end]
 		trimmed := strings.TrimRight(prefix, " \t\r\n")
@@ -1278,9 +1291,13 @@ func isFormKey(text string, i int, key string) bool {
 }
 
 // isFormSeparator reports what follows the key of a form field. "[phone]:" and "[phone] "
-// are how text goes on after a placeholder.
+// are how text goes on after a placeholder, and "==" is code.
 func isFormSeparator(s string) bool {
-	return s != "" && strings.IndexByte(`="'\`, s[0]) >= 0 || len(s) >= 3 && strings.EqualFold(s[:3], "%3d")
+	s = reFormIndexes.ReplaceAllString(s, "")
+	if t := strings.TrimLeft(s, " \t"); strings.HasPrefix(t, "=") {
+		return !strings.HasPrefix(t, "==")
+	}
+	return s != "" && strings.IndexByte(`"'\`, s[0]) >= 0 || len(s) >= 3 && strings.EqualFold(s[:3], "%3d")
 }
 
 // scanPersonalValue scans the value of a personal-data-named field starting at text[start].
