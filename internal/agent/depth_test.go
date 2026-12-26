@@ -88,11 +88,19 @@ func TestAgent_SendsAnEntryStoredTooDeep(t *testing.T) {
 	if err := queue.Close(); err != nil {
 		t.Fatal(err)
 	}
+	var got []*blazelogv1.LogEntry
+	server.answer = func(batch *blazelogv1.LogBatch) *blazelogv1.StreamResponse {
+		got = append(got, batch.Entries...)
+		return &blazelogv1.StreamResponse{}
+	}
 	a.start(t)
 	eventually(t, "all are stored", func() bool { return server.count() == 3 && a.BufferLen() == 0 })
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	if server.ids["deep"] != "deep" {
-		t.Errorf("ID %q", server.ids["deep"])
+	if len(got) != 3 || got[0].Id != "before" || got[1].Id != "deep" || got[2].Id != "after" {
+		t.Fatalf("got %d entries, want before, deep and after in this order", len(got))
+	}
+	if got[1].Fields != nil || got[1].Message != "deep" || got[1].Raw == "" {
+		t.Errorf("deep entry: fields kept %v, message %q", got[1].Fields != nil, got[1].Message)
 	}
 }

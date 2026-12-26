@@ -84,13 +84,8 @@ var fieldsNumber = (&blazelogv1.LogEntry{}).ProtoReflect().Descriptor().Fields()
 // fitDepth returns an encoded entry without its fields if they are nested too deeply,
 // with everything else as it was.
 func fitDepth(data []byte) []byte {
-	// A level takes at least two bytes.
+	// A level takes at least two bytes, so a short entry is not looked into.
 	if len(data) < 2*maxEntryDepth {
-		return data
-	}
-	entry := &blazelogv1.LogEntry{}
-	cause := proto.UnmarshalOptions{RecursionLimit: maxEntryDepth}.Unmarshal(data, entry)
-	if cause == nil {
 		return data
 	}
 	kept := make([]byte, 0, len(data))
@@ -103,6 +98,14 @@ func fitDepth(data []byte) []byte {
 			kept = append(kept, rest[:n]...)
 		}
 		rest = rest[n:]
+	}
+	if len(data)-len(kept) < 2*maxEntryDepth {
+		return data // long texts, small fields
+	}
+	entry := &blazelogv1.LogEntry{}
+	cause := proto.UnmarshalOptions{RecursionLimit: maxEntryDepth}.Unmarshal(data, entry)
+	if cause == nil {
+		return data
 	}
 	if err := proto.Unmarshal(kept, entry); err != nil {
 		return data
