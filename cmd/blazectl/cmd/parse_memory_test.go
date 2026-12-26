@@ -55,6 +55,17 @@ func TestParseBoundsOneEntry(t *testing.T) {
 	}
 }
 
+func TestParseWarnsOfATruncatedEntryThatDoesNotParse(t *testing.T) {
+	lines := []string{"[99-Jan-2026 10:00:00 UTC] PHP Warning:  boom"}
+	for range 20 {
+		lines = append(lines, strings.Repeat("a", 1<<20))
+	}
+	out, stderr, err := runStderr(t, "parse", "php", writeLog(t, lines...), "-o", "json")
+	if err != nil || out != "[]\n" || !strings.Contains(stderr, "line 1") {
+		t.Errorf("%v: %q, %q", err, out, stderr)
+	}
+}
+
 func TestAnalyzeBoundsOneEntry(t *testing.T) {
 	long := strings.Repeat("a", 1<<20)
 	lines := []string{"[2026-01-02T15:04:05.000000+00:00] main.ERROR: boom [] []"}

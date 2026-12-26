@@ -51,6 +51,8 @@ sleep 2 | openssl s_client -connect logs.example.com:9443 -CAfile ca/ca.crt \
 
 Nothing renews certificates by itself. Before the end date run the same `blazelog cert` command again, it overwrites the old files. Copy the new ones and restart the program that uses them. The other side needs no change as long as the CA stays the same.
 
+An expired CA cannot issue anything: the command fails with `CA certificate expired on <date>`. Make a new CA in a new folder, issue all certificates again and replace `ca.crt` everywhere. For an install with `setup.sh` see [Certificates](../DEPLOYMENT.md#certificates).
+
 ## Lock Out an Agent
 
 [Remove the agent or give it a new key](../DEPLOYMENT.md#agents); this works at once. A single certificate cannot be revoked. If `ca.key` got into wrong hands, make a new CA in a new folder, issue all certificates again and replace `ca.crt` everywhere.

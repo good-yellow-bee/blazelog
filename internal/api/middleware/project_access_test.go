@@ -23,8 +23,8 @@ func (m *mockProjectRepo) GetByID(ctx context.Context, id string) (*models.Proje
 func (m *mockProjectRepo) GetByName(ctx context.Context, name string) (*models.Project, error) {
 	return nil, nil
 }
-func (m *mockProjectRepo) UpdateFields(context.Context, string, string, *string, time.Time) error {
-	return nil
+func (m *mockProjectRepo) UpdateFields(context.Context, string, string, *string, time.Time) (*models.Project, error) {
+	return nil, nil
 }
 
 func (m *mockProjectRepo) Update(ctx context.Context, project *models.Project) error { return nil }

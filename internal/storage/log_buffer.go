@@ -144,33 +144,26 @@ func recordBytes(r *LogRecord) int {
 }
 
 func valueBytes(v any) int {
-	total := 0
-	stack := []any{v}
-	for len(stack) > 0 {
-		cur := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		switch x := cur.(type) {
-		case string:
-			total += len(x)
-		case []byte:
-			total += len(x)
-		case map[string]any:
-			total += 32
-			for k, val := range x {
-				total += len(k) + 32
-				stack = append(stack, val)
-			}
-		case []any:
-			total += 24
-			for _, elem := range x {
-				total += 16
-				stack = append(stack, elem)
-			}
-		default:
-			total += 16
+	switch x := v.(type) {
+	case string:
+		return len(x)
+	case []byte:
+		return len(x)
+	case map[string]any:
+		total := 32
+		for k, val := range x {
+			total += len(k) + 32 + valueBytes(val)
 		}
+		return total
+	case []any:
+		total := 24
+		for _, elem := range x {
+			total += 16 + valueBytes(elem)
+		}
+		return total
+	default:
+		return 16
 	}
-	return total
 }
 
 // AddBatch takes entries for storing. The channel gets one result: nil once they
