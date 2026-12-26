@@ -221,7 +221,7 @@ func (r *reader) markInitialCopies() {
 			continue
 		}
 		for _, o := range r.streams {
-			if o == s || o.f == nil || o.isCopy() || filepath.Dir(s.at) != filepath.Dir(r.target(o.path)) || !isRotated(r.target(o.path), s.at) || s.info.Size() > o.info.Size() {
+			if o == s || o.f == nil || o.isCopy() || canonicalDir(filepath.Dir(r.target(s.at))) != canonicalDir(filepath.Dir(r.target(o.path))) || !isRotated(r.target(o.path), s.at) || s.info.Size() > o.info.Size() {
 				continue
 			}
 			if !sameStart(o.f, s.f) || !r.sameEnd(s, o) || !samePrefix(s.f, o.f, s.info.Size()) {
@@ -588,6 +588,10 @@ func staticRoot(pattern string) string {
 		}
 		dir = parent
 	}
+	return canonicalDir(dir)
+}
+
+func canonicalDir(dir string) string {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
