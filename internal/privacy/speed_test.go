@@ -23,7 +23,7 @@ func TestPostcodesBeforeALongBlankTailTakeLinearTime(t *testing.T) {
 	text := strings.Repeat("00-950 x ", 20_000) + strings.Repeat(" ", 400_000)
 	start := time.Now()
 	_ = Default().MaskText(text)
-	if d := time.Since(start); d > time.Second {
+	if d := time.Since(start); d > 8*time.Second { // under -race with coverage the fixed code takes about 1 s
 		t.Errorf("took %v", d)
 	}
 }
