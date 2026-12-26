@@ -1519,3 +1519,42 @@ func TestFirstStartBeginningDuringCopytruncateReadsOnce(t *testing.T) {
 	d.add("app.log", 11, 11)
 	r.collect(11, 11)
 }
+
+func TestWildcardSymlinkOutsideDirWarnsOnce(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "other.log")
+	d.must(os.WriteFile(outsideFile, []byte("line 00001\nline 00002\n"), 0o600))
+	d.must(os.Symlink(outsideFile, d.file("link.log")))
+
+	subDir := d.file("sub")
+	d.must(os.MkdirAll(subDir, 0o700))
+	insideFile := filepath.Join(subDir, "inside.log")
+	d.must(os.WriteFile(insideFile, []byte("line 00003\n"), 0o600))
+	d.must(os.Symlink(insideFile, d.file("inlink.log")))
+
+	r := d.reader("*.log")
+	r.pass()
+	r.pass()
+
+	var warnings, lines int
+	for len(r.mt.lines) > 0 {
+		line := <-r.mt.lines
+		if line.Err != nil {
+			if strings.Contains(line.Err.Error(), "outside") {
+				warnings++
+			}
+			continue
+		}
+		if !line.Quiet {
+			lines++
+		}
+	}
+	if warnings != 1 {
+		t.Fatalf("got %d outside-directory warnings, want 1", warnings)
+	}
+	if lines != 3 {
+		t.Fatalf("got %d lines read, want 3 (symlink reading must not be blocked)", lines)
+	}
+}

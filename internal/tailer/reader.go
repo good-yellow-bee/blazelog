@@ -59,8 +59,9 @@ type reader struct {
 	skip     map[string]position.Position // what files not readable at the first start held then, by path
 	blind    bool                         // something could not be looked at, so nothing counts as gone or new
 	since    time.Time                    // stands in for paths not in seen: files changed before are not ours
-	links    map[string]string            // where paths that are symbolic links lead
-	reported map[string]string            // current problem by path
+	links       map[string]string // where paths that are symbolic links lead
+	warnedLinks map[string]bool   // wildcard matches already warned for escaping their directory
+	reported    map[string]string // current problem by path
 	missing  map[string]time.Time         // patterns without a file, since when
 	outbox   []Line                       // reports to send
 	buf      []byte
@@ -100,6 +101,7 @@ func (r *reader) open(fromEnd bool) error {
 	r.seen = make(map[string]time.Time)
 	r.missing = make(map[string]time.Time)
 	r.links = make(map[string]string)
+	r.warnedLinks = make(map[string]bool)
 	r.skip = make(map[string]position.Position)
 
 	for _, pattern := range r.mt.patterns {
@@ -488,6 +490,10 @@ func (r *reader) match() (files []file, missing []string) {
 				paths = matches
 			}
 		}
+		var patternRoot string
+		if !r.mt.literal && hasMeta(pattern) {
+			patternRoot = staticRoot(pattern)
+		}
 		found := false
 		for _, path := range paths {
 			info, err := os.Stat(path)
@@ -504,6 +510,9 @@ func (r *reader) match() (files []file, missing []string) {
 			}
 			found = true
 			r.resolve(path)
+			if patternRoot != "" {
+				r.warnOutsideRoot(path, patternRoot)
+			}
 			files = append(files, file{at: path, path: path, info: info})
 		}
 		if !found {
@@ -544,6 +553,42 @@ func (r *reader) glob(pattern string) []string {
 }
 
 func hasMeta(path string) bool { return strings.ContainsAny(path, `*?[\`) }
+
+// staticRoot returns the canonical directory prefix of pattern before any glob metacharacter.
+func staticRoot(pattern string) string {
+	dir := filepath.Dir(pattern)
+	for hasMeta(dir) {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return filepath.Clean(dir)
+}
+
+func (r *reader) warnOutsideRoot(path, root string) {
+	if r.warnedLinks[path] {
+		return
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+		return
+	}
+	r.warnedLinks[path] = true
+	r.outbox = append(r.outbox, Line{
+		FilePath: path,
+		Time:     time.Now(),
+		Err:      fmt.Errorf("warning: %s follows a link outside %s to %s", path, root, resolved),
+	})
+}
 
 // resolve remembers where a link leads: files are rotated there, not next to the link.
 func (r *reader) resolve(path string) {
