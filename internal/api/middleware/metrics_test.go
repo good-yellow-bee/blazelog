@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,7 +32,7 @@ func TestPrometheusMiddleware_BoundedLabels(t *testing.T) {
 			counter := metrics.HTTPRequestsTotal.WithLabelValues(tt.wantMethod, tt.wantPath, tt.wantStatus)
 			before := counterValue(t, counter)
 
-			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(tt.method, tt.target, nil))
+			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(context.Background(), tt.method, tt.target, nil))
 
 			if got := counterValue(t, counter) - before; got != 1 {
 				t.Errorf("%s %s %s counted %v times, want 1", tt.wantMethod, tt.wantPath, tt.wantStatus, got)
