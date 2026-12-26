@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -248,10 +247,10 @@ func maskTrace(m *privacy.Masker, mask func(string) string, raw, maskedRaw, trac
 	}
 	// Compared without the length limit, which mask applies to the parts and the whole apart.
 	whole, apart := maskedRaw, masked
-	if strings.HasSuffix(whole, cutMarkEnd) {
+	if strings.HasSuffix(whole, parser.CutMarkEnd) {
 		whole = m.MaskText(raw)
 	}
-	if trace != tail || strings.HasSuffix(apart, cutMarkEnd) {
+	if trace != tail || strings.HasSuffix(apart, parser.CutMarkEnd) {
 		apart = m.MaskText(tail)
 	}
 	if whole == m.MaskText(head)+"\n"+apart {
@@ -311,13 +310,31 @@ func keepHidden(m *privacy.Masker, entry *models.LogEntry, original map[string]s
 	}
 }
 
-var placeholders = strings.NewReplacer(privacy.Email, " ", privacy.IP, " ", privacy.Token, " ", privacy.Secret, " ",
-	privacy.Card, " ", privacy.Name, " ", privacy.Address, " ", privacy.Phone, " ", privacy.Order, " ", privacy.Query, " ")
+var placeholderList = []string{privacy.Email, privacy.IP, privacy.Token, privacy.Secret, privacy.Card,
+	privacy.Name, privacy.Address, privacy.Phone, privacy.Order, privacy.Query}
+
+var placeholders = func() *strings.Replacer {
+	pairs := make([]string, 0, 2*len(placeholderList))
+	for _, p := range placeholderList {
+		pairs = append(pairs, p, " ")
+	}
+	return strings.NewReplacer(pairs...)
+}()
+
+// beginsOne reports whether word begins one of the words still allowed.
+func beginsOne(left map[string]int, word string) bool {
+	for whole, n := range left {
+		if n > 0 && strings.HasPrefix(whole, word) {
+			return true
+		}
+	}
+	return false
+}
 
 // showsOnly reports whether each word of text, placeholders aside, is in allowed at
 // least as often. The mark on cut text is not compared.
 func showsOnly(text, allowed string) bool {
-	cut := strings.HasSuffix(text, cutMarkEnd)
+	cut := strings.HasSuffix(text, parser.CutMarkEnd)
 	if cut {
 		if i := strings.LastIndex(text, parser.CutMark); i >= 0 {
 			text = text[:i]
@@ -328,15 +345,15 @@ func showsOnly(text, allowed string) bool {
 		left[word]++
 	}
 	// The cut can end inside a placeholder, or inside a word.
-	if i := strings.LastIndexByte(text, '['); cut && i >= 0 && !strings.Contains(text[i:], "]") {
+	if i := strings.LastIndexByte(text, '['); cut && i >= 0 && slices.ContainsFunc(placeholderList, func(p string) bool {
+		return strings.HasPrefix(p, text[i:])
+	}) {
 		text = text[:i]
 	}
 	words := strings.FieldsFunc(placeholders.Replace(text), notInWord)
 	for n, word := range words {
 		if left[word] == 0 {
-			if cut && n == len(words)-1 && slices.ContainsFunc(slices.Collect(maps.Keys(left)), func(whole string) bool {
-				return strings.HasPrefix(whole, word)
-			}) {
+			if cut && n == len(words)-1 && strings.HasSuffix(text, word) && beginsOne(left, word) {
 				continue
 			}
 			return false
@@ -370,8 +387,6 @@ func limitText(text string, left int64) (string, bool) {
 	return text + cutMark(left), true
 }
 
-const cutMarkEnd = " bytes left out]"
-
 func cutMark(left int64) string {
-	return fmt.Sprintf(parser.CutMark+"%d"+cutMarkEnd, left)
+	return fmt.Sprintf(parser.CutMark+"%d"+parser.CutMarkEnd, left)
 }
