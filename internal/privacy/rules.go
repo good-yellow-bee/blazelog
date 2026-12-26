@@ -67,9 +67,7 @@ var (
 	// name=value parameters, or one credential
 	reAuthLeft = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+`)
 	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
-	// A credential with one "=" of padding, at the end of a string
-	reAuthPadded = regexp.MustCompile(`^[\w+/-]+=\\*["'](?:[}\]]+(?:[,\s]|$)|,[ \t]*\\*["'][\w@]|$)`)
-	reAuthOne    = regexp.MustCompile(`^[^\s,;"'<>\\]+`) // one credential without quotes
+	reAuthOne  = regexp.MustCompile(`^[^\s,;"'<>\\]+`) // one credential without quotes
 
 	// The rest of a URL query value behind an apostrophe, as in O'Keefe
 	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'+[\p{L}\p{N}%][^&#\s"'<>]*)+`)
@@ -441,19 +439,8 @@ func applyBuiltinRules(text string) string {
 		text = maskPersonalFields(text, true)
 	}
 
-	// Apostrophes in query values, then what the quick checks above are too narrow for. Here,
-	// so that no rule before reads a text another way.
-	if h&(hintQuery|hintEq) == (hintQuery|hintEq) && strings.IndexByte(text, '\'') >= 0 {
-		text = reQueryTail.ReplaceAllString(text, "${1}"+Query)
-	}
-	if h&hintDigit != 0 && !maybeEnglishStreet(text) && houseNumberStarts(text, 0) >= 0 {
-		text = reEnglishStreet.ReplaceAllStringFunc(text, func(match string) string {
-			if strings.Contains(match, "\n") { // two lines, not a street
-				return match
-			}
-			return Address
-		})
-	}
+	// What the quick checks above are too narrow for. Here, so that no rule before reads a text
+	// another way.
 	odd := foldsBeyondASCII(text)
 	if odd || strings.IndexByte(text, '\f') >= 0 {
 		text = reAuthHeader.ReplaceAllString(text, "${1}${2}"+Token)
@@ -466,15 +453,27 @@ func applyBuiltinRules(text string) string {
 		text = maskSecretFields(text, &secretFields, false)
 	}
 
-	// The rest of a value that begins with "[secret]".
-	if fieldSep && strings.Contains(text, Secret) {
-		text = reGluedSecret.ReplaceAllStringFunc(text, maskGlued)
-	}
 	// Credentials left after an authorization scheme that rule 5 took for the value.
 	if containsFoldASCII(original, "authorization") && reAuthScheme.MatchString(original) {
 		text = maskAuthLeft(text)
 	}
 
+	// These take what is glued to a value, which may be the name of a header: after that pass.
+	if h&(hintQuery|hintEq) == (hintQuery|hintEq) && strings.IndexByte(text, '\'') >= 0 {
+		text = reQueryTail.ReplaceAllString(text, "${1}"+Query)
+	}
+	if h&hintDigit != 0 && !maybeEnglishStreet(text) && houseNumberStarts(text, 0) >= 0 {
+		text = reEnglishStreet.ReplaceAllStringFunc(text, func(match string) string {
+			if strings.Contains(match, "\n") { // two lines, not a street
+				return match
+			}
+			return Address
+		})
+	}
+	// The rest of a value that begins with "[secret]".
+	if fieldSep && strings.Contains(text, Secret) {
+		text = reGluedSecret.ReplaceAllStringFunc(text, maskGlued)
+	}
 	// Last: an address glued to the next word would take the name of a header with it.
 	if h&hintNonASCII != 0 {
 		text = maskUnicodeEmails(text)
@@ -979,7 +978,7 @@ func maskAuthLeft(text string) string {
 		}
 		rest := text[start:]
 		end := 0
-		if reAuthList.MatchString(rest) && !reAuthPadded.MatchString(rest) {
+		if reAuthList.MatchString(rest) {
 			end = authListEnd(rest)
 		} else {
 			end = authCredential(rest)
