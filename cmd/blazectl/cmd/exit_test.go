@@ -102,6 +102,30 @@ func TestAnalyzeFailsOnUnreadableDirectoryUnderWildcard(t *testing.T) {
 	}
 }
 
+func TestAnalyzeFailsOnUnreadableDirectoryFurtherUp(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"open/logs", "closed/logs"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "access.log"), []byte(accessLine("/a")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := filepath.Join(root, "closed")
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	if _, err := os.ReadDir(closed); err == nil {
+		t.Skip("this user can read any directory")
+	}
+	_, stderr, err := runStderr(t, "analyze", filepath.Join(root, "*", "*", "access.log"), "-o", "plain")
+	if err == nil || !strings.Contains(stderr, closed) {
+		t.Errorf("err = %v, stderr = %q", err, stderr)
+	}
+}
+
 func TestAnalyzeAcceptsEmptyFiles(t *testing.T) {
 	good := writeLog(t, accessLine("/a"))
 	for _, content := range []string{"", "\n\n"} {

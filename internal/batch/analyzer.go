@@ -272,17 +272,17 @@ func (a *Analyzer) parseSingleLine(ctx context.Context, scanner *bufio.Scanner, 
 }
 
 func (a *Analyzer) parseMultiLine(ctx context.Context, scanner *bufio.Scanner, p parser.MultiLineParser, stats *FileStats, path string) (parseErrors, parsed, errors int64) {
-	var currentLines []string
+	var current EntryLines
 	var startLineNum int64
 	lineNum := int64(0)
 	count := 0
 
 	processEntry := func() {
-		if len(currentLines) == 0 {
+		if len(current.Lines) == 0 {
 			return
 		}
 
-		entry, err := p.ParseMultiLine(currentLines)
+		entry, err := p.ParseMultiLine(current.Lines)
 		if err != nil {
 			parseErrors++
 			return
@@ -332,8 +332,8 @@ func (a *Analyzer) parseMultiLine(ctx context.Context, scanner *bufio.Scanner, p
 		}
 
 		first := ""
-		if len(currentLines) > 0 {
-			first = currentLines[0]
+		if len(current.Lines) > 0 {
+			first = current.Lines[0]
 		}
 		if parser.StartsEntry(p, first, line) {
 			// Process previous entry
@@ -343,10 +343,10 @@ func (a *Analyzer) parseMultiLine(ctx context.Context, scanner *bufio.Scanner, p
 			}
 
 			// Start new entry
-			currentLines = []string{line}
+			current.Start(line)
 			startLineNum = lineNum
-		} else if len(currentLines) > 0 {
-			currentLines = append(currentLines, line)
+		} else if len(current.Lines) > 0 {
+			current.Add(line)
 		} else {
 			parseErrors++
 		}
@@ -424,7 +424,7 @@ func unreadableDirs(pattern string) []string {
 	if !strings.ContainsAny(dir, "*?[") {
 		return nil
 	}
-	var unreadable []string
+	unreadable := unreadableDirs(dir) // a wildcard further up
 	dirs, _ := filepath.Glob(dir)
 	for _, d := range dirs {
 		if info, err := os.Stat(d); err != nil || !info.IsDir() {

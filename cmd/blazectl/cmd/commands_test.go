@@ -13,6 +13,25 @@ import (
 	"github.com/spf13/pflag"
 )
 
+// resetFlags gives the flags of a command their defaults back: they keep their
+// values between runs of one process.
+func resetFlags(args []string) {
+	target, _, err := rootCmd.Find(args)
+	if err != nil {
+		return
+	}
+	target.Flags().VisitAll(func(f *pflag.Flag) {
+		if f.Changed {
+			if slice, ok := f.Value.(pflag.SliceValue); ok {
+				_ = slice.Replace(nil) // Set would append to it
+			} else {
+				_ = f.Value.Set(f.DefValue)
+			}
+			f.Changed = false
+		}
+	})
+}
+
 // runCLI runs the command and returns what it printed to standard output.
 func runCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
@@ -31,21 +50,7 @@ func runCLI(t *testing.T, args ...string) (string, error) {
 		rootCmd.SetArgs(nil)
 		rootCmd.SetOut(nil)
 		rootCmd.SetErr(nil)
-		target, _, err := rootCmd.Find(args)
-		if err != nil {
-			return
-		}
-		// Flags keep their values between runs of one process.
-		target.Flags().VisitAll(func(f *pflag.Flag) {
-			if f.Changed {
-				if slice, ok := f.Value.(pflag.SliceValue); ok {
-					_ = slice.Replace(nil) // Set would append to it
-				} else {
-					_ = f.Value.Set(f.DefValue)
-				}
-				f.Changed = false
-			}
-		})
+		resetFlags(args)
 	}()
 	rootCmd.SetOut(io.Discard)
 	rootCmd.SetErr(io.Discard)
