@@ -187,8 +187,9 @@ func (h *Handler) renderStatsJSON(w http.ResponseWriter, r *http.Request, timeRa
 func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID string, access *middleware.ProjectAccess) (*DashboardStatsResponse, error) {
 	startTime, endTime, interval := parseTimeRange(timeRange)
 	filter := &storage.AggregationFilter{
-		StartTime: startTime,
-		EndTime:   endTime,
+		StartTime:   startTime,
+		EndTime:     endTime,
+		SkipTopURIs: true,
 	}
 
 	// Apply project access filtering (error already validated in handler)
