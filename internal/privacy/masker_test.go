@@ -3,6 +3,7 @@ package privacy
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -453,35 +454,59 @@ func TestSecurityReviewRegressions(t *testing.T) {
 	}
 }
 
+// Time must grow with the length of the input, not faster: one full input is compared
+// with four quarter inputs on the same machine. Linear gives about 1, purely
+// quadratic about 4; above 2.5 fails, unless the full input takes 20ms or less.
 func TestLinearTimeOnHostileInputs(t *testing.T) {
 	m := Default()
-	inputs := []string{
-		strings.Repeat("a-", 8000) + "1",
-		strings.Repeat("x", 32000),
-		strings.Repeat("a.", 8000) + "@b.pl",
-		strings.Repeat("ul. ", 4000),
-		strings.Repeat("Anna ", 4000),
-		strings.Repeat("+4", 8000),
-		strings.Repeat("order ", 4000),
-		strings.Repeat("1 ", 10000),
-		strings.Repeat("a=", 8000) + "?",
-		`street: [` + strings.Repeat(`"\`, 4000),
-		`password=` + strings.Repeat(`[`, 4000),
-		"?" + strings.Repeat("a", 8000) + "street=x",
-		strings.Repeat("a", 8000) + "password=x",
-		"a=1 " + strings.Repeat("?", 16000),
-		"a=1 " + strings.Repeat("?", 16000) + "= ",
-		"a=1 city" + strings.Repeat("[city]", 800),
-		strings.Repeat("password=x ", 1500),
-		"password" + strings.Repeat("[a]", 4000),
-		strings.Repeat("\"password\"\n", 1500),
-		strings.Repeat("password_hash(a\n#", 1000),
+	inputs := []struct {
+		head, unit string
+		count      int
+		tail       string
+	}{
+		{"", "a-", 8000, "1"},
+		{"", "x", 32000, ""},
+		{"", "a.", 8000, "@b.pl"},
+		{"", "ul. ", 4000, ""},
+		{"", "Anna ", 4000, ""},
+		{"", "+4", 8000, ""},
+		{"", "order ", 4000, ""},
+		{"", "1 ", 10000, ""},
+		{"", "a=", 8000, "?"},
+		{`street: [`, `"\`, 4000, ""},
+		{`password=`, `[`, 4000, ""},
+		{"?", "a", 8000, "street=x"},
+		{"", "a", 8000, "password=x"},
+		{"a=1 ", "?", 16000, ""},
+		{"a=1 ", "?", 16000, "= "},
+		{"a=1 city", "[city]", 800, ""},
+		{"", "password=x ", 1500, ""},
+		{"password", "[a]", 4000, ""},
+		{"", "\"password\"\n", 1500, ""},
+		{"", "password_hash(a\n#", 1000, ""},
 	}
 	for i, in := range inputs {
-		start := time.Now()
-		_ = m.MaskText(in)
-		if d := time.Since(start); d > 500*time.Millisecond {
-			t.Errorf("hostile input %d took %v (>500ms)", i, d)
+		full := in.head + strings.Repeat(in.unit, in.count) + in.tail
+		quarter := in.head + strings.Repeat(in.unit, in.count/4) + in.tail
+		// Noise only adds time, so each side keeps its own best: a slow quarter
+		// run must not excuse the full one. A busy machine gets more tries.
+		small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+		for try := 1; try <= 10; try++ {
+			start := time.Now()
+			for range 4 {
+				_ = m.MaskText(quarter)
+			}
+			small = min(small, time.Since(start))
+			start = time.Now()
+			_ = m.MaskText(full)
+			large = min(large, time.Since(start))
+			// Below 20ms a single pause decides the ratio.
+			if large <= 20*time.Millisecond || try >= 3 && large <= small*5/2 {
+				break
+			}
+		}
+		if large > max(20*time.Millisecond, small*5/2) {
+			t.Errorf("hostile input %d: %v for the full input, %v for four quarters", i, large, small)
 		}
 	}
 }
