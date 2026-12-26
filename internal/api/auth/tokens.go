@@ -62,11 +62,11 @@ func (s *TokenService) ValidateRefreshToken(ctx context.Context, plainToken stri
 		return nil, fmt.Errorf("lookup refresh token: %w", err)
 	}
 	if token == nil {
-		return nil, fmt.Errorf("token not found")
+		return nil, fmt.Errorf("%w: token not found", ErrTokenInvalid)
 	}
 
 	if !token.IsValid() {
-		return nil, fmt.Errorf("token expired or revoked")
+		return nil, fmt.Errorf("%w: token expired or revoked", ErrTokenInvalid)
 	}
 
 	// Get user
@@ -75,10 +75,10 @@ func (s *TokenService) ValidateRefreshToken(ctx context.Context, plainToken stri
 		return nil, fmt.Errorf("get user: %w", err)
 	}
 	if user == nil {
-		return nil, fmt.Errorf("user not found")
+		return nil, fmt.Errorf("%w: user not found", ErrTokenInvalid)
 	}
 	if user.TokenVersion > 0 && token.TokenVersion != user.TokenVersion {
-		return nil, fmt.Errorf("token version mismatch")
+		return nil, fmt.Errorf("%w: token version mismatch", ErrTokenInvalid)
 	}
 
 	return user, nil
@@ -95,8 +95,8 @@ func (s *TokenService) RevokeAllUserTokens(ctx context.Context, userID string) e
 	return s.storage.Tokens().RevokeAllForUser(ctx, userID)
 }
 
-// ErrTokenUsed means another request has already revoked the refresh token.
-var ErrTokenUsed = errors.New("refresh token already revoked")
+// ErrTokenInvalid means the refresh token cannot be used, as opposed to a failing database.
+var ErrTokenInvalid = errors.New("invalid refresh token")
 
 // RotateRefreshTokenWithVersion revokes the old token and creates a new one bound to tokenVersion.
 func (s *TokenService) RotateRefreshTokenWithVersion(ctx context.Context, oldPlainToken string, userID string, tokenVersion int) (string, error) {
@@ -109,7 +109,7 @@ func (s *TokenService) RotateRefreshTokenWithVersion(ctx context.Context, oldPla
 		return "", fmt.Errorf("rotate token: %w", err)
 	}
 	if !rotated {
-		return "", ErrTokenUsed
+		return "", fmt.Errorf("%w: already revoked", ErrTokenInvalid)
 	}
 	return plainToken, nil
 }
