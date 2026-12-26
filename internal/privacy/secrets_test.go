@@ -39,6 +39,7 @@ func TestSecretsUnderBracketedAndSplitKeys(t *testing.T) {
 		"password_hash('x') {\"a[password]\":\"b)\",\"token\":\n\"violet\"}":               "[secret]",
 		`password_hash('x') ['login[password]' => array ("abc)", "violet")]`:               "[secret]",
 		"'login[password]' => 'first\nviolet password_hash(\"login[token]\": \"x\") tail'": "[secret]",
+		"{\\\"password\\\":\\\"a\nviolet\\\\\\\"let":                                       "{\\\"password\\\":[secret]",
 		"password:\nviolet":                                                                "password:\nviolet",
 		"[session]: user logged in":                                                        "[session]: user logged in",
 		`["session"]: "x"`:                                                                 `["session"]: "x"`,
