@@ -77,7 +77,8 @@ Examples:
 		}
 
 		if text != logsSearchText {
-			fmt.Printf("Warning: spaces at the ends of --text are ignored, searching for %q.\n", text)
+			// Without the text: it may be personal data, and with --force the output is often kept.
+			fmt.Println("Warning: spaces at the ends of --text are ignored.")
 		}
 		fmt.Printf("Found %d matching log entries in project '%s'.\n", preview.Matching, project.Name)
 		if preview.Matching == 0 {

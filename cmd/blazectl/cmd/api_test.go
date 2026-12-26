@@ -162,6 +162,19 @@ func TestDeletingLogsShowsTheSearchedText(t *testing.T) {
 	}
 }
 
+func TestForcedLogDeletionDoesNotPrintTheText(t *testing.T) {
+	fakeServer(t)
+	logsProjectName, logsProjectID, logsSearchText, logsForce = "shop", "", " jan@example.com ", true
+	printed := stdoutOf(t, func() {
+		if err := logsEraseCmd.RunE(logsEraseCmd, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Contains(printed, "jan@example.com") || !strings.Contains(printed, "Warning: spaces") {
+		t.Errorf("printed: %q", printed)
+	}
+}
+
 func stdoutOf(t *testing.T, run func()) string {
 	t.Helper()
 	f, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
