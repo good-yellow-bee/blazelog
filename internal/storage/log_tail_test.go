@@ -32,7 +32,7 @@ func (r *tailRepo) store(agent string, at time.Time, count int) {
 func tick(t *testing.T, tail *storage.LogTail, repo *tailRepo, got map[string]int) (read int) {
 	t.Helper()
 	for range 5 {
-		entries, more, err := tail.Next(t.Context(), repo, storage.LogFilter{Limit: 100})
+		entries, more, err := tail.Next(t.Context(), repo, &storage.LogFilter{Limit: 100})
 		if err != nil {
 			t.Fatal(err)
 		}

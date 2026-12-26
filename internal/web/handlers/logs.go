@@ -757,7 +757,7 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		entries, hasMore, err := tail.Next(ctx, h.logStorage.Logs(), filter)
+		entries, hasMore, err := tail.Next(ctx, h.logStorage.Logs(), &filter)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

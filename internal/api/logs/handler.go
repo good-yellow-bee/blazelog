@@ -882,7 +882,7 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 
 		// Query for new logs
 		queryCtx, cancel := h.newQueryContext(ctx)
-		entries, hasMore, err := tail.Next(queryCtx, h.logStorage.Logs(), filter)
+		entries, hasMore, err := tail.Next(queryCtx, h.logStorage.Logs(), &filter)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {

@@ -42,13 +42,14 @@ func NewLogTail(start time.Time, flushInterval time.Duration) *LogTail {
 }
 
 // Next returns the next page of entries that match the filter, and whether more follow.
-func (t *LogTail) Next(ctx context.Context, logs LogRepository, filter LogFilter) ([]*LogRecord, bool, error) {
+func (t *LogTail) Next(ctx context.Context, logs LogRepository, filter *LogFilter) ([]*LogRecord, bool, error) {
 	after := t.after
-	filter.StartTime = after.Timestamp
-	filter.EndTime = time.Now()
-	filter.After = &after
-	filter.Skip = t.sent
-	result, err := logs.Query(ctx, &filter)
+	page := *filter
+	page.StartTime = after.Timestamp
+	page.EndTime = time.Now()
+	page.After = &after
+	page.Skip = t.sent
+	result, err := logs.Query(ctx, &page)
 	if err != nil {
 		return nil, false, err
 	}

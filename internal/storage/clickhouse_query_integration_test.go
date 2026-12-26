@@ -382,7 +382,7 @@ func TestLogTail_SendsEachEntryOnce_Integration(t *testing.T) {
 		for more := true; more; {
 			var entries []*LogRecord
 			var err error
-			entries, more, err = tail.Next(t.Context(), store.Logs(), LogFilter{Limit: 500, SkipTotal: true, OrderBy: "timestamp"})
+			entries, more, err = tail.Next(t.Context(), store.Logs(), &LogFilter{Limit: 500, SkipTotal: true, OrderBy: "timestamp"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -417,7 +417,7 @@ func TestLogTail_AdvancesPastRepeatedRows_Integration(t *testing.T) {
 	tail := NewLogTail(second.Add(-time.Minute), 0)
 	var got []*LogRecord
 	for range 6 {
-		entries, _, err := tail.Next(t.Context(), store.Logs(), LogFilter{Limit: 100, SkipTotal: true, OrderBy: "timestamp"})
+		entries, _, err := tail.Next(t.Context(), store.Logs(), &LogFilter{Limit: 100, SkipTotal: true, OrderBy: "timestamp"})
 		if err != nil {
 			t.Fatal(err)
 		}
