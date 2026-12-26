@@ -138,7 +138,7 @@ func runParse(cmd *cobra.Command, args []string) {
 		entry.LineNumber = line
 		entry.FilePath = filePath
 		printer.print(entry)
-		return parseLimit <= 0 || printer.count < parseLimit
+		return !printer.failed() && (parseLimit <= 0 || printer.count < parseLimit)
 	}
 
 	if isMultiLine {
@@ -219,7 +219,9 @@ func runParse(cmd *cobra.Command, args []string) {
 
 	// Entries read before a failure are still printed.
 	if printer.count > 0 || scanner.Err() == nil {
-		printer.finish()
+		if err := printer.finish(); err != nil {
+			PrintError(fmt.Sprintf("failed to write output: %v", err), true)
+		}
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -265,8 +267,8 @@ func (p *entryPrinter) print(entry *models.LogEntry) {
 func (p *entryPrinter) printJSON(entry *models.LogEntry) {
 	data, err := json.MarshalIndent(entry, "  ", "  ")
 	if err != nil {
-		p.count-- // close the list of those written
-		p.finish()
+		p.count--      // close the list of those written
+		_ = p.finish() // the marshal error is the one to report
 		PrintError(fmt.Sprintf("failed to marshal JSON: %v", err), true)
 		return
 	}
@@ -305,9 +307,14 @@ func (p *entryPrinter) printRow(entry *models.LogEntry) {
 	fmt.Fprintf(p.table, "%s\t%s\t%s\n", entry.Timestamp.Format("2006-01-02 15:04:05"), entry.Level, message)
 }
 
+// failed reports whether writing the output has failed; nothing more is written then.
+func (p *entryPrinter) failed() bool {
+	_, err := p.out.Write(nil)
+	return err != nil
+}
+
 // finish writes what follows the last entry.
-func (p *entryPrinter) finish() {
-	defer p.out.Flush()
+func (p *entryPrinter) finish() error {
 	switch {
 	case GetOutput() == "json":
 		// JSON stays JSON when there is nothing to show.
@@ -322,4 +329,5 @@ func (p *entryPrinter) finish() {
 		p.table.Flush()
 		fmt.Fprintf(p.out, "\nTotal entries: %d\n", p.count)
 	}
+	return p.out.Flush()
 }

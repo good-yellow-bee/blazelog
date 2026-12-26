@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
 	"strings"
 	"testing"
+	"text/tabwriter"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
@@ -87,5 +89,15 @@ func TestOutputIntoTheParsedFileIsRecognized(t *testing.T) {
 	}
 	if !writesInto(open(path), open(path)) || writesInto(open(writeLog(t, "other")), open(path)) {
 		t.Error("the same file is not told apart from another")
+	}
+}
+
+func TestParseReportsUnwrittenOutput(t *testing.T) {
+	printer := newEntryPrinter()
+	printer.out = bufio.NewWriterSize(fullDisk{}, 16)
+	printer.table = tabwriter.NewWriter(printer.out, 0, 0, 2, ' ', 0)
+	printer.print(models.NewLogEntry())
+	if err := printer.finish(); err == nil || !printer.failed() {
+		t.Errorf("finish() = %v, failed() = %v", err, printer.failed())
 	}
 }
