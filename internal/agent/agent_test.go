@@ -2,13 +2,16 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/good-yellow-bee/blazelog/internal/agent/buffer"
 	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/position"
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -403,5 +406,153 @@ func TestCollector_OmitsLineNumber(t *testing.T) {
 		if entry.LineNumber != 0 {
 			t.Errorf("entry %d LineNumber = %d, want 0", i, entry.LineNumber)
 		}
+	}
+}
+
+func TestEncodeEndsBounded(t *testing.T) {
+	ends := make([]position.Position, 12)
+	for i := range ends {
+		ends[i] = position.Position{
+			Source:  "app",
+			Pattern: "/var/log/*.log",
+			Path:    fmt.Sprintf("/var/log/service-%02d.log", i),
+			Offset:  int64((i + 1) * 100),
+			File:    position.FileID{Device: 1, Inode: uint64(i + 1), Head: "abcd1234", HeadLen: 8},
+		}
+	}
+
+	single, err := encodeEnds(ends)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneChunk, err := encodeEndsBounded(ends, len(single))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oneChunk) != 1 || string(oneChunk[0]) != string(single) {
+		t.Fatalf("single-chunk encoding diverged: got %d chunks", len(oneChunk))
+	}
+
+	limit := len(single) / 3
+	chunks, err := encodeEndsBounded(ends, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunks) < 3 {
+		t.Fatalf("got %d chunks with limit %d, want >= 3", len(chunks), limit)
+	}
+	var decoded []position.Position
+	for i, c := range chunks {
+		if len(c) > limit {
+			t.Fatalf("chunk %d size %d exceeds limit %d", i, len(c), limit)
+		}
+		part, err := decodeEnds(c)
+		if err != nil {
+			t.Fatalf("decodeEnds(chunk %d): %v", i, err)
+		}
+		decoded = append(decoded, part...)
+	}
+	if len(decoded) != len(ends) {
+		t.Fatalf("decoded %d positions, want %d", len(decoded), len(ends))
+	}
+	for i := range ends {
+		if decoded[i] != ends[i] {
+			t.Fatalf("position %d = %+v, want %+v", i, decoded[i], ends[i])
+		}
+	}
+
+	empty, err := encodeEndsBounded(nil, 10)
+	if err != nil || len(empty) != 1 || string(empty[0]) != "[]" {
+		t.Fatalf("empty encodeEndsBounded = %q, %v", empty, err)
+	}
+	if _, err := encodeEndsBounded(ends[:1], 10); err == nil {
+		t.Fatalf("expected error when single position exceeds limit")
+	}
+}
+
+func TestAgent_SplitsConsolidatedRecoveryNotesWithinLimit(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write to any directory")
+	}
+	origLimit := maxRecoveryNoteBytes
+	maxRecoveryNoteBytes = 400
+	t.Cleanup(func() { maxRecoveryNoteBytes = origLimit })
+
+	dir := t.TempDir()
+	b, err := buffer.NewDiskBuffer(buffer.Config{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 {
+		end := position.Position{
+			Source:  "app",
+			Pattern: "/var/log/*.log",
+			Path:    fmt.Sprintf("/var/log/file-%02d.log", i),
+			Offset:  int64((i + 1) * 50),
+			File:    position.FileID{Device: 1, Inode: uint64(i + 10), Head: "12345678", HeadLen: 8},
+		}
+		note, err := encodeEnds([]position.Position{end})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Write([][]byte{[]byte("entry")}, note); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "project"), []byte("\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+
+	a, err := New(&Config{BufferDir: dir, ID: "agent-split-notes"})
+	if err != nil {
+		t.Fatalf("New on read-only BufferDir failed: %v", err)
+	}
+	if !a.positions.Unsaved() {
+		t.Fatalf("expected unsaved restored positions")
+	}
+	// Drain all entries so shrinkToNote persists the split recovery notes.
+	l := a.lanes[0]
+	for l.buffer.Len() > 0 {
+		batch, err := l.buffer.Next(10, 1024*1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.buffer.Ack(batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closeLanes(a.lanes)
+
+	// Reopen and verify every file position was preserved in bounded notes.
+	reopened, err := buffer.NewDiskBuffer(buffer.Config{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	notes := reopened.Notes()
+	if len(notes) < 2 {
+		t.Fatalf("expected multiple bounded recovery notes, got %d", len(notes))
+	}
+	var restored []position.Position
+	for i, note := range notes {
+		if len(note) > maxRecoveryNoteBytes {
+			t.Fatalf("note %d size %d exceeds %d", i, len(note), maxRecoveryNoteBytes)
+		}
+		part, err := decodeEnds(note)
+		if err != nil {
+			t.Fatalf("decodeEnds(note %d): %v", i, err)
+		}
+		restored = append(restored, part...)
+	}
+	if len(restored) != 6 {
+		t.Fatalf("restored %d positions, want 6", len(restored))
 	}
 }
