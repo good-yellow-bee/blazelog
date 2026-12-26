@@ -2493,7 +2493,7 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 
 	switch rec.Step {
 	case StepColdCopyVerified, StepTrialRestoreVerified:
-		if err := verifySourceSetMatchesRecord(rec); err != nil {
+		if err := verifySourceSetMatchesRecord(rec, false); err != nil {
 			return nil, sanitizeKeyError(err, allKeys...)
 		}
 	case StepOriginalCheckpointStarted:
@@ -2528,7 +2528,7 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 	return executeFromRecord(ctx, rec, nil, opts.OldDBKey, opts.NewDBKey, opts.BackupKey, opts.MasterKey, opts.Warnf, opts.hooks)
 }
 
-func verifySourceSetMatchesRecord(rec *OperationRecord) error {
+func verifySourceSetMatchesRecord(rec *OperationRecord, allowNewSidecars bool) error {
 	dbDir := filepath.Dir(rec.DBPath)
 	recorded := make(map[string]bool, len(rec.SourceFiles))
 	for _, sf := range rec.SourceFiles {
@@ -2550,14 +2550,15 @@ func verifySourceSetMatchesRecord(rec *OperationRecord) error {
 			return fmt.Errorf("source file %s changed since cold copy (expected %s, got %s); refusing to resume — use 'blazelog db rollback'", p, shortHash(sf.SHA256), shortHash(gotSHA))
 		}
 	}
-	// Reject any new sidecar (-wal, -shm, -journal) created after the cold copy.
-	for _, side := range sidecarPaths(rec.DBPath) {
-		if _, err := os.Lstat(side); err == nil {
-			if !recorded[filepath.Base(side)] {
-				return fmt.Errorf("unexpected sidecar %s appeared after cold copy; refusing to resume — use 'blazelog db rollback'", side)
+	if !allowNewSidecars {
+		for _, side := range sidecarPaths(rec.DBPath) {
+			if _, err := os.Lstat(side); err == nil {
+				if !recorded[filepath.Base(side)] {
+					return fmt.Errorf("unexpected sidecar %s appeared after cold copy; refusing to resume — use 'blazelog db rollback'", side)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("stat sidecar %s: %w", side, err)
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("stat sidecar %s: %w", side, err)
 		}
 	}
 	return nil
@@ -2602,8 +2603,14 @@ func AbortDatabaseOperation(ctx context.Context, opts AbortOptions) error {
 			return fmt.Errorf("cannot abort: original database check failed: %w", err)
 		}
 	case StepColdCopyVerified, StepTrialRestoreVerified:
-		if err := verifySourceSetMatchesRecord(rec); err != nil {
+		if err := verifySourceSetMatchesRecord(rec, true); err != nil {
 			return fmt.Errorf("cannot abort: %w", err)
+		}
+		// Ensure any newly created sidecars are regular files (never symlinks) before clearing the marker.
+		for _, side := range sidecarPaths(rec.DBPath) {
+			if _, _, err := statRegularOptional(side); err != nil {
+				return fmt.Errorf("cannot abort: %w", err)
+			}
 		}
 	case StepOriginalCheckpointStarted:
 		if rec.Operation == OpRotateKey && len(opts.OldDBKey) == 0 {
@@ -2811,22 +2818,36 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 			if activeErr == nil && activeRec.OpID == manifest.OpID {
 				switch activeRec.Step {
 				case StepColdCopyVerified, StepTrialRestoreVerified:
-					if verifySourceSetMatchesRecord(activeRec) == nil {
+					if verifySourceSetMatchesRecord(activeRec, false) == nil {
 						preSwapConfirmed = true
+					} else {
+						return nil, errors.New("refusing simple rollback: source database or sidecars changed after cold backup (pass --accept-data-loss only with explicit operator acceptance)")
 					}
 				case StepLocked, StepColdCopyStarted, StepOriginalCheckpointStarted:
-					// Inspect a private copy of the live source under the old engine to verify
-					// no new writes were committed after the interruption (e.g. by a process ignoring .dbop.json).
-					if copyDBPath, cleanupCopy, cerr := copyDBSetForReadOnlyCheck(absDB); cerr == nil {
-						if srcDB, closeSrc, oerr := openSourceDB(copyDBPath, manifest.Operation, opts.OldDBKey, false); oerr == nil {
-							curSnap, serr := computeLogicalSnapshot(ctx, srcDB)
-							closeErr := closeSrc()
-							if serr == nil && closeErr == nil && curSnap.LogicalDigest == oldSnap.LogicalDigest {
-								preSwapConfirmed = true
-							}
-						}
-						cleanupCopy()
+					// Inspect a private copy (inside baseTmp) of the live source under the old engine;
+					// return actual copy/open/digest errors directly instead of falling through to encrypted check.
+					copyDBPath, cleanupCopy, cerr := copyDBSetForReadOnlyCheckIn(absDB, baseTmp)
+					if cerr != nil {
+						return nil, sanitizeKeyError(fmt.Errorf("copy active source database to check for new writes: %w (pass --accept-data-loss only with explicit operator acceptance)", cerr), allKeys...)
 					}
+					srcDB, closeSrc, oerr := openSourceDB(copyDBPath, manifest.Operation, opts.OldDBKey, false)
+					if oerr != nil {
+						cleanupCopy()
+						return nil, sanitizeKeyError(fmt.Errorf("open active source database to check for new writes: %w (if damaged, pass --accept-data-loss explicitly)", oerr), allKeys...)
+					}
+					curSnap, serr := computeLogicalSnapshot(ctx, srcDB)
+					closeErr := closeSrc()
+					cleanupCopy()
+					if serr != nil {
+						return nil, sanitizeKeyError(fmt.Errorf("inspect active source database for new writes: %w", serr), allKeys...)
+					}
+					if closeErr != nil {
+						return nil, sanitizeKeyError(fmt.Errorf("close active source database inspection copy: %w", closeErr), allKeys...)
+					}
+					if curSnap.LogicalDigest != oldSnap.LogicalDigest {
+						return nil, errors.New("refusing simple rollback: active database contains new writes since cold backup (rollback would lose newer changes; pass --accept-data-loss only with explicit operator acceptance)")
+					}
+					preSwapConfirmed = true
 				case StepCheckpointVerified, StepExportStarted, StepExportDone, StepTargetVerified, StepSwapPrepared:
 					if verifyFileMatchesClean(absDB, activeRec.SourceCleanSHA256) == nil {
 						preSwapConfirmed = true
@@ -2840,7 +2861,7 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 				if len(opts.NewDBKey) == 0 {
 					return nil, errors.New("BLAZELOG_DB_KEY is required with --db to verify no new writes occurred since conversion (or pass --accept-data-loss explicitly)")
 				}
-				copyDBPath, cleanupCopy, cerr := copyDBSetForReadOnlyCheck(absDB)
+				copyDBPath, cleanupCopy, cerr := copyDBSetForReadOnlyCheckIn(absDB, baseTmp)
 				if cerr != nil {
 					return nil, sanitizeKeyError(fmt.Errorf("copy active database to check for new writes: %w (if the active database is damaged or unreachable, pass --accept-data-loss explicitly)", cerr), allKeys...)
 				}

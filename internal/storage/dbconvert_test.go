@@ -1249,10 +1249,11 @@ func TestDBRollback_BeforeWritesAfterWritesAndPreSwap(t *testing.T) {
 			BackupDir: pBkp,
 			TargetDir: filepath.Join(pRoot, "rb-step5-must-fail"),
 			DBPath:    pDB,
+			WorkDir:   filepath.Join(pRoot, "rb-work-check"),
 			BackupKey: []byte(testBackupKey),
 			MasterKey: []byte(testMasterKey),
-		}); err == nil {
-			t.Fatal("expected Step 5 rollback to refuse after external write without --accept-data-loss")
+		}); err == nil || !strings.Contains(err.Error(), "contains new writes") {
+			t.Fatalf("expected explicit 'contains new writes' refusal at Step 5, got %v", err)
 		}
 		if _, err := RollbackDatabase(ctx, &RollbackOptions{
 			BackupDir:      pBkp,
@@ -1314,8 +1315,12 @@ func TestDBRollback_BeforeWritesAfterWritesAndPreSwap(t *testing.T) {
 			DBPath:    wDB,
 			BackupKey: []byte(testBackupKey),
 			MasterKey: []byte(testMasterKey),
-		}); err == nil {
-			t.Fatal("expected rollback to reject newly appeared -wal sidecar without --accept-data-loss")
+		}); err == nil || !strings.Contains(err.Error(), "changed after cold backup") {
+			t.Fatalf("expected explicit changed-after-cold-backup refusal on rollback, got %v", err)
+		}
+		// Abort MUST still succeed at StepColdCopyVerified so the operator can keep the live DB + newer WAL!
+		if err := AbortDatabaseOperation(ctx, AbortOptions{DBPath: wDB}); err != nil {
+			t.Fatalf("expected abort to allow keeping live DB with new sidecar before swap, got %v", err)
 		}
 	})
 

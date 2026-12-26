@@ -600,10 +600,13 @@ func hashRegularFile(path string) (string, int64, error) {
 }
 
 // copyDBSetForReadOnlyCheck copies {db, -wal, -journal} (never -shm, to preserve POSIX fcntl
-// locks in the same process) into a private 0700 temp directory, verifying free space and
-// before/after hash stability across up to recoveryCopyMaxAttempts retries.
+// locks in the same process) into a private 0700 temp directory under tempBaseDir(), verifying
+// free space and before/after hash stability across up to recoveryCopyMaxAttempts retries.
 func copyDBSetForReadOnlyCheck(absPath string) (copyDBPath string, cleanup func(), err error) {
-	baseTmp := tempBaseDir()
+	return copyDBSetForReadOnlyCheckIn(absPath, tempBaseDir())
+}
+
+func copyDBSetForReadOnlyCheckIn(absPath, baseTmp string) (copyDBPath string, cleanup func(), err error) {
 	if err := os.MkdirAll(baseTmp, 0o700); err != nil {
 		return "", nil, fmt.Errorf("prepare temp directory %s: %w", baseTmp, err)
 	}
