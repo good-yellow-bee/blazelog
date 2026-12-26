@@ -5,6 +5,7 @@ WORKDIR /build
 
 # Copy go modules first (cache layer)
 COPY go.mod go.sum ./
+COPY third_party/go-sqlite3/go.mod ./third_party/go-sqlite3/
 RUN go mod download
 
 # Copy source (generated files are committed, CI checks they are current)

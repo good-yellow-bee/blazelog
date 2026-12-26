@@ -10,7 +10,10 @@ on:
       - .github/workflows/release.yml
       - .github/actions/setup/**
       - scripts/build-release.sh
+      - scripts/build-openssl.sh
       - scripts/smoke-server.sh
+      - scripts/smoke-cli-crypto.sh
+      - third_party/**
       - "**.go"
       - go.mod
       - go.sum
@@ -47,6 +50,20 @@ jobs:
       - name: Set up Go and tools
         uses: ./.github/actions/setup
 
+      - name: Cache pinned OpenSSL
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/openssl
+          key: openssl-release-${{ matrix.artifact }}-${{ hashFiles('scripts/build-openssl.sh', 'third_party/go-sqlite3/SQLCIPHER_PIN.txt') }}
+
+      - name: Build pinned OpenSSL
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCHES: ${{ matrix.goarch }}
+        run: |
+          for arch in $GOARCHES; do GOOS="$GOOS" GOARCH="$arch" ./scripts/build-openssl.sh; done
+
       - name: Build binaries
         shell: bash
         env:
@@ -65,6 +82,16 @@ jobs:
           GOOS: ${{ matrix.goos }}
           RUN_GOARCH: ${{ matrix.goos == 'darwin' && 'arm64' || matrix.goarch }}
 
+      - name: Verify CLI encrypted database
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          RUN_GOARCH: ${{ matrix.goos == 'darwin' && 'arm64' || matrix.goarch }}
+        run: |
+          ext=""
+          if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
+          ./scripts/smoke-cli-crypto.sh "dist/blazelog-${GOOS}-${RUN_GOARCH}${ext}" "${GOOS}-${RUN_GOARCH}" "xplat-db/db-${GOOS}-${RUN_GOARCH}.db"
+
       - name: Start the server
         if: matrix.goos == 'linux'
         run: ./scripts/smoke-server.sh dist/blazelog-server-linux-${{ matrix.goarch }}
@@ -75,6 +102,52 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist/
           retention-days: 1
+
+      - name: Upload cross-platform DB artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xplat-db-${{ matrix.goos }}-${{ matrix.goos == 'darwin' && 'arm64' || matrix.goarch }}
+          path: xplat-db/
+          retention-days: 1
+
+  verify-cross-platform:
+    name: Cross-Platform Database
+    needs: [build-binaries]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: windows, goarch: amd64, runner: windows-latest, bin_artifact: binaries-windows-amd64, peer: linux-amd64 }
+          - { goos: linux, goarch: amd64, runner: ubuntu-latest, bin_artifact: binaries-linux-amd64, peer: windows-amd64 }
+          - { goos: darwin, goarch: arm64, runner: macos-latest, bin_artifact: binaries-darwin, peer: windows-amd64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download CLI binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.bin_artifact }}
+          path: dist/
+
+      - name: Download peer database
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xplat-db-${{ matrix.peer }}
+          path: peer-db/
+
+      - name: Verify cross-platform database compatibility
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          PEER: ${{ matrix.peer }}
+        run: |
+          ext=""
+          if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
+          bin="dist/blazelog-${GOOS}-${GOARCH}${ext}"
+          chmod +x "$bin"
+          ./scripts/smoke-cli-crypto.sh --verify-existing "$bin" "peer-db/db-${PEER}.db" "proj-${PEER}-1" "proj-on-${GOOS}-${GOARCH}-from-${PEER}"
 
   docker-push:
     name: Docker Push

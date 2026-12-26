@@ -5,52 +5,82 @@ FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0 AS xx
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24 AS builder
 
 COPY --from=xx / /
-RUN apk add --no-cache clang lld
+RUN apk add --no-cache clang lld llvm perl make linux-headers curl
 
 WORKDIR /build
 
 # Copy go modules first (cache layer)
 COPY go.mod go.sum ./
+COPY third_party/go-sqlite3 ./third_party/go-sqlite3
 RUN go mod download
 
 # Copy source (generated files are committed, CI checks they are current)
 COPY . .
 
-# C library of the target platform
+# C library of the target platform + pinned OpenSSL 3.5.10 static libcrypto
 ARG TARGETPLATFORM
-RUN xx-apk add --no-cache gcc musl-dev
+ARG TARGETARCH
+RUN xx-apk add --no-cache gcc musl-dev linux-headers
+
+ARG OPENSSL_VERSION=3.5.10
+ARG OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+RUN set -eu; \
+    curl -fsSL -o /tmp/openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"; \
+    echo "${OPENSSL_SHA256}  /tmp/openssl.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/openssl.tar.gz -C /tmp; \
+    cd "/tmp/openssl-${OPENSSL_VERSION}"; \
+    case "${TARGETARCH}" in \
+      amd64) OSSL_TARGET="linux-x86_64" ;; \
+      arm64) OSSL_TARGET="linux-aarch64" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    CC="xx-clang" AR="llvm-ar" RANLIB="llvm-ranlib" ./Configure "${OSSL_TARGET}" \
+      --prefix=/opt/openssl --libdir=lib \
+      no-shared no-apps no-docs no-tests no-dso no-module no-engine no-zlib \
+      no-ssl3 no-tls1 no-tls1_1 no-tls1_2 no-tls1_3 no-dtls; \
+    make -j"$(nproc)" build_libs; \
+    mkdir -p /opt/openssl/lib /opt/openssl/include; \
+    cp libcrypto.a /opt/openssl/lib/; \
+    cp -R include/openssl /opt/openssl/include/; \
+    rm -rf /tmp/openssl.tar.gz "/tmp/openssl-${OPENSSL_VERSION}"
 
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
 # Build server binary
-RUN CGO_ENABLED=1 xx-go build \
-    -tags sqlcipher \
+RUN CGO_ENABLED=1 \
+    CGO_CFLAGS="-I/opt/openssl/include" \
+    CGO_LDFLAGS="-L/opt/openssl/lib -lcrypto" \
+    xx-go build \
+    -tags "sqlite_omit_load_extension netgo osusergo" \
     -trimpath \
-    -ldflags "-s -w \
+    -ldflags "-s -w -linkmode external -extldflags '-static' \
         -X github.com/good-yellow-bee/blazelog/pkg/config.Version=${VERSION} \
         -X github.com/good-yellow-bee/blazelog/pkg/config.Commit=${COMMIT} \
         -X github.com/good-yellow-bee/blazelog/pkg/config.BuildTime=${BUILD_TIME}" \
     -o /blazelog-server ./cmd/server \
-    && xx-verify /blazelog-server
+    && xx-verify --static /blazelog-server
 
 # Build CLI binary (for user management)
-RUN CGO_ENABLED=1 xx-go build \
-    -tags sqlcipher \
+RUN CGO_ENABLED=1 \
+    CGO_CFLAGS="-I/opt/openssl/include" \
+    CGO_LDFLAGS="-L/opt/openssl/lib -lcrypto" \
+    xx-go build \
+    -tags "sqlite_omit_load_extension netgo osusergo" \
     -trimpath \
-    -ldflags "-s -w \
+    -ldflags "-s -w -linkmode external -extldflags '-static' \
         -X github.com/good-yellow-bee/blazelog/pkg/config.Version=${VERSION} \
         -X github.com/good-yellow-bee/blazelog/pkg/config.Commit=${COMMIT} \
         -X github.com/good-yellow-bee/blazelog/pkg/config.BuildTime=${BUILD_TIME}" \
     -o /blazelog ./cmd/blazectl \
-    && xx-verify /blazelog
+    && xx-verify --static /blazelog
 
 # Runtime stage - Alpine for better volume support
 FROM alpine:3.25 AS runtime
 
-# Install ca-certificates and create user
+# Install ca-certificates and create user (no system sqlcipher needed; SQLCipher 4 + OpenSSL 3.5.10 are statically linked)
 RUN apk upgrade --no-cache \
-    && apk add --no-cache ca-certificates tzdata sqlcipher \
+    && apk add --no-cache ca-certificates tzdata \
     && addgroup -g 65532 nonroot \
     && adduser -u 65532 -G nonroot -s /sbin/nologin -D nonroot \
     && mkdir /etc/blazelog

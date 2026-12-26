@@ -3,15 +3,15 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
-	"net/url"
+	"io"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	// Standard SQLite driver; the optional sqlcipher build tag is not used by this driver.
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
@@ -48,6 +48,79 @@ func NewSQLiteStorage(path string, masterKey []byte, dbKey []byte) *SQLiteStorag
 	}
 }
 
+type sqlCipherConnector struct {
+	dsn string
+	drv *sqlite3.SQLiteDriver
+}
+
+func newSQLCipherConnector(dsn string, dbKey []byte) *sqlCipherConnector {
+	keyCopy := make([]byte, len(dbKey))
+	copy(keyCopy, dbKey)
+
+	drv := &sqlite3.SQLiteDriver{
+		KeyHook: func(conn *sqlite3.SQLiteConn) error {
+			if err := conn.Key(keyCopy); err != nil {
+				return fmt.Errorf("apply database key: %w", err)
+			}
+			for _, pragma := range []string{
+				"PRAGMA cipher_compatibility = 4",
+				"PRAGMA cipher_memory_security = ON",
+				"PRAGMA temp_store = MEMORY",
+			} {
+				if _, err := conn.Exec(pragma, nil); err != nil {
+					return fmt.Errorf("execute %s: %w", pragma, err)
+				}
+			}
+			ver, err := querySingleString(conn, "PRAGMA cipher_version")
+			if err != nil || !strings.HasPrefix(ver, "4.") {
+				return fmt.Errorf("sqlcipher 4 engine required (cipher_version=%q, err=%v)", ver, err)
+			}
+			ptHeader, err := querySingleString(conn, "PRAGMA cipher_plaintext_header_size")
+			if err != nil || ptHeader != "0" {
+				return fmt.Errorf("unexpected cipher_plaintext_header_size=%q (err=%v)", ptHeader, err)
+			}
+			if _, err := querySingleString(conn, "SELECT count(*) FROM sqlite_schema"); err != nil {
+				return fmt.Errorf("verify database key: %w", err)
+			}
+			return nil
+		},
+		ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+			if _, err := conn.Exec("PRAGMA foreign_keys = ON", nil); err != nil {
+				return fmt.Errorf("enable foreign_keys: %w", err)
+			}
+			if _, err := conn.Exec("PRAGMA journal_mode = WAL", nil); err != nil {
+				return fmt.Errorf("enable journal_mode=WAL: %w", err)
+			}
+			return nil
+		},
+	}
+	return &sqlCipherConnector{dsn: dsn, drv: drv}
+}
+
+func (c *sqlCipherConnector) Connect(_ context.Context) (driver.Conn, error) {
+	return c.drv.Open(c.dsn)
+}
+
+func (c *sqlCipherConnector) Driver() driver.Driver {
+	return c.drv
+}
+
+func querySingleString(conn *sqlite3.SQLiteConn, q string) (string, error) {
+	rows, err := conn.Query(q, nil)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	vals := make([]driver.Value, len(rows.Columns()))
+	if err := rows.Next(vals); err != nil {
+		if err == io.EOF {
+			return "", fmt.Errorf("empty result for %s", q)
+		}
+		return "", err
+	}
+	return fmt.Sprint(vals[0]), nil
+}
+
 // Open initializes the database connection.
 func (s *SQLiteStorage) Open() error {
 	ctx := context.Background()
@@ -56,37 +129,23 @@ func (s *SQLiteStorage) Open() error {
 		return fmt.Errorf("database key is required")
 	}
 
-	// Connection string with per-connection foreign key enforcement.
-	dsn := fmt.Sprintf("file:%s?_pragma_key=%s&_pragma_cipher_page_size=4096&_foreign_keys=on", s.path, url.QueryEscape(string(s.dbKey)))
-
-	db, err := sql.Open("sqlite3", dsn)
-	if err != nil {
-		return fmt.Errorf("open database: %w", err)
+	// Never place the encryption key in the DSN/URI; KeyHook applies it via sqlite3_key.
+	dsn := s.path
+	if !strings.HasPrefix(dsn, "file:") && dsn != ":memory:" {
+		dsn = "file:" + dsn
 	}
+
+	db := sql.OpenDB(newSQLCipherConnector(dsn, s.dbKey))
 
 	// Set connection pool settings
 	db.SetMaxOpenConns(1) // SQLite is single-writer
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0) // Keep connection alive
 
-	// Test connection
+	// Test connection (forces KeyHook + ConnectHook to run and verify key)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return fmt.Errorf("ping database: %w", err)
-	}
-
-	// Enable foreign keys and WAL mode
-	pragmas := []string{
-		"PRAGMA cipher_compatibility = 4",
-		"PRAGMA cipher_memory_security = ON",
-		"PRAGMA foreign_keys = ON",
-		"PRAGMA journal_mode = WAL",
-	}
-	for _, pragma := range pragmas {
-		if _, err := db.ExecContext(ctx, pragma); err != nil {
-			db.Close()
-			return fmt.Errorf("execute %s: %w", pragma, err)
-		}
 	}
 
 	s.db = db
