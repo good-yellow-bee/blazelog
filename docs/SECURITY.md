@@ -24,7 +24,7 @@ Masking is on by default and covers the message, the raw text, the URI, all fiel
 | `[order]` | Order numbers in fields like `order_id` or `increment_id`, after a word like `order`, or in order URLs |
 | `[ip]` | IPv4 and IPv6 addresses |
 | `[token]` | JWTs, values after `Bearer`, `Basic` or `Token`, API keys with a known prefix (`sk-`, `ghp_`, `xoxb-`, `AKIA`), and long random strings of letters and digits. Table and index names stay: at least three words joined by `_`, each two or more small letters with at most four digits at the end, such as `catalog_category_product_index_store1` |
-| `[secret]` | Values of fields like `password`, `secret`, `token`, `api_key`, `session`, `form_key`; `Cookie` and `Set-Cookie` headers; `user:pass@` in URLs |
+| `[secret]` | Values of fields like `password`, `secret`, `token`, `api_key`, `session`, `form_key`; `Cookie` and `Set-Cookie` headers; `user:pass@` in URLs; the whole argument list of PHP calls that take a password (`PDO->__construct`, `mysqli_connect`, `password_verify` and the like) |
 | `[card]` | Card numbers |
 | `[name]` | The sign-in name (`remote_user`) in nginx, Apache and PHP-FPM access logs, and in a format of your own the `remote_user` group or JSON key; names in fields like `firstname` or `nazwisko`, before `<email>`, after `Mr`, `Pan` or a word like `customer`, and common Polish and English first names followed by a surname |
 | `[address]` | Polish and English street addresses, Polish and UK postcodes, and address fields |
