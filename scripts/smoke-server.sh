@@ -33,10 +33,11 @@ else
         exit 1
     fi
     cd "$work_dir"
+    pid=""
+    trap '[ ! -f server.log ] || cat server.log; [ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$work_dir"' EXIT
     "$binary" init-db -c server.yaml >server.log 2>&1
     "$binary" -c server.yaml >>server.log 2>&1 &
     pid=$!
-    trap 'cat server.log; kill "$pid" 2>/dev/null || true; rm -rf "$work_dir"' EXIT
     check() { "$binary" health; }
     alive() { kill -0 "$pid" 2>/dev/null; }
 fi

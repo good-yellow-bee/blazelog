@@ -163,30 +163,78 @@ func TestSetupAddsAdminPassword(t *testing.T) {
 	}
 }
 
-// setup.sh refuses to generate a replacement BLAZELOG_DB_KEY when the data volume already has a database.
+// setup.sh refuses to generate a replacement BLAZELOG_DB_KEY when the data volume already has a database,
+// fails closed if the volume probe errors, and does not probe when the volume does not exist.
 func TestSetupRefusesMissingDBKeyWhenDBExists(t *testing.T) {
-	dir := t.TempDir()
-	write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
-	write(t, filepath.Join(dir, "config", "server.yaml"), "")
-	write(t, filepath.Join(dir, "config", "agent.yaml"), "")
-	write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
-	write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+	t.Run("existing DB with missing key refused", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
-"run --rm") exit 0 ;;
+"run --rm") echo exists; exit 0 ;;
 esac
 exit 0
 `)
-	out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
-	if err == nil {
-		t.Fatalf("setup.sh succeeded with existing DB and missing BLAZELOG_DB_KEY:\n%s", out)
-	}
-	if !strings.Contains(out, "BLAZELOG_DB_KEY is missing") {
-		t.Errorf("unexpected error output:\n%s", out)
-	}
-	if strings.Contains(read(t, filepath.Join(dir, ".env")), "BLAZELOG_DB_KEY=") {
-		t.Error("setup.sh generated a replacement BLAZELOG_DB_KEY despite existing database")
-	}
+		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+		if err == nil {
+			t.Fatalf("setup.sh succeeded with existing DB and missing BLAZELOG_DB_KEY:\n%s", out)
+		}
+		if !strings.Contains(out, "BLAZELOG_DB_KEY is missing") {
+			t.Errorf("unexpected error output:\n%s", out)
+		}
+		if strings.Contains(read(t, filepath.Join(dir, ".env")), "BLAZELOG_DB_KEY=") {
+			t.Error("setup.sh generated a replacement BLAZELOG_DB_KEY despite existing database")
+		}
+	})
+
+	t.Run("probe error fails closed", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$1 $2" in
+"volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
+"run --rm") echo "pull failed" >&2; exit 125 ;;
+esac
+exit 0
+`)
+		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+		if err == nil {
+			t.Fatalf("setup.sh succeeded despite failed volume probe:\n%s", out)
+		}
+		if strings.Contains(read(t, filepath.Join(dir, ".env")), "BLAZELOG_DB_KEY=") {
+			t.Error("setup.sh modified .env after probe failure")
+		}
+	})
+
+	t.Run("missing volume outputs [] exit 1 and skips probe", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+		log := filepath.Join(dir, "docker.log")
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+echo "$*" >> `+log+`
+case "$1 $2" in
+"volume inspect") echo '[]'; exit 1 ;;
+"run --rm") echo "unexpected docker run" >&2; exit 99 ;;
+esac
+exit 0
+`)
+		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+		if err != nil {
+			t.Fatalf("setup.sh failed on missing volume: %v\n%s", err, out)
+		}
+		if strings.Contains(read(t, log), "alpine:3.25") {
+			t.Errorf("setup.sh unexpectedly probed missing volume:\n%s", read(t, log))
+		}
+	})
 }
 
 // The backup commands of the guide archive the volumes of the project in use.

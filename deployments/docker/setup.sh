@@ -103,11 +103,23 @@ fi
 project_name="${project_name:-blazelog}"
 data_vol="${project_name}-data"
 db_exists=false
-if [ -n "$(docker volume inspect "$data_vol" 2>/dev/null || true)" ]; then
-    if docker run --rm -v "${data_vol}:/data:ro" --entrypoint sh alpine:3.25 -c \
-        'test -e /data/blazelog.db -o -e /data/blazelog.db-wal -o -e /data/blazelog.db-shm -o -e /data/blazelog.db-journal' 2>/dev/null; then
-        db_exists=true
-    fi
+if vol_info=$(docker volume inspect "$data_vol" 2>/dev/null) && [ -n "$vol_info" ]; then
+    probe=$(docker run --rm -v "${data_vol}:/data:ro" --entrypoint sh alpine:3.25 -c '
+        for f in /data/blazelog.db /data/blazelog.db-wal /data/blazelog.db-shm /data/blazelog.db-journal; do
+            if [ -e "$f" ] || [ -L "$f" ]; then echo exists; exit 0; fi
+        done
+        echo absent') || {
+        echo "Failed to inspect existing volume ${data_vol}; refusing to modify .env." >&2
+        exit 1
+    }
+    case "$probe" in
+        exists) db_exists=true ;;
+        absent) db_exists=false ;;
+        *)
+            echo "Unexpected volume probe output for ${data_vol}; refusing to modify .env." >&2
+            exit 1
+            ;;
+    esac
 fi
 
 umask 077

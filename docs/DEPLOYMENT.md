@@ -362,7 +362,7 @@ Needs your own ClickHouse 24.3 with a database and user `blazelog`, reachable fr
 4. Initialize the encrypted database once (on a fresh install) and start:
 
    ```sh
-   sudo sh -c 'set -a; . /etc/blazelog/server.env
+   sudo sh -c 'set -a; . /etc/blazelog/server.env; cd /var/lib/blazelog
      runuser -u blazelog -- blazelog-server init-db -c /etc/blazelog/server.yaml'
    sudo systemctl enable --now blazelog-server
    sudo journalctl -u blazelog-server -f

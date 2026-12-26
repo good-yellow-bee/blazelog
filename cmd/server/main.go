@@ -167,25 +167,31 @@ func isLoopback(host string) bool {
 // profilePattern validates profile names (alphanumeric and hyphens only).
 var profilePattern = regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
 
+func loadServerConfig() (*Config, string, error) {
+	cfgPath, err := configPath()
+	if err != nil {
+		return nil, "", err
+	}
+	if cfgPath == "" {
+		return DefaultConfig(), "", nil
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		if profile != "" {
+			return nil, "", fmt.Errorf("load config for profile %q: %w", profile, err)
+		}
+		return nil, "", fmt.Errorf("load config: %w", err)
+	}
+	return cfg, cfgPath, nil
+}
+
 // runInitDB explicitly initializes a new encrypted SQLite database at cfg.Database.Path.
 func runInitDB(cmd *cobra.Command, args []string) error {
 	cmd.SilenceUsage = true
 
-	cfgPath, err := configPath()
+	cfg, _, err := loadServerConfig()
 	if err != nil {
 		return err
-	}
-	var cfg *Config
-	if cfgPath != "" {
-		cfg, err = LoadConfig(cfgPath)
-		if err != nil {
-			if profile != "" {
-				return fmt.Errorf("load config for profile %q: %w", profile, err)
-			}
-			return fmt.Errorf("load config: %w", err)
-		}
-	} else {
-		cfg = DefaultConfig()
 	}
 
 	dbKey := os.Getenv("BLAZELOG_DB_KEY")
@@ -208,30 +214,16 @@ func runInitDB(cmd *cobra.Command, args []string) error {
 func runServer(cmd *cobra.Command, args []string) error {
 	cmd.SilenceUsage = true // the usage text would bury the error
 
-	var cfg *Config
-
-	cfgPath, err := configPath()
+	cfg, cfgPath, err := loadServerConfig()
 	if err != nil {
 		return err
 	}
-
-	// Load configuration from file if provided
 	if cfgPath != "" {
-		var err error
-		cfg, err = LoadConfig(cfgPath)
-		if err != nil {
-			if profile != "" {
-				return fmt.Errorf("load config for profile %q: %w", profile, err)
-			}
-			return fmt.Errorf("load config: %w", err)
-		}
 		if profile != "" {
 			log.Printf("loaded config from %s (profile: %s)", cfgPath, profile)
 		} else {
 			log.Printf("loaded config from %s", cfgPath)
 		}
-	} else {
-		cfg = DefaultConfig()
 	}
 
 	// Override with CLI flags
@@ -255,7 +247,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	masterKey := os.Getenv("BLAZELOG_MASTER_KEY")
 	dbKey := os.Getenv("BLAZELOG_DB_KEY")
 
-	// Open existing encrypted database (never creates a new file on normal start)
+	// Open existing encrypted database
 	store := storage.NewSQLiteStorage(cfg.Database.Path, []byte(masterKey), []byte(dbKey))
 	if err := store.Open(); err != nil {
 		return fmt.Errorf("open database: %w", err)

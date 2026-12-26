@@ -70,7 +70,7 @@ trap cleanup EXIT
 
 TARBALL="${WORK_DIR}/openssl-${OPENSSL_VERSION}.tar.gz"
 echo "Downloading OpenSSL ${OPENSSL_VERSION} for ${GOOS}/${GOARCH}..."
-curl -fsSL --retry 3 --retry-delay 5 -o "$TARBALL" "$OPENSSL_URL"
+curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 5 -o "$TARBALL" "$OPENSSL_URL"
 sha256_check "$OPENSSL_SHA256" "$TARBALL"
 
 tar -xzf "$TARBALL" -C "$WORK_DIR"

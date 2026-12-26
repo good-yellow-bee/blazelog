@@ -129,6 +129,90 @@ func TestServerRefusesMissingDBWithoutCreatingFiles(t *testing.T) {
 	}
 }
 
+func TestServerInitDBRefusals(t *testing.T) {
+	runInit := func(t *testing.T, cfgPath string) (string, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		t.Cleanup(cancel)
+		cmd := exec.CommandContext(ctx, os.Args[0], "init-db", "-c", cfgPath)
+		cmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	writeCfg := func(t *testing.T, dbPath string) string {
+		t.Helper()
+		cfgPath := filepath.Join(filepath.Dir(dbPath), "server.yaml")
+		cfg := "server: {allow_insecure: true}\nmetrics: {enabled: false}\ndatabase: {path: '" + dbPath + "'}\n"
+		if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return cfgPath
+	}
+
+	t.Run("refuses missing or weak DB key", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "blazelog.db")
+		cfgPath := writeCfg(t, dbPath)
+
+		t.Setenv("BLAZELOG_DB_KEY", "")
+		if _, err := runInit(t, cfgPath); err == nil {
+			t.Fatal("init-db succeeded without BLAZELOG_DB_KEY")
+		}
+		t.Setenv("BLAZELOG_DB_KEY", "too-short")
+		if _, err := runInit(t, cfgPath); err == nil {
+			t.Fatal("init-db succeeded with weak BLAZELOG_DB_KEY")
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("init-db created file on rejected key: %v", err)
+		}
+	})
+
+	t.Run("refuses existing database unchanged", func(t *testing.T) {
+		setGoodSecrets(t)
+		dbPath := filepath.Join(t.TempDir(), "blazelog.db")
+		cfgPath := writeCfg(t, dbPath)
+
+		if out, err := runInit(t, cfgPath); err != nil {
+			t.Fatalf("first init-db failed: %v\n%s", err, out)
+		}
+		before, err := os.ReadFile(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runInit(t, cfgPath); err == nil {
+			t.Fatal("second init-db overwrote existing DB")
+		}
+		after, err := os.ReadFile(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatal("second init-db modified existing DB bytes")
+		}
+	})
+
+	t.Run("refuses orphaned WAL sidecar unchanged", func(t *testing.T) {
+		setGoodSecrets(t)
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "blazelog.db")
+		cfgPath := writeCfg(t, dbPath)
+		walPath := dbPath + "-wal"
+		if err := os.WriteFile(walPath, []byte("orphan-wal"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runInit(t, cfgPath); err == nil {
+			t.Fatal("init-db succeeded despite orphaned WAL")
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("init-db created DB despite orphaned WAL: %v", err)
+		}
+		got, err := os.ReadFile(walPath)
+		if err != nil || string(got) != "orphan-wal" {
+			t.Fatalf("orphaned WAL modified: %q err=%v", got, err)
+		}
+	})
+}
+
 func TestLocalHealthURL(t *testing.T) {
 	for _, tt := range []struct {
 		address string

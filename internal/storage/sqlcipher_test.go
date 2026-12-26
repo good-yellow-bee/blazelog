@@ -88,6 +88,9 @@ func TestSQLCipher_EngineAndCompileOptions(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, "PRAGMA cipher_provider_version").Scan(&providerVersion); err != nil {
 		t.Fatalf("PRAGMA cipher_provider_version: %v", err)
 	}
+	if !strings.HasPrefix(providerVersion, "OpenSSL 3.") {
+		t.Fatalf("expected OpenSSL 3.x provider version, got %q", providerVersion)
+	}
 	t.Logf("cipher_version=%s provider=%s provider_version=%s", cipherVersion, provider, providerVersion)
 
 	var ptHeader, tempStore int
@@ -129,11 +132,12 @@ func TestSQLCipher_EngineAndCompileOptions(t *testing.T) {
 
 func TestSQLCipher_ValidateEngineProbeRefusesNonSQLCipher(t *testing.T) {
 	good := engineProbe{
-		cipherVersion:     "4.22.0 community",
-		cipherProvider:    "openssl",
-		plaintextHeaderSz: "0",
-		tempStore:         "2",
-		compileOptions:    map[string]bool{"HAS_CODEC": true, "TEMP_STORE=3": true},
+		cipherVersion:         "4.22.0 community",
+		cipherProvider:        "openssl",
+		cipherProviderVersion: "OpenSSL 3.5.10 1 Dec 2026",
+		plaintextHeaderSz:     "0",
+		tempStore:             "2",
+		compileOptions:        map[string]bool{"HAS_CODEC": true, "TEMP_STORE=3": true},
 	}
 	if err := validateEngineProbe(&good); err != nil {
 		t.Fatalf("valid probe rejected: %v", err)
@@ -147,6 +151,8 @@ func TestSQLCipher_ValidateEngineProbeRefusesNonSQLCipher(t *testing.T) {
 		{"old cipher_version 3.x", func(p *engineProbe) { p.cipherVersion = "3.4.2" }},
 		{"cipher_version error", func(p *engineProbe) { p.cipherVersionErr = errors.New("empty") }},
 		{"non-openssl provider", func(p *engineProbe) { p.cipherProvider = "libtomcrypt" }},
+		{"old openssl 1.1.1 provider version", func(p *engineProbe) { p.cipherProviderVersion = "OpenSSL 1.1.1w" }},
+		{"libressl provider version", func(p *engineProbe) { p.cipherProviderVersion = "LibreSSL 3.8.2" }},
 		{"non-zero plaintext header", func(p *engineProbe) { p.plaintextHeaderSz = "32" }},
 		{"disk temp_store", func(p *engineProbe) { p.tempStore = "1" }},
 		{"missing HAS_CODEC", func(p *engineProbe) { delete(p.compileOptions, "HAS_CODEC") }},
@@ -410,17 +416,132 @@ func TestSQLCipher_RefusalsLeaveFilesByteForByteUnchanged(t *testing.T) {
 		}
 		assertSnapshotEqual(t, before, dirSnapshot(t, dir))
 	})
+
+	t.Run("directory and symlink targets refused unchanged", func(t *testing.T) {
+		dir := t.TempDir()
+		subDir := filepath.Join(dir, "asdir.db")
+		if err := os.Mkdir(subDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		store := NewSQLiteStorage(subDir, masterKey, secretKey)
+		if err := store.Open(); !errors.Is(err, ErrDatabaseUnrecognized) {
+			t.Fatalf("expected ErrDatabaseUnrecognized for directory, got %v", err)
+		}
+
+		realPath := filepath.Join(dir, "real.db")
+		realStore := NewSQLiteStorage(realPath, masterKey, secretKey)
+		if err := realStore.Init(); err != nil {
+			t.Fatal(err)
+		}
+		_ = realStore.Close()
+
+		linkPath := filepath.Join(dir, "link.db")
+		if err := os.Symlink(realPath, linkPath); err != nil {
+			t.Skipf("symlink not supported: %v", err)
+		}
+		realBefore, err := os.ReadFile(realPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linkStore := NewSQLiteStorage(linkPath, masterKey, secretKey)
+		if err := linkStore.Open(); !errors.Is(err, ErrDatabaseUnrecognized) {
+			t.Fatalf("expected ErrDatabaseUnrecognized for symlink DB, got %v", err)
+		}
+
+		// Symlink sidecar next to valid main DB must also be refused
+		walTarget := filepath.Join(dir, "wal-target")
+		if err := os.WriteFile(walTarget, []byte("target-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(walTarget, realPath+"-wal"); err != nil {
+			t.Fatal(err)
+		}
+		sideStore := NewSQLiteStorage(realPath, masterKey, secretKey)
+		if err := sideStore.Open(); !errors.Is(err, ErrDatabaseUnrecognized) {
+			t.Fatalf("expected ErrDatabaseUnrecognized for symlink sidecar, got %v", err)
+		}
+		realAfter, err := os.ReadFile(realPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(realBefore, realAfter) {
+			t.Fatal("symlink refusal modified main DB bytes")
+		}
+		targetAfter, err := os.ReadFile(walTarget)
+		if err != nil || string(targetAfter) != "target-bytes" {
+			t.Fatalf("symlink sidecar refusal modified target: %q err=%v", targetAfter, err)
+		}
+	})
+
+	t.Run("wrong key with active WAL leaves DB and WAL byte-for-byte unchanged", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "active-wal.db")
+		wrongKey := []byte("synthetic-wrong-key-active-wal-32!")
+
+		s := NewSQLiteStorage(dbPath, masterKey, secretKey)
+		if err := s.Init(); err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if _, err := s.db.ExecContext(ctx, "PRAGMA wal_autocheckpoint = 0"); err != nil {
+			t.Fatal(err)
+		}
+		p := models.NewProject("wal-proj", "in active wal")
+		p.ID = uuid.NewString()
+		if err := s.Projects().Create(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		walInfo, err := os.Stat(dbPath + "-wal")
+		if err != nil || walInfo.Size() == 0 {
+			t.Fatalf("expected non-empty active WAL, err=%v", err)
+		}
+		dbBefore, err := os.ReadFile(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		walBefore, err := os.ReadFile(dbPath + "-wal")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		wrongStore := NewSQLiteStorage(dbPath, masterKey, wrongKey)
+		if err := wrongStore.Open(); err == nil {
+			wrongStore.Close()
+			t.Fatal("expected error opening active-WAL DB with wrong key")
+		}
+		dbAfter, err := os.ReadFile(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		walAfter, err := os.ReadFile(dbPath + "-wal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(dbBefore, dbAfter) {
+			t.Fatal("wrong-key attempt modified main DB file while WAL was active")
+		}
+		if !bytes.Equal(walBefore, walAfter) {
+			t.Fatal("wrong-key attempt modified active WAL file")
+		}
+		got, err := s.Projects().GetByName(ctx, "wal-proj")
+		if err != nil || got == nil {
+			t.Fatalf("live connection lost WAL project after wrong-key attempt: got=%+v err=%v", got, err)
+		}
+	})
 }
 
 func TestSQLCipher_SanitizeKeyErrorAndSpecialPaths(t *testing.T) {
 	secret := []byte("super-secret-synthetic-key-987654321!")
-	leaked := errors.New("something failed near " + string(secret) + " at offset 1")
+	leaked := errors.Join(ErrDatabaseUnrecognized, errors.New("something failed near "+string(secret)+" at offset 1"))
 	sanitized := sanitizeKeyError(leaked, secret)
 	if strings.Contains(sanitized.Error(), string(secret)) {
 		t.Fatalf("sanitizeKeyError failed to redact secret: %v", sanitized)
 	}
 	if !strings.Contains(sanitized.Error(), "[REDACTED]") {
 		t.Fatalf("expected [REDACTED] marker, got: %v", sanitized)
+	}
+	if !errors.Is(sanitized, ErrDatabaseUnrecognized) {
+		t.Fatalf("sanitizeKeyError dropped sentinel ErrDatabaseUnrecognized: %v", sanitized)
 	}
 
 	// Paths containing spaces, #, ?, % must round-trip through Init and Open cleanly
@@ -430,8 +551,14 @@ func TestSQLCipher_SanitizeKeyErrorAndSpecialPaths(t *testing.T) {
 	if err := store.Init(); err != nil {
 		t.Fatalf("init special path: %v", err)
 	}
+	if err := store.Open(); err == nil {
+		t.Fatal("expected error on second Open() of already-open store")
+	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("close special path: %v", err)
+	}
+	if store.dbKey != nil || store.masterKey != nil {
+		t.Fatal("expected Close() to clear key slices")
 	}
 	reopen := NewSQLiteStorage(dbPath, []byte("synthetic-master-key-32-bytes!!!"), secret)
 	if err := reopen.Open(); err != nil {
@@ -542,8 +669,12 @@ func TestSQLCipher_PlainSQLiteCannotReadAndMarkersAbsent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create user 1: %v", err)
 	}
-	if _, err := store.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+	var busy, logFrames, checkpointed int
+	if err := store.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
 		t.Fatalf("checkpoint: %v", err)
+	}
+	if busy != 0 || logFrames < 0 || checkpointed != logFrames {
+		t.Fatalf("checkpoint incomplete: busy=%d log=%d checkpointed=%d", busy, logFrames, checkpointed)
 	}
 	// Disable auto-checkpoint so the next committed tx stays in the active WAL
 	if _, err := store.db.ExecContext(ctx, "PRAGMA wal_autocheckpoint = 0"); err != nil {
@@ -722,6 +853,9 @@ func TestSQLCipher_ExportFromPlainFileWithBoundAttachKey(t *testing.T) {
 		_ = cicRows.Scan(&msg)
 		t.Fatalf("cipher_integrity_check reported error: %s", msg)
 	}
+	if err := cicRows.Err(); err != nil {
+		t.Fatalf("cipher_integrity_check rows error: %v", err)
+	}
 	fkRows, err := store.db.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {
 		t.Fatalf("foreign_key_check: %v", err)
@@ -729,6 +863,9 @@ func TestSQLCipher_ExportFromPlainFileWithBoundAttachKey(t *testing.T) {
 	defer fkRows.Close()
 	if fkRows.Next() {
 		t.Fatal("foreign_key_check reported violation")
+	}
+	if err := fkRows.Err(); err != nil {
+		t.Fatalf("foreign_key_check rows error: %v", err)
 	}
 
 	u, err := store.Users().GetByUsername(ctx, "exportuser")
@@ -858,8 +995,12 @@ func TestSQLCipher_DamagedPageDetected(t *testing.T) {
 			t.Fatalf("create user %d: %v", i, err)
 		}
 	}
-	if _, err := store.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+	var busy, logFrames, checkpointed int
+	if err := store.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
 		t.Fatalf("checkpoint: %v", err)
+	}
+	if busy != 0 || logFrames < 0 || checkpointed != logFrames {
+		t.Fatalf("checkpoint incomplete: busy=%d log=%d checkpointed=%d", busy, logFrames, checkpointed)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("close: %v", err)
@@ -893,9 +1034,15 @@ func TestSQLCipher_DamagedPageDetected(t *testing.T) {
 	var findings []string
 	for rows.Next() {
 		var msg string
-		if err := rows.Scan(&msg); err == nil {
-			findings = append(findings, msg)
+		if err := rows.Scan(&msg); err != nil {
+			t.Logf("damaged page detected by cipher_integrity_check scan error: %v", err)
+			return
 		}
+		findings = append(findings, msg)
+	}
+	if err := rows.Err(); err != nil {
+		t.Logf("damaged page detected by cipher_integrity_check iteration error: %v", err)
+		return
 	}
 	if len(findings) == 0 {
 		t.Fatal("expected PRAGMA cipher_integrity_check to detect damaged page 2, got 0 findings")

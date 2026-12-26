@@ -41,6 +41,7 @@ static int _sqlcipher_key_v2(sqlite3 *db, const char *zDbName, const void *key, 
 import "C"
 import (
 	"errors"
+	"math"
 	"unsafe"
 )
 
@@ -49,6 +50,9 @@ import (
 func (c *SQLiteConn) Key(key []byte) error {
 	if len(key) == 0 {
 		return errors.New("sqlcipher: empty key")
+	}
+	if len(key) > math.MaxInt32 {
+		return errors.New("sqlcipher: key too long")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -68,6 +72,9 @@ func (c *SQLiteConn) Key(key []byte) error {
 func (c *SQLiteConn) KeyV2(dbName string, key []byte) error {
 	if len(key) == 0 {
 		return errors.New("sqlcipher: empty key")
+	}
+	if len(key) > math.MaxInt32 {
+		return errors.New("sqlcipher: key too long")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -14,25 +14,27 @@ COMMIT="${COMMIT:-$(git rev-parse HEAD)}"
 export GOOS GOARCH
 
 ext=""
-tags=""
+tags="sqlite_omit_load_extension"
 config=github.com/good-yellow-bee/blazelog/pkg/config
 ldflags="-s -w -X ${config}.Version=${VERSION} -X ${config}.Commit=${COMMIT} -X ${config}.BuildTime=$(date -u '+%Y-%m-%d_%H:%M:%S')"
 cgo_ldflags="$ldflags"
 
 OPENSSL_DIR="${OPENSSL_DIR:-$(pwd)/.cache/openssl/${GOOS}-${GOARCH}}"
-if [ -f "${OPENSSL_DIR}/lib/libcrypto.a" ]; then
-    OSSL_PATH="$OPENSSL_DIR"
-    if [ "$GOOS" = "windows" ] && command -v cygpath >/dev/null 2>&1; then
-        OSSL_PATH="$(cygpath -m "$OPENSSL_DIR")"
-    fi
-    export CGO_CFLAGS="-I${OSSL_PATH}/include"
-    export CGO_LDFLAGS="-L${OSSL_PATH}/lib"
+if [ ! -f "${OPENSSL_DIR}/lib/libcrypto.a" ] || [ ! -f "${OPENSSL_DIR}/include/openssl/evp.h" ]; then
+    echo "missing pinned static OpenSSL at ${OPENSSL_DIR}; run GOOS=${GOOS} GOARCH=${GOARCH} ./scripts/build-openssl.sh first" >&2
+    exit 1
 fi
+OSSL_PATH="$OPENSSL_DIR"
+if [ "$GOOS" = "windows" ] && command -v cygpath >/dev/null 2>&1; then
+    OSSL_PATH="$(cygpath -m "$OPENSSL_DIR")"
+fi
+export CGO_CFLAGS="-I${OSSL_PATH}/include"
+export CGO_LDFLAGS="-L${OSSL_PATH}/lib"
 
 case "$GOOS" in
 linux)
     # Static, so the binary doesn't depend on the C library version of the target machine.
-    tags="sqlite_omit_load_extension netgo osusergo"
+    tags="$tags netgo osusergo"
     cgo_ldflags="$ldflags -linkmode external -extldflags '-static'"
     ;;
 windows)

@@ -72,8 +72,8 @@ type SQLiteStorage struct {
 func NewSQLiteStorage(path string, masterKey []byte, dbKey []byte) *SQLiteStorage {
 	return &SQLiteStorage{
 		path:      path,
-		masterKey: masterKey,
-		dbKey:     dbKey,
+		masterKey: bytes.Clone(masterKey),
+		dbKey:     bytes.Clone(dbKey),
 	}
 }
 
@@ -107,16 +107,18 @@ func (c *sqlCipherConnector) zeroKey() {
 }
 
 type engineProbe struct {
-	cipherVersion      string
-	cipherProvider     string
-	plaintextHeaderSz  string
-	tempStore          string
-	compileOptions     map[string]bool
-	cipherVersionErr   error
-	cipherProviderErr  error
-	plaintextHeaderErr error
-	tempStoreErr       error
-	compileOptionsErr  error
+	cipherVersion         string
+	cipherProvider        string
+	cipherProviderVersion string
+	plaintextHeaderSz     string
+	tempStore             string
+	compileOptions        map[string]bool
+	cipherVersionErr      error
+	cipherProviderErr     error
+	cipherProviderVerErr  error
+	plaintextHeaderErr    error
+	tempStoreErr          error
+	compileOptionsErr     error
 }
 
 func validateEngineProbe(p *engineProbe) error {
@@ -125,6 +127,9 @@ func validateEngineProbe(p *engineProbe) error {
 	}
 	if p.cipherProviderErr != nil || p.cipherProvider != "openssl" {
 		return fmt.Errorf("%w (cipher_provider=%q)", ErrDatabaseEngineInvalid, p.cipherProvider)
+	}
+	if p.cipherProviderVerErr != nil || !strings.HasPrefix(p.cipherProviderVersion, "OpenSSL 3.") {
+		return fmt.Errorf("%w (cipher_provider_version=%q)", ErrDatabaseEngineInvalid, p.cipherProviderVersion)
 	}
 	if p.plaintextHeaderErr != nil || p.plaintextHeaderSz != "0" {
 		return fmt.Errorf("%w (cipher_plaintext_header_size=%q)", ErrDatabaseEngineInvalid, p.plaintextHeaderSz)
@@ -142,6 +147,7 @@ func probeCipherEngine(conn *sqlite3.SQLiteConn) engineProbe {
 	var p engineProbe
 	p.cipherVersion, p.cipherVersionErr = querySingleString(conn, "PRAGMA cipher_version")
 	p.cipherProvider, p.cipherProviderErr = querySingleString(conn, "PRAGMA cipher_provider")
+	p.cipherProviderVersion, p.cipherProviderVerErr = querySingleString(conn, "PRAGMA cipher_provider_version")
 	p.plaintextHeaderSz, p.plaintextHeaderErr = querySingleString(conn, "PRAGMA cipher_plaintext_header_size")
 	p.tempStore, p.tempStoreErr = querySingleString(conn, "PRAGMA temp_store")
 	opts, err := queryStringSet(conn, "PRAGMA compile_options")
@@ -313,6 +319,8 @@ func inspectExistingDB(path string) error {
 				if _, serr := os.Lstat(side); serr == nil {
 					return fmt.Errorf("%w: %s exists without main database %s; refusing to start or modify files",
 						ErrDatabaseOrphanedSidecar, side, path)
+				} else if !errors.Is(serr, os.ErrNotExist) {
+					return fmt.Errorf("stat sidecar %s: %w", side, serr)
 				}
 			}
 			return fmt.Errorf("%w: %s (initialize a new database explicitly with 'blazelog db init --db %s' or 'blazelog-server init-db')",
@@ -325,6 +333,21 @@ func inspectExistingDB(path string) error {
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: %s is not a regular file", ErrDatabaseUnrecognized, path)
+	}
+	for _, side := range sidecarPaths(path) {
+		sideInfo, serr := os.Lstat(side)
+		if errors.Is(serr, os.ErrNotExist) {
+			continue
+		}
+		if serr != nil {
+			return fmt.Errorf("stat sidecar %s: %w", side, serr)
+		}
+		if sideInfo.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: sidecar %s is a symbolic link", ErrDatabaseUnrecognized, side)
+		}
+		if !sideInfo.Mode().IsRegular() {
+			return fmt.Errorf("%w: sidecar %s is not a regular file", ErrDatabaseUnrecognized, side)
+		}
 	}
 	if info.Size() == 0 {
 		return fmt.Errorf("%w: %s is 0 bytes; refusing to open or overwrite", ErrDatabaseEmpty, path)
@@ -351,6 +374,33 @@ func inspectExistingDB(path string) error {
 	return nil
 }
 
+var databaseSentinelErrors = []error{
+	ErrDatabaseKeyRequired,
+	ErrDatabaseNotFound,
+	ErrDatabaseEmpty,
+	ErrDatabaseOrphanedSidecar,
+	ErrDatabasePlaintext,
+	ErrDatabaseUnrecognized,
+	ErrDatabaseAlreadyExists,
+	ErrDatabaseEngineInvalid,
+}
+
+type redactedKeyError struct {
+	msg     string
+	matched []error
+}
+
+func (e *redactedKeyError) Error() string { return e.msg }
+
+func (e *redactedKeyError) Is(target error) bool {
+	for _, m := range e.matched {
+		if target == m {
+			return true
+		}
+	}
+	return false
+}
+
 func sanitizeKeyError(err error, keys ...[]byte) error {
 	if err == nil {
 		return nil
@@ -370,16 +420,17 @@ func sanitizeKeyError(err error, keys ...[]byte) error {
 	if !redacted {
 		return err
 	}
-	return errors.New(msg)
+	var matched []error
+	for _, sentinel := range databaseSentinelErrors {
+		if errors.Is(err, sentinel) {
+			matched = append(matched, sentinel)
+		}
+	}
+	return &redactedKeyError{msg: msg, matched: matched}
 }
 
-func (s *SQLiteStorage) openInternal(requireSchema bool) error {
+func (s *SQLiteStorage) openInternal(dsn string, requireSchema bool) error {
 	ctx := context.Background()
-
-	dsn, err := buildSQLiteURI(s.path, "rw")
-	if err != nil {
-		return err
-	}
 
 	connector := newSQLCipherConnector(dsn, s.dbKey, requireSchema)
 	db := sql.OpenDB(connector)
@@ -391,7 +442,7 @@ func (s *SQLiteStorage) openInternal(requireSchema bool) error {
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		connector.zeroKey()
-		return sanitizeKeyError(fmt.Errorf("open database: %w", err), s.dbKey, s.masterKey)
+		return sanitizeKeyError(fmt.Errorf("open database: %w", err), s.dbKey)
 	}
 
 	s.db = db
@@ -411,25 +462,33 @@ func (s *SQLiteStorage) openInternal(requireSchema bool) error {
 // leaves existing files unchanged on any refusal (missing, empty, orphaned WAL, plain
 // SQLite, unknown format, wrong or missing key, or missing SQLCipher 4 engine).
 func (s *SQLiteStorage) Open() error {
+	if s.db != nil {
+		return errors.New("database is already open")
+	}
 	if len(s.dbKey) == 0 {
 		return ErrDatabaseKeyRequired
 	}
-	if _, err := buildSQLiteURI(s.path, "rw"); err != nil {
+	dsn, err := buildSQLiteURI(s.path, "rw")
+	if err != nil {
 		return err
 	}
 	if err := inspectExistingDB(s.path); err != nil {
 		return err
 	}
-	return s.openInternal(true)
+	return s.openInternal(dsn, true)
 }
 
 // Init explicitly initializes a new encrypted SQLite database into an empty location,
 // applies the schema under the key, closes it, and reopens it via Open to verify it.
 func (s *SQLiteStorage) Init() error {
+	if s.db != nil {
+		return errors.New("database is already open")
+	}
 	if len(s.dbKey) == 0 {
 		return ErrDatabaseKeyRequired
 	}
-	if _, err := buildSQLiteURI(s.path, "rw"); err != nil {
+	dsn, err := buildSQLiteURI(s.path, "rw")
+	if err != nil {
 		return err
 	}
 	if _, err := os.Lstat(s.path); err == nil {
@@ -461,47 +520,45 @@ func (s *SQLiteStorage) Init() error {
 		return fmt.Errorf("close new database file %s: %w", s.path, err)
 	}
 
-	cleanupCreated := func() {
-		_ = s.Close()
-		_ = os.Remove(s.path)
-		for _, side := range sidecarPaths(s.path) {
-			_ = os.Remove(side)
+	cleanupCreated := func(cause error) error {
+		errs := []error{cause}
+		if cerr := s.closeDB(); cerr != nil {
+			errs = append(errs, fmt.Errorf("close failed database: %w", cerr))
 		}
+		for _, p := range append([]string{s.path}, sidecarPaths(s.path)...) {
+			if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("remove %s: %w", p, rerr))
+			}
+		}
+		return sanitizeKeyError(errors.Join(errs...), s.dbKey)
 	}
 
-	if err := s.openInternal(false); err != nil {
-		cleanupCreated()
-		return sanitizeKeyError(fmt.Errorf("initialize database: %w", err), s.dbKey, s.masterKey)
+	if err := s.openInternal(dsn, false); err != nil {
+		return cleanupCreated(fmt.Errorf("initialize database: %w", err))
 	}
 	if err := s.Migrate(); err != nil {
-		cleanupCreated()
-		return sanitizeKeyError(fmt.Errorf("initialize database schema: %w", err), s.dbKey, s.masterKey)
+		return cleanupCreated(fmt.Errorf("initialize database schema: %w", err))
 	}
 
 	var busy, logFrames, checkpointed int
 	if err := s.db.QueryRowContext(context.Background(), "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
-		cleanupCreated()
-		return sanitizeKeyError(fmt.Errorf("checkpoint initialized database: %w", err), s.dbKey, s.masterKey)
+		return cleanupCreated(fmt.Errorf("checkpoint initialized database: %w", err))
 	}
-	if busy != 0 {
-		cleanupCreated()
-		return fmt.Errorf("checkpoint initialized database: database busy (%d)", busy)
+	if busy != 0 || logFrames < 0 || checkpointed != logFrames {
+		return cleanupCreated(fmt.Errorf("checkpoint initialized database incomplete (busy=%d log=%d checkpointed=%d)", busy, logFrames, checkpointed))
 	}
 
-	if err := s.Close(); err != nil {
-		cleanupCreated()
-		return fmt.Errorf("close initialized database: %w", err)
+	if err := s.closeDB(); err != nil {
+		return cleanupCreated(fmt.Errorf("close initialized database: %w", err))
 	}
 
 	if err := s.Open(); err != nil {
-		cleanupCreated()
-		return sanitizeKeyError(fmt.Errorf("verify initialized database: %w", err), s.dbKey, s.masterKey)
+		return cleanupCreated(fmt.Errorf("verify initialized database: %w", err))
 	}
 	return nil
 }
 
-// Close closes the database connection and clears the in-memory key copy.
-func (s *SQLiteStorage) Close() error {
+func (s *SQLiteStorage) closeDB() error {
 	var err error
 	if s.db != nil {
 		err = s.db.Close()
@@ -511,6 +568,16 @@ func (s *SQLiteStorage) Close() error {
 		s.connector.zeroKey()
 		s.connector = nil
 	}
+	return err
+}
+
+// Close closes the database connection and zeroes the in-memory key copies.
+func (s *SQLiteStorage) Close() error {
+	err := s.closeDB()
+	clear(s.dbKey)
+	s.dbKey = nil
+	clear(s.masterKey)
+	s.masterKey = nil
 	return err
 }
 

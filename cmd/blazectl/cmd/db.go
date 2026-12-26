@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/good-yellow-bee/blazelog/internal/security"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 )
 
@@ -30,8 +31,8 @@ using BLAZELOG_DB_KEY. Refuses to overwrite an existing file or orphaned sidecar
 		cmd.SilenceUsage = true
 
 		dbKey := os.Getenv("BLAZELOG_DB_KEY")
-		if dbKey == "" {
-			return fmt.Errorf("BLAZELOG_DB_KEY environment variable is required")
+		if problem := security.SecretProblem(dbKey, security.MinKeyLength); problem != "" {
+			return fmt.Errorf("BLAZELOG_DB_KEY %s; %s", problem, security.MakeKeyHint)
 		}
 
 		store := storage.NewSQLiteStorage(dbInitPath, nil, []byte(dbKey))

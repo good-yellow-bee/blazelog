@@ -56,7 +56,7 @@ if [ -f .blazelog-server.pid ] && kill -0 "$(cat .blazelog-server.pid)" 2>/dev/n
 fi
 
 # Explicitly initialize a new encrypted database when no DB or sidecar exists yet
-DB_PATH=$(awk '/^database:/{in_db=1; next} in_db && /^[^[:space:]]/{in_db=0} in_db && /path:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["'\'']/, ""); print; exit}' "$SERVER_CONFIG")
+DB_PATH=$(awk '/^database:/{in_db=1; next} in_db && /^[^[:space:]]/{in_db=0} in_db && /path:/{sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]*(#.*)?$/, ""); gsub(/["'\'']/, ""); print; exit}' "$SERVER_CONFIG")
 DB_PATH="${DB_PATH:-data/blazelog.db}"
 if [ ! -e "$DB_PATH" ] && [ ! -e "${DB_PATH}-wal" ] && [ ! -e "${DB_PATH}-shm" ] && [ ! -e "${DB_PATH}-journal" ]; then
     echo "Initializing encrypted database at ${DB_PATH}..."
@@ -81,7 +81,7 @@ fi
 if [ "$START_AGENT" = "true" ]; then
     # Register the agent once, in a project named dev
     if [ "$AGENT_CONFIG" = "configs/agent-local.yaml" ] && [ ! -s data/agent-key ]; then
-        blazectl() { ./build/blazelog "$@" --db data/blazelog.db; }
+        blazectl() { ./build/blazelog "$@" --db "$DB_PATH"; }
         blazectl project show --name dev > /dev/null 2>&1 || blazectl project create --name dev > /dev/null
         agents=$(blazectl agent list)
         if grep -q '^[^ ]*  dev  (created ' <<< "$agents"; then # its key file is gone

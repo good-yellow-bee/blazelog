@@ -61,7 +61,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 TARBALL="${WORK_DIR}/sqlcipher-${SQLCIPHER_VERSION}.tar.gz"
 echo "Downloading SQLCipher ${SQLCIPHER_VERSION}..."
-curl -fsSL --retry 3 --retry-delay 5 -o "$TARBALL" "$SQLCIPHER_URL"
+curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 5 -o "$TARBALL" "$SQLCIPHER_URL"
 sha256_verify "$SQLCIPHER_TAR_SHA256" "$TARBALL"
 
 tar -xzf "$TARBALL" -C "$WORK_DIR"
