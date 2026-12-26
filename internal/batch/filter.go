@@ -101,7 +101,7 @@ func ParseDateFlagEndOfDay(s string) (time.Time, error) {
 		year, month, day := t.Date()
 		// Where the clocks skip or repeat midnight, one of the two misses the last hour.
 		end := time.Date(year, month, day+1, 0, 0, 0, 0, time.Local).Add(-time.Nanosecond)
-		if last := time.Date(year, month, day, 23, 59, 59, 999999999, time.Local); last.After(end) {
+		if last := time.Date(year, month, day, 23, 59, 59, 999999999, time.Local); end.Day() != day || last.After(end) {
 			end = last
 		}
 		return end, nil
