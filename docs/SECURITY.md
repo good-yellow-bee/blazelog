@@ -34,6 +34,10 @@ In a format of your own, the value of a group with such a name is masked in the 
 
 **What stays readable:** class names, file paths, line numbers, software versions, SQL error codes, times, the structure of stack traces, and request IDs written as `[request_id:<20 hex digits>]` at the start of a message. A surname alone, a rare first name or a short number such as `sort order 2` is not recognized as personal data.
 
+**Keep personal data out of file names and paths.** The path of a log file is stored, shown and exported as written.
+
+**A line torn by an agent restart is masked as two.** An agent that restarts, or starts reading at the end of a file, in the middle of a line sends the rest of it as an entry of its own. A value there is no longer next to its field name and can stay readable. This is rare.
+
 In the agent's config you can add patterns of your own under `masking.patterns`, or turn masking off for one source with `masking: false`, see [Configuration](CONFIGURATION.md#agent). Both count for new entries only. Entries stored before stay as they are.
 
 If the agent restarts between two writes to the same line, it loses the masking context from the first part and may leave the continuation readable.

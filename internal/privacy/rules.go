@@ -69,6 +69,18 @@ var (
 	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
 	reAuthOne  = regexp.MustCompile(`^[^\s,;"'<>\\]+`) // one credential without quotes
 
+	// The rest of a URL query value behind an apostrophe, as in O'Keefe
+	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'+[\p{L}\p{N}%][^&#\s"'<>]*)+`)
+
+	// What is glued to the "[secret]" of a password
+	reGluedSecret = regexp.MustCompile(`(?i)((?:pass(?:word|wd)?|pwd)(?:\]?(?:\[\w*\]){0,9})(?:\\?["'])?[ \t]*` +
+		`(?:=>|=|%3D|:)[ \t]*\[secret\])([^\s&,;"'}<>\\]+)`)
+
+	// An e-mail address in any alphabet, and one of which rule 8 took only a part
+	reUnicodeEmail = regexp.MustCompile(`[\p{L}\p{M}\p{N}_.+-]+(?:@|%40)[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)+`)
+	reEmailEnd     = regexp.MustCompile(`\[email\][\p{L}\p{M}\p{N}_-]*(?:\.[\p{L}\p{M}\p{N}_-]+)*`)
+	reEmailStart   = regexp.MustCompile(`[\p{L}\p{M}\p{N}_.+-]*[\p{L}\p{M}]\[email\]`)
+
 	// What every form field of the later personal pass holds; that search is not cheap.
 	reFormLabel = regexp.MustCompile(`(?i)[\w\]]\[(?:address|phone|order)\]`)
 
@@ -271,7 +283,8 @@ func applyBuiltinRules(text string) string {
 	original := text
 
 	// Fast exit for plain short identifiers (e.g. map keys "channel", "INFO", "main")
-	if h&(hintDigit|hintAt|hintPercent|hintColon|hintEq|hintSpace|hintSlash|hintQuery|hintDot|hintDash|hintUnderscore) == 0 && len(text) < 15 {
+	if h&(hintDigit|hintAt|hintPercent|hintColon|hintEq|hintSpace|hintSlash|hintQuery|hintDot|hintDash|hintUnderscore) == 0 && len(text) < 15 &&
+		strings.IndexByte(text, '\f') < 0 {
 		return text
 	}
 
@@ -298,7 +311,8 @@ func applyBuiltinRules(text string) string {
 	}
 
 	// 5. Secret-named fields (print_r and generic key=val / JSON / PHP array)
-	if fieldSep && maybeSecretField(text) {
+	secretsRead := fieldSep && maybeSecretField(text)
+	if secretsRead {
 		if h&hintEq != 0 && strings.Contains(text, "=>") && strings.Contains(text, "[") {
 			text = maskPrintRSecrets(text)
 		}
@@ -425,9 +439,44 @@ func applyBuiltinRules(text string) string {
 		text = maskPersonalFields(text, true)
 	}
 
+	// What the quick checks above are too narrow for. Here, so that no rule before reads a text
+	// another way.
+	odd := foldsBeyondASCII(text)
+	if odd || strings.IndexByte(text, '\f') >= 0 {
+		text = reAuthHeader.ReplaceAllString(text, "${1}${2}"+Token)
+	}
+	// (?i) takes these letters for ASCII ones, which the word search does not.
+	if odd && fieldSep && !secretsRead {
+		if strings.Contains(text, "=>") && strings.Contains(text, "[") {
+			text = maskPrintRSecrets(text)
+		}
+		text = maskSecretFields(text, &secretFields, false)
+	}
+
 	// Credentials left after an authorization scheme that rule 5 took for the value.
 	if containsFoldASCII(original, "authorization") && reAuthScheme.MatchString(original) {
 		text = maskAuthLeft(text)
+	}
+
+	// These take what is glued to a value, which may be the name of a header: after that pass.
+	if h&(hintQuery|hintEq) == (hintQuery|hintEq) && strings.IndexByte(text, '\'') >= 0 {
+		text = reQueryTail.ReplaceAllString(text, "${1}"+Query)
+	}
+	if h&hintDigit != 0 && !maybeEnglishStreet(text) && houseNumberStarts(text, 0) >= 0 {
+		text = reEnglishStreet.ReplaceAllStringFunc(text, func(match string) string {
+			if strings.Contains(match, "\n") { // two lines, not a street
+				return match
+			}
+			return Address
+		})
+	}
+	// The rest of a value that begins with "[secret]".
+	if fieldSep && mayBeGlued(text) {
+		text = reGluedSecret.ReplaceAllStringFunc(text, maskGlued)
+	}
+	// Last: an address glued to the next word would take the name of a header with it.
+	if h&hintNonASCII != 0 {
+		text = maskUnicodeEmails(text)
 	}
 
 	return text
@@ -1097,6 +1146,65 @@ func maskEmails(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// mayBeGlued reports a "[secret]" with something behind it that reGluedSecret would take and
+// maskGlued not keep. The search is not cheap.
+func mayBeGlued(text string) bool {
+	for {
+		i := strings.Index(text, Secret)
+		if i < 0 {
+			return false
+		}
+		text = text[i+len(Secret):]
+		if text != "" && !isSpaceByte(text[0]) && strings.IndexByte("&,;\"'}<>\\|)]", text[0]) < 0 {
+			return true
+		}
+	}
+}
+
+// maskGlued drops what follows "[secret]" at once, unless it is punctuation alone or begins
+// with a byte that separates fields or closes around a value.
+func maskGlued(match string) string {
+	m := reGluedSecret.FindStringSubmatch(match)
+	if strings.IndexByte("|)]", m[2][0]) >= 0 {
+		return match
+	}
+	rest := strings.TrimRight(m[2], "]).:!?|")
+	return m[1] + m[2][len(rest):]
+}
+
+// maskUnicodeEmails masks the addresses rule 8 passes over or cuts, for their other letters.
+func maskUnicodeEmails(text string) string {
+	if strings.Contains(text, Email) {
+		text = reEmailEnd.ReplaceAllStringFunc(text, func(match string) string {
+			// Rule 8 stops before a letter that is not ASCII.
+			if isASCII(match) {
+				return match
+			}
+			return Email
+		})
+		text = reEmailStart.ReplaceAllStringFunc(text, func(match string) string {
+			// The letter before the marker is not ASCII where rule 8 began inside a word.
+			if r, _ := utf8.DecodeLastRuneInString(strings.TrimSuffix(match, Email)); r < utf8.RuneSelf {
+				return match
+			}
+			return Email
+		})
+	}
+	if strings.Contains(text, "@") || strings.Contains(text, "%40") {
+		text = reUnicodeEmail.ReplaceAllString(text, Email)
+	}
+	return text
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // --- Rule 9: Phones & Extensions ---
