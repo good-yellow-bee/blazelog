@@ -237,3 +237,38 @@ func TestSSHCommandsAreNotAvailable(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHDeleteTakesOnlyAPlainYes(t *testing.T) {
+	for answer, deleted := range map[string]bool{"y\n": true, " Y \n": true, "y extra\n": false, "yes\n": false, "\n": false} {
+		t.Run(answer, func(t *testing.T) {
+			t.Setenv("BLAZELOG_DB_KEY", "test-db-key")
+			t.Setenv("BLAZELOG_MASTER_KEY", "test-master-key-32-bytes-long!!!")
+			sshDBPath, sshName = filepath.Join(t.TempDir(), "test.db"), "web"
+			t.Cleanup(func() { sshDBPath, sshName = defaultDBPath, "" })
+			store := storage.NewSQLiteStorage(sshDBPath, []byte("test-master-key-32-bytes-long!!!"), []byte("test-db-key"))
+			if err := store.Init(); err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			ctx := context.Background()
+			project := models.NewProject("shop", "")
+			if err := store.Projects().Create(ctx, project); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Connections().Create(ctx, &models.Connection{
+				ID: "c1", Name: "web", Type: models.ConnectionTypeSSH, Host: "web.example.com", Port: 22, User: "deploy",
+				Status: models.ConnectionStatusUnknown, ProjectID: project.ID, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			answerPrompt(t, answer)
+			if err := sshDeleteCmd.RunE(sshDeleteCmd, nil); err != nil {
+				t.Fatal(err)
+			}
+			left, err := store.Connections().GetByName(ctx, "web")
+			if err != nil || (left == nil) != deleted {
+				t.Errorf("deleted = %v, want %v (%v)", left == nil, deleted, err)
+			}
+		})
+	}
+}

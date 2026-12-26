@@ -315,14 +315,8 @@ Examples:
 			return err
 		}
 
-		if !sshForce {
-			fmt.Printf("Delete SSH connection '%s'? [y/N]: ", conn.Name)
-			var confirm string
-			fmt.Scanln(&confirm)
-			if !strings.EqualFold(confirm, "y") {
-				fmt.Println("Canceled.")
-				return nil
-			}
+		if ok, err := confirmed(sshForce, fmt.Sprintf("Delete SSH connection '%s'? [y/N]: ", conn.Name)); !ok {
+			return err
 		}
 
 		if err := store.Connections().Delete(ctx, conn.ID); err != nil {

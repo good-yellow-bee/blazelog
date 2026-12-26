@@ -186,7 +186,9 @@ func (m *mockSessionUserRepo) GetByUsername(ctx context.Context, username string
 func (m *mockSessionUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	return nil, nil
 }
-func (m *mockSessionUserRepo) Update(ctx context.Context, user *models.User) error { return nil }
+func (m *mockSessionUserRepo) Update(ctx context.Context, user *models.User) (*models.User, error) {
+	return user, nil
+}
 func (m *mockSessionUserRepo) ReplacePassword(context.Context, string, string, int, bool) (bool, error) {
 	return true, nil
 }

@@ -17,12 +17,19 @@ var errorMsg = errors.New("Binary was compiled with 'CGO_ENABLED=0', go-sqlite3 
 type (
 	SQLiteDriver struct {
 		Extensions  []string
+		KeyHook     func(*SQLiteConn) error
 		ConnectHook func(*SQLiteConn) error
 	}
 	SQLiteConn struct{}
 )
 
 func (SQLiteDriver) Open(s string) (driver.Conn, error)                        { return nil, errorMsg }
+func (c *SQLiteConn) Exec(string, []driver.Value) (driver.Result, error)       { return nil, errorMsg }
+func (c *SQLiteConn) Query(string, []driver.Value) (driver.Rows, error)        { return nil, errorMsg }
+func (c *SQLiteConn) Key([]byte) error                                         { return errorMsg }
+func (c *SQLiteConn) KeyV2(string, []byte) error                               { return errorMsg }
+func (c *SQLiteConn) SetNoCkptOnClose(bool) error                              { return errorMsg }
+func ReadFileHeader(string, int) ([]byte, error)                               { return nil, errorMsg }
 func (c *SQLiteConn) RegisterAggregator(string, any, bool) error               { return errorMsg }
 func (c *SQLiteConn) RegisterAuthorizer(func(int, string, string, string) int) {}
 func (c *SQLiteConn) RegisterCollation(string, func(string, string) int) error { return errorMsg }

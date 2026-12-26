@@ -58,6 +58,13 @@ Certificates from `setup.sh` are valid for one year. To renew one, delete its fi
 | Agent on this machine | `agent.*` in `certs/agent/` |
 | Agent on another machine | `certs/<name>/` (keep its `blazelog-key` and put it back after), then `./setup.sh --agent <name>` and copy the folder again |
 
+The CA is valid for ten years. Once it has expired, nothing can be renewed: `setup.sh` stops with `CA certificate expired on <date>`. Start a new one:
+
+1. Delete `certs/ca/`, then `server.*`, `ca.crt` and, unless it is from a public CA, `web.*` in `certs/server/`, and `agent.*` in `certs/agent/`. Keep the `blazelog-key` files.
+2. Run `./setup.sh` again with the same names and restart.
+3. Renew every agent on another machine as in the table: until then the server refuses it.
+4. Give the clients of the API the new `certs/ca/ca.crt`.
+
 ## Agents
 
 Every agent has a key of its own and one or more projects. The server stores its entries only in these projects and refuses an agent without a valid key. `./setup.sh --agent-key <name> <project>` creates the project if needed, registers the agent and writes the key to `certs/<name>/blazelog-key`. The rest is done with these commands, or by an admin through `/api/v1/agents`:
@@ -179,7 +186,8 @@ GRANT SELECT ON system.processes TO blazelog;
 GRANT SELECT ON system.mutations TO blazelog;
 ```
 
-The second lets the server refuse a deletion while it builds a search index or an earlier
+The second is required for any deletion of project logs, also when a project is deleted: the
+server refuses it when it cannot check that no search index is being built and no earlier
 deletion is still running.
 
 ---

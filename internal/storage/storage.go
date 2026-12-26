@@ -35,8 +35,9 @@ type UserRepository interface {
 	GetByID(ctx context.Context, id string) (*models.User, error)
 	GetByUsername(ctx context.Context, username string) (*models.User, error)
 	GetByEmail(ctx context.Context, email string) (*models.User, error)
-	// Update keeps the stored email or role when the given one is empty.
-	Update(ctx context.Context, user *models.User) error
+	// Update keeps the stored email or role when the given one is empty. It returns
+	// the user as stored, nil if there is none.
+	Update(ctx context.Context, user *models.User) (*models.User, error)
 	UpdatePassword(ctx context.Context, id, passwordHash string) error
 	// ReplacePassword is UpdatePassword only if the password has not changed since
 	// tokenVersion was read; false means nothing was written. keepAdmin also refuses an admin.
@@ -53,7 +54,8 @@ type ProjectRepository interface {
 	GetByName(ctx context.Context, name string) (*models.Project, error)
 	Update(ctx context.Context, project *models.Project) error
 	// UpdateFields writes only what is given: an empty name and a nil description keep the stored ones.
-	UpdateFields(ctx context.Context, id, name string, description *string, updatedAt time.Time) error
+	// It returns the project as stored, nil if there is none.
+	UpdateFields(ctx context.Context, id, name string, description *string, updatedAt time.Time) (*models.Project, error)
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context) ([]*models.Project, error)
 	AddUser(ctx context.Context, projectID, userID string, role models.Role) error

@@ -99,7 +99,9 @@ func runParse(cmd *cobra.Command, args []string) {
 			return
 		}
 		if firstLine == "" {
-			PrintError("file is empty or contains only blank lines", true)
+			if err := newEntryPrinter().finish(); err != nil {
+				PrintError(fmt.Sprintf("failed to write output: %v", err), true)
+			}
 			return
 		}
 
@@ -148,14 +150,16 @@ func runParse(cmd *cobra.Command, args []string) {
 
 		// emitCurrent parses the collected lines.
 		emitCurrent := func() bool {
+			if current.Truncated {
+				fmt.Fprintf(os.Stderr, "Warning: the entry at line %d is longer than %d MB, the rest of it is left out\n",
+					startLineNum, batch.MaxEntryBytes>>20)
+			}
 			entry, err := multiParser.ParseMultiLine(current.Lines)
 			if err != nil {
 				PrintVerbose("Line %d: parse error: %v", startLineNum, err)
 				return true
 			}
 			if current.Truncated {
-				fmt.Fprintf(os.Stderr, "Warning: the entry at line %d is longer than %d MB, the rest of it is left out\n",
-					startLineNum, batch.MaxEntryBytes>>20)
 				entry.SetField("truncated", true)
 			}
 			return emit(entry, startLineNum)
