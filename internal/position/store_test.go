@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func at(source string, inode uint64, offset int64) Position {
@@ -240,5 +241,36 @@ func TestCommitSyncsParentDirectory(t *testing.T) {
 	}
 	if !s.Unsaved() {
 		t.Fatal("store should remain unsaved after directory sync failure")
+	}
+}
+
+func TestStore_ArchiveSinceRoundTripAndLegacyCompat(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "positions.json")
+	cutoff := time.Date(2026, 12, 26, 12, 0, 0, 123, time.UTC)
+
+	s := reopen(t, path)
+	if err := s.BeginWithArchiveSince("a", "/logs/*.log", []Position{at("a", 1, 10)}, cutoff); err != nil {
+		t.Fatalf("BeginWithArchiveSince: %v", err)
+	}
+	if got := reopen(t, path).ArchiveSince("a", "/logs/*.log"); !got.Equal(cutoff) {
+		t.Fatalf("ArchiveSince after reopen = %v, want %v", got, cutoff)
+	}
+
+	// Legacy file without archive_since opens with zero ArchiveSince and can be migrated.
+	legacyPath := filepath.Join(dir, "legacy.json")
+	legacyJSON := `{"version":1,"sources":[{"name":"a","pattern":"/logs/*.log","files":[]}]}`
+	if err := os.WriteFile(legacyPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := reopen(t, legacyPath)
+	if got := legacy.ArchiveSince("a", "/logs/*.log"); !got.IsZero() {
+		t.Fatalf("legacy ArchiveSince = %v, want zero", got)
+	}
+	if err := legacy.SetArchiveSince("a", "/logs/*.log", cutoff); err != nil {
+		t.Fatalf("SetArchiveSince: %v", err)
+	}
+	if got := reopen(t, legacyPath).ArchiveSince("a", "/logs/*.log"); !got.Equal(cutoff) {
+		t.Fatalf("migrated ArchiveSince = %v, want %v", got, cutoff)
 	}
 }
