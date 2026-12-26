@@ -85,15 +85,21 @@ prepare() (
     export BLAZELOG_MASTER_KEY=unused BLAZELOG_DB_KEY=unused BLAZELOG_JWT_SECRET=unused CLICKHOUSE_PASSWORD=unused
     docker compose "$@"
 )
-project=$(prepare config | sed -n 's/^name: //p')
-[[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "Cannot resolve Compose project" >&2; exit 1; }
 if [ "$mode" = restore ]; then
-    COMPOSE_FILE=docker-compose.yml
-    if [ -f docker-compose.override.yml ]; then COMPOSE_FILE=$COMPOSE_FILE:docker-compose.override.yml; fi
-    export COMPOSE_FILE=$COMPOSE_FILE:restore-check.yml
-else
-    prepare build server
+    separator=${COMPOSE_PATH_SEPARATOR:-:}
+    if [ -z "${COMPOSE_FILE:-}" ]; then
+        COMPOSE_FILE=docker-compose.yml
+        if [ -f docker-compose.override.yml ]; then COMPOSE_FILE="$COMPOSE_FILE${separator}docker-compose.override.yml"; fi
+    fi
+    export COMPOSE_FILE="$COMPOSE_FILE${separator}restore-check.yml"
 fi
+project=$(prepare config --format json | jq -er '
+    select(.volumes.data.name == (.name + "-data") and
+           .volumes["clickhouse-data"].name == (.name + "-clickhouse-data")) | .name') || {
+    echo "Expected the standard Compose project volumes" >&2; exit 1
+}
+[[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "Cannot resolve Compose project" >&2; exit 1; }
+if [ "$mode" != restore ]; then prepare build server; fi
 db=$(prepare run --rm --no-deps -T -v /data -v /etc/blazelog/certs server db-path -c /etc/blazelog/server.yaml)
 [[ "$db" =~ ^/data/[^/[:cntrl:]]+$ && "$db" != /data/. && "$db" != /data/.. ]] || {
     echo "Expected database.path directly under /data" >&2; exit 1
@@ -107,7 +113,12 @@ for vol in "$project-data" "$project-clickhouse-data"; do
         mount=/data
         if [ "$vol" = "$project-clickhouse-data" ]; then mount=/var/lib/clickhouse; fi
         probe=$(docker run --rm --name "$project-probe-$$" --network none --memory 128m -e "DB_PATH=$db" -v "$vol:$mount:ro" -e "MOUNT=$mount" alpine:3.25 sh -euc '
-            if [ "$MOUNT" = /var/lib/clickhouse ] && [ -s "$MOUNT/metadata/blazelog.sql" ] && [ -s "$MOUNT/metadata/blazelog/logs.sql" ] && [ -d "$MOUNT/store" ]; then echo clickhouse; exit 0; fi
+            if [ "$MOUNT" = /var/lib/clickhouse ] && [ -d "$MOUNT/store" ]; then
+                for file in "$MOUNT/metadata/blazelog.sql" "$MOUNT/metadata/blazelog/logs.sql"; do
+                    if [ ! -f "$file" ] || [ ! -s "$file" ]; then echo occupied; exit 0; fi
+                done
+                echo clickhouse; exit 0
+            fi
             if [ -f "$DB_PATH" ] && [ ! -L "$DB_PATH" ]; then echo exists
             elif entries=$(find "$MOUNT" -mindepth 1 -print -quit); then
                 if [ -n "$entries" ]; then echo occupied; else echo empty; fi

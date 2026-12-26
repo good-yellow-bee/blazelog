@@ -156,7 +156,7 @@ func TestSetupAddsAdminPassword(t *testing.T) {
 		}
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
-"compose config") echo "name: blazelog" ;;
+"compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") echo /data/blazelog.db ;;
 "volume inspect") echo "no such volume" >&2; exit 1 ;;
 esac
@@ -183,7 +183,7 @@ func TestSetupRefusesMissingDBKeyWhenDBExists(t *testing.T) {
 		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
-"compose config") echo "name: blazelog" ;;
+"compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
 "run --rm") echo exists; exit 0 ;;
@@ -210,7 +210,7 @@ exit 0
 		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
-"compose config") echo "name: blazelog" ;;
+"compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
 "run --rm") echo "pull failed" >&2; exit 125 ;;
@@ -235,7 +235,7 @@ exit 0
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 echo "$*" >> `+log+`
 case "$1 $2" in
-"compose config") echo "name: blazelog" ;;
+"compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo "Error response from daemon: get blazelog-data: no such volume" >&2; exit 1 ;;
 "run --rm") echo "unexpected docker run" >&2; exit 99 ;;
@@ -258,7 +258,7 @@ exit 0
 		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
-"compose config") echo "name: blazelog" ;;
+"compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
 esac
@@ -310,7 +310,7 @@ exit 0
 				write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 echo "$*" >> `+log+`
 case "$1 $2" in
-"compose config") echo "name: blazelog" ;;
+"compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
 "run --rm") echo exists; exit 0 ;;
@@ -342,7 +342,7 @@ func TestSetupExistingModesNeverInitialize(t *testing.T) {
 		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
-"compose config") echo "name: blazelog" ;;
+"compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") echo /data/blazelog.db ;;
 "volume inspect") echo "no such volume" >&2; exit 1 ;;
 esac
@@ -520,28 +520,63 @@ func TestSetupRecoveryPreflight(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
 	write(t, filepath.Join(dir, ".env"), "BLAZELOG_DB_KEY=fixture\nBLAZELOG_MASTER_KEY=fixture\nBLAZELOG_JWT_SECRET=fixture\nBLAZELOG_CSRF_SECRET=fixture\nCLICKHOUSE_PASSWORD=fixture\n")
-	write(t, filepath.Join(dir, "docker"), `#!/bin/sh
+	for _, file := range []string{"ca/ca.key", "ca/ca.crt", "server/server.key", "server/server.crt", "server/web.key", "server/web.crt", "server/ca.crt", "agent/agent.key", "agent/agent.crt", "agent/ca.crt", "agent/blazelog-key"} {
+		write(t, filepath.Join(dir, "certs", file), "fixture")
+	}
+	write(t, filepath.Join(dir, "chown"), "#!/bin/sh\necho \"$*\" >> ../owners\n")
+	write(t, filepath.Join(dir, "docker"), `#!/bin/bash
 echo "$COMPOSE_FILE $*" >> calls
 case "$1 $2" in
-"compose config") echo "name: blazelog" ;;
-"compose run") case "$*" in *db-path*) echo /data/blazelog.db;; esac ;;
+"compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
+"compose run") case "$*" in
+ *db-path*) echo /data/blazelog.db ;;
+ *"chmod 600"*) cd certs && sh -euc "${!#}" ;;
+ esac ;;
 "volume inspect") echo exists ;;
-"run --rm") case "$*" in *blazelog-clickhouse-data:*) echo "$LOG_STATE";; *) echo exists;; esac ;;
+"run --rm") case "$*" in
+ *blazelog-clickhouse-data:*)
+    code=${!#}
+    MOUNT="$PWD/$LOG_STATE" DB_PATH="$PWD/absent" sh -euc "${code//\/var\/lib\/clickhouse/$PWD\/$LOG_STATE}" ;;
+ *) echo exists ;;
+ esac ;;
 esac
 `)
-	for _, mode := range []string{"--update", "--restore"} {
-		for _, state := range []string{"empty", "occupied", "clickhouse"} {
+	for _, state := range []string{"empty", "missing", "directory", "clickhouse"} {
+		root := filepath.Join(dir, state)
+		if err := os.MkdirAll(filepath.Join(root, "store/abc"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if state != "empty" {
+			write(t, filepath.Join(root, "metadata/blazelog.sql"), "database")
+			if err := os.Symlink("../store/abc", filepath.Join(root, "metadata/blazelog")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		table := filepath.Join(root, "store/abc/logs.sql")
+		if state == "directory" {
+			if err := os.Mkdir(table, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if state == "clickhouse" {
+			write(t, table, "table")
+		}
+		for _, mode := range []string{"--update", "--restore"} {
 			write(t, filepath.Join(dir, "calls"), "")
-			out, err := run(dir, []string{withPath(dir), "LOG_STATE=" + state}, "bash", "setup.sh", mode)
+			write(t, filepath.Join(dir, "owners"), "")
+			out, err := run(dir, []string{withPath(dir), "LOG_STATE=" + state, "COMPOSE_FILE=base.yml:pin.yml"}, "bash", "setup.sh", mode)
 			if (err == nil) != (state == "clickhouse") {
 				t.Errorf("%s %s: %v %s", mode, state, err, out)
 			}
 			calls := read(t, filepath.Join(dir, "calls"))
-			if mode == "--restore" && (strings.Contains(calls, "compose build") || !strings.Contains(calls, "restore-check.yml")) {
-				t.Error("expected isolated existing image")
+			if mode == "--restore" && (strings.Contains(calls, "compose build") || !strings.HasPrefix(calls, "base.yml:pin.yml:restore-check.yml compose config")) {
+				t.Error("expected isolated existing image and project")
 			}
-			if state == "clickhouse" && (!strings.Contains(calls, "chown 1000 agent/blazelog-key") || !strings.Contains(calls, "chmod 600 agent/blazelog-key")) {
-				t.Error("missing agent token permissions")
+			if state == "clickhouse" {
+				info, err := os.Stat(filepath.Join(dir, "certs/agent/blazelog-key"))
+				if err != nil || info.Mode().Perm() != 0600 || !strings.Contains(read(t, filepath.Join(dir, "owners")), "1000 agent/blazelog-key") {
+					t.Error("missing agent token permissions")
+				}
 			}
 		}
 	}

@@ -2,7 +2,7 @@
 
 From an empty folder to a log line in BlazeLog, encrypted all the way. Most of the time goes into the first build.
 
-You need Linux or macOS with Docker (Compose 2.20 or newer), `git`, `curl` and `openssl`, and the free ports 8080 (API and web UI), 9443 (agents) and 9090 (metrics).
+You need Linux or macOS with Docker (Compose 2.20 or newer), `git`, `curl`, `jq` and `openssl`, and the free ports 8080 (API and web UI), 9443 (agents) and 9090 (metrics).
 
 CI runs the commands of steps 1 to 5 exactly as written here.
 

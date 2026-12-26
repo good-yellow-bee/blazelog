@@ -235,7 +235,12 @@ set -euo pipefail
 3. Use only internal networks and no published ports. Keep agents and external jobs stopped. Review retention and pending jobs before starting. Check ClickHouse **before** the server starts. Expect `1` and the two recorded numbers. Stop if either differs.
 
 ```sh
-trial() { docker compose -f docker-compose.yml -f restore-check.yml "$@"; }
+separator=${COMPOSE_PATH_SEPARATOR:-:}
+files=${COMPOSE_FILE:-docker-compose.yml}
+if [ -z "${COMPOSE_FILE:-}" ] && [ -f docker-compose.override.yml ]; then
+  files="$files${separator}docker-compose.override.yml"
+fi
+trial() { COMPOSE_FILE="$files${separator}restore-check.yml" docker compose "$@"; }
 check='SELECT count(), sum(cityHash64(*)) FROM blazelog.logs'
 trial up -d --wait clickhouse
 trial exec -T clickhouse clickhouse-client --query "CHECK TABLE blazelog.logs"
