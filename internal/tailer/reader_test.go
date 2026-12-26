@@ -1651,6 +1651,10 @@ func TestUpgradeWildcardSourceDoesNotImportPreExistingArchives(t *testing.T) {
 		o.Source = "test"
 	})
 	l2.collect(store2, 20, 22)
+
+	// Creating b.log after restart must not pull in its historical pre-start b.log.1.
+	d.add("b.log", 30, 31)
+	l2.collect(store2, 30, 31)
 	l2.mt.Stop()
 }
 

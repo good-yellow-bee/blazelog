@@ -66,6 +66,8 @@ type reader struct {
 	wildcardUntil   time.Time                    // how long restart wildcard archive discovery stays active
 	wildcardActive  bool                         // whether restart wildcard archive discovery is currently active
 	wildcardScanned bool                         // whether restart wildcard archive discovery ran at least once
+	wildcardRetry   map[string][]string          // wildcard dirs that could not be read during restart scan, by dir -> patterns
+	wildcardRetryP  []string                     // wildcard patterns whose parent glob could not be read
 	links           map[string]string            // where paths that are symbolic links lead
 	warnedLinks     map[string]bool              // wildcard matches already warned for escaping their directory
 	reported        map[string]string            // current problem by path
@@ -750,10 +752,6 @@ func (r *reader) reopen(s *stream, now os.FileInfo) {
 }
 
 func (r *reader) watchRotation(path string) {
-	r.watchRotationSince(path, r.seenAt(path))
-}
-
-func (r *reader) watchRotationSince(path string, since time.Time) {
 	until := time.Now().Add(rotationAfter)
 	for i := range r.rotations {
 		if r.rotations[i].path == path {
@@ -761,12 +759,15 @@ func (r *reader) watchRotationSince(path string, since time.Time) {
 			return
 		}
 	}
-	r.rotations = append(r.rotations, rotation{path: path, since: since, until: until})
+	r.rotations = append(r.rotations, rotation{path: path, since: r.seenAt(path), until: until})
 }
 
 func (r *reader) seenAt(path string) time.Time {
 	if seen, ok := r.seen[path]; ok {
 		return seen
+	}
+	if !r.mt.literal && !r.archiveSince.IsZero() {
+		return r.archiveSince
 	}
 	return r.since
 }
@@ -784,7 +785,8 @@ func (r *reader) rotatedFiles(path string) []file {
 // missedFiles finds files that came and were rotated away before they were seen.
 func (r *reader) missedFiles() []file {
 	maps.DeleteFunc(r.unsure, func(_ string, u unfinished) bool { return time.Since(u.since) > 2*r.opts.copyAfter })
-	if len(r.rotations) == 0 && !r.wildcardActive {
+	hasWildcardRetry := len(r.wildcardRetry) > 0 || len(r.wildcardRetryP) > 0
+	if len(r.rotations) == 0 && !r.wildcardActive && !hasWildcardRetry {
 		return nil
 	}
 
@@ -906,41 +908,62 @@ func (r *reader) missedFiles() []file {
 	}
 	r.rotations = active
 
-	if r.wildcardActive {
-		if !r.wildcardScanned {
+	wasWildcardActive := r.wildcardActive
+	if r.wildcardActive || hasWildcardRetry {
+		if r.wildcardActive && !r.wildcardScanned {
 			r.wildcardScanned = true
 			r.wildcardUntil = now.Add(rotationAfter)
 		}
-		if !r.mt.literal && !r.archiveSince.IsZero() && (now.Before(r.wildcardUntil) || len(r.unsure) > 0) {
+		scanActive := r.wildcardActive && (now.Before(r.wildcardUntil) || len(r.unsure) > 0)
+		if !r.mt.literal && !r.archiveSince.IsZero() && (scanActive || hasWildcardRetry) {
 			knownTargets := make(map[string]bool, len(r.seen))
 			for path := range r.seen {
 				knownTargets[r.target(path)] = true
 			}
 			wildByDir := make(map[string][]string)
 			var wildDirs []string
-			for _, pattern := range r.mt.patterns {
+			addWildDir := func(dir, pattern string) {
+				if _, ok := wildByDir[dir]; !ok {
+					wildDirs = append(wildDirs, dir)
+				}
+				if !slices.Contains(wildByDir[dir], pattern) {
+					wildByDir[dir] = append(wildByDir[dir], pattern)
+				}
+			}
+			patternsToGlob := r.wildcardRetryP
+			if scanActive {
+				patternsToGlob = r.mt.patterns
+			}
+			var nextRetryP []string
+			for _, pattern := range patternsToGlob {
 				if !hasMeta(pattern) {
 					continue
 				}
 				dirs, globBlind := r.globDirs(filepath.Dir(pattern))
 				if globBlind {
 					r.blind = true
+					nextRetryP = append(nextRetryP, pattern)
 				}
 				for _, dir := range dirs {
-					if _, ok := wildByDir[dir]; !ok {
-						wildDirs = append(wildDirs, dir)
-					}
-					wildByDir[dir] = append(wildByDir[dir], pattern)
+					addWildDir(dir, pattern)
 				}
 			}
+			for dir, patterns := range r.wildcardRetry {
+				for _, pattern := range patterns {
+					addWildDir(dir, pattern)
+				}
+			}
+			nextRetry := make(map[string][]string)
 			for _, dir := range wildDirs {
 				patterns := wildByDir[dir]
 				scan := scanDir(dir)
 				if scan.blind {
 					r.blind = true
+					nextRetry[dir] = patterns
 					continue
 				}
 				byBase := rotByDir[dir]
+				dirBlind := false
 				for _, entry := range scan.entries {
 					name := entry.Name()
 					if !entry.Type().IsRegular() || compressedName.MatchString(name) {
@@ -966,8 +989,11 @@ func (r *reader) missedFiles() []file {
 					if len(byBase[filepath.Base(matchedBase)]) > 0 {
 						continue
 					}
-					info, ok, _ := entryInfo(scan, dir, entry)
+					info, ok, blind := entryInfo(scan, dir, entry)
 					if !ok {
+						if blind {
+							dirBlind = true
+						}
 						continue
 					}
 					if info.ModTime().Before(r.archiveSince) || r.streamOf(info) != nil {
@@ -975,14 +1001,19 @@ func (r *reader) missedFiles() []file {
 					}
 					files = append(files, file{at: fullPath, path: matchedBase, info: info})
 				}
+				if dirBlind {
+					nextRetry[dir] = patterns
+				}
 			}
+			r.wildcardRetry = nextRetry
+			r.wildcardRetryP = nextRetryP
 		}
-		if !now.Before(r.wildcardUntil) && len(r.unsure) == 0 {
+		if r.wildcardActive && !now.Before(r.wildcardUntil) && len(r.unsure) == 0 {
 			r.wildcardActive = false
 		}
 	}
 
-	if len(r.rotations) == 0 && !r.wildcardActive {
+	if len(r.rotations) == 0 && !r.wildcardActive && (len(rotDirs) > 0 || wasWildcardActive) {
 		r.prune()
 	}
 	return files
@@ -1045,6 +1076,9 @@ func (r *reader) prune() {
 	if len(unused) == 0 {
 		return
 	}
+	before := r.blind
+	r.blind = false
+	defer func() { r.blind = r.blind || before }()
 	candidates, hidden := r.candidates(unused, nil)
 	defer closeAll(candidates)
 	if r.blind {
@@ -1087,11 +1121,7 @@ func (r *reader) adopt(found file) {
 		f.Close()
 	}
 	if found.at != found.path && !absent(err) {
-		since := r.seenAt(found.path)
-		if _, known := r.seen[found.path]; !known && !r.mt.literal && !r.archiveSince.IsZero() && r.archiveSince.Before(since) {
-			since = r.archiveSince
-		}
-		r.watchRotationSince(found.path, since) // try again, however long it takes
+		r.watchRotation(found.path) // try again, however long it takes
 	}
 }
 
