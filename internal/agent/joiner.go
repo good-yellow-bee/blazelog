@@ -201,21 +201,48 @@ func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) bool {
 	privacy.MaskRemoteUser(entry.Fields, &entry.Raw, &entry.Message)
 	raw := entry.Raw
 	entry.Raw = mask(raw)
+	trace, hasTrace := entry.Fields["stack_trace"].(string)
+	var maskedTrace string
+	if hasTrace {
+		delete(entry.Fields, "stack_trace")
+		maskedTrace = maskTrace(m, mask, raw, entry.Raw, trace)
+	}
 	if sameText {
 		entry.Message = entry.Raw
 	} else {
 		entry.Message = mask(entry.Message)
 	}
-	trace, hasTrace := entry.Fields["stack_trace"].(string)
-	if hasTrace {
-		delete(entry.Fields, "stack_trace")
-	}
 	entry.Fields = m.MaskFields(entry.Fields)
 	if hasTrace {
-		entry.SetField("stack_trace", mask(trace))
+		entry.SetField("stack_trace", maskedTrace)
 	}
 	entry.Labels = m.MaskLabels(entry.Labels)
 	return cut
+}
+
+// maskTrace masks the lines after the first one. A value that starts in the first line
+// is hidden in them only when the whole text is masked: then they are taken from raw.
+func maskTrace(m *privacy.Masker, mask func(string) string, raw, maskedRaw, trace string) string {
+	masked := mask(trace)
+	head, tail, more := strings.Cut(raw, "\n")
+	if !more {
+		return masked
+	}
+	// Compared without the length limit, which mask applies to the parts and the whole apart.
+	whole, apart := maskedRaw, masked
+	if strings.HasSuffix(whole, cutMarkEnd) {
+		whole = m.MaskText(raw)
+	}
+	if trace != tail || strings.HasSuffix(apart, cutMarkEnd) {
+		apart = m.MaskText(tail)
+	}
+	if whole == m.MaskText(head)+"\n"+apart {
+		return masked
+	}
+	if _, rest, ok := strings.Cut(maskedRaw, "\n"); ok && trace == tail {
+		return mask(rest)
+	}
+	return privacy.Secret // a parser took something off the lines
 }
 
 // validText replaces bytes that are not UTF-8, which cannot be sent.
@@ -240,6 +267,8 @@ func limitText(text string, left int64) (string, bool) {
 	return text + cutMark(left), true
 }
 
+const cutMarkEnd = " bytes left out]"
+
 func cutMark(left int64) string {
-	return fmt.Sprintf(" [cut by blazelog: %d bytes left out]", left)
+	return fmt.Sprintf(" [cut by blazelog: %d"+cutMarkEnd, left)
 }

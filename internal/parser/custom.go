@@ -1,14 +1,17 @@
 package parser
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 )
 
 // maxJSONSize is the maximum size for JSON log lines (1MB).
@@ -319,13 +322,15 @@ var reJSONSignIn = regexp.MustCompile(`("remote_user"\s*:\s*)(?:"((?:[^"\\]|\\.)
 
 // SignInMasker is a parser that knows where a line of the user's own format holds the sign-in name.
 type SignInMasker interface {
-	// MaskSignIn replaces it in the raw text, message and fields of the entry parsed from line.
+	// MaskSignIn replaces it in the raw text, message and fields of the entry parsed from line,
+	// and the values of groups and keys named as secrets or customer data.
 	MaskSignIn(entry *models.LogEntry, line, with string)
 }
 
 func isSignIn(user string) bool { return user != "" && user != "-" && user != `""` }
 
-// MaskSignIn replaces the text of the remote_user group or JSON key.
+// MaskSignIn replaces the text of the remote_user group or JSON key, and of the other
+// groups that are masked by their name.
 func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	if p.config.JSONMode {
 		mask := func(text string) string {
@@ -338,6 +343,15 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 			})
 		}
 		entry.Raw, entry.Message = mask(entry.Raw), mask(entry.Message)
+		// A message taken from a key has lost the name that would mask it.
+		key := p.config.MessageField
+		if value, ok := entry.Fields[key].(string); ok && value == entry.Message && isSignIn(value) {
+			if key == "remote_user" {
+				entry.Message = with
+			} else if ph := placeholderOf(key); ph != "" {
+				entry.Message = ph
+			}
+		}
 		maskSignInKeys(entry.Fields, with)
 		// The lines after the first of a JSON spread over several.
 		if trace, ok := entry.Fields["stack_trace"].(string); ok {
@@ -346,28 +360,27 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 		return
 	}
 
-	group, ok := p.groupNames["remote_user"]
-	if !ok {
-		return
-	}
 	first, _, _ := strings.Cut(line, "\n")
 	loc := p.regex.FindStringSubmatchIndex(first)
-	if len(loc) == 0 || loc[2*group] < 0 || !isSignIn(line[loc[2*group]:loc[2*group+1]]) {
+	if len(loc) == 0 {
 		return
 	}
-	start, end := loc[2*group], loc[2*group+1]
-	entry.Raw = entry.Raw[:start] + with + entry.Raw[end:]
+	spans := p.hiddenSpans(first, loc, with)
+	if len(spans) == 0 {
+		return
+	}
+	entry.Raw = replaceSpans(entry.Raw, 0, len(entry.Raw), spans)
 	// The message of a rejected line is the whole first line.
 	if entry.Message == first {
-		entry.Message = first[:start] + with + first[end:]
+		entry.Message = replaceSpans(line, 0, len(first), spans)
 	}
-	// Other groups can hold the name too: a message around it, for example.
+	// Other groups can hold a value too: a message around it, for example.
 	for name, i := range p.groupNames {
 		from, to := loc[2*i], loc[2*i+1]
-		if from < 0 || from > start || end > to {
+		if from < 0 {
 			continue
 		}
-		masked := line[from:start] + with + line[end:to]
+		masked := replaceSpans(line, from, to, spans)
 		if entry.Fields[name] == line[from:to] {
 			entry.Fields[name] = masked
 		}
@@ -375,6 +388,73 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 			entry.Message = masked
 		}
 	}
+}
+
+// span is a part of the first line and what stands for it.
+type span struct {
+	from, to int
+	with     string
+}
+
+// hiddenSpans returns the values to replace, in order and without overlaps.
+func (p *CustomParser) hiddenSpans(line string, loc []int, with string) []span {
+	var found []span
+	for name, i := range p.groupNames {
+		from, to := loc[2*i], loc[2*i+1]
+		if from < 0 || !isSignIn(line[from:to]) {
+			continue
+		}
+		if name == "remote_user" {
+			found = append(found, span{from, to, with})
+		} else if ph := placeholderOf(name); ph != "" && !namesWhatFollows(line[from:to], line[to:]) {
+			found = append(found, span{from, to, ph})
+		}
+	}
+	// Groups nest but do not cross: the outer of two comes first and covers the inner.
+	slices.SortFunc(found, func(a, b span) int { return cmp.Or(a.from-b.from, b.to-a.to) })
+	kept := found[:0]
+	for _, s := range found {
+		if len(kept) == 0 || s.from >= kept[len(kept)-1].to {
+			kept = append(kept, s)
+		}
+	}
+	return kept
+}
+
+// placeholderOf returns what stands for the value of a group or key with this name, or "".
+func placeholderOf(name string) string {
+	if privacy.IsSecretKey(name) {
+		return privacy.Secret
+	}
+	return privacy.PersonalPlaceholder(name)
+}
+
+// namesWhatFollows reports whether a value is the word by which the text after it gets
+// masked, such as "Bearer": without it that text would stay readable.
+func namesWhatFollows(value, after string) bool {
+	if strings.TrimSpace(after) == "" {
+		return false
+	}
+	word := strings.TrimRight(value, " \t:=\"'")
+	return word != value || reAuthScheme.MatchString(word) || placeholderOf(word) != ""
+}
+
+var reAuthScheme = regexp.MustCompile(`(?i)^(?:bearer|basic|token|digest|apikey|cookie)$`)
+
+// replaceSpans returns line[from:to] with the parts of the spans in it replaced.
+func replaceSpans(line string, from, to int, spans []span) string {
+	var out strings.Builder
+	for _, s := range spans {
+		start, end := max(s.from, from), min(s.to, to)
+		if start >= end {
+			continue
+		}
+		out.WriteString(line[from:start])
+		out.WriteString(s.with)
+		from = end
+	}
+	out.WriteString(line[from:to])
+	return out.String()
 }
 
 // maskSignInKeys replaces the sign-in names a JSON line holds at any depth.
