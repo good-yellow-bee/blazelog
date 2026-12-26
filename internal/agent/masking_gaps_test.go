@@ -50,9 +50,21 @@ func TestNamedValuesOfACustomFormatAreMaskedInItsTexts(t *testing.T) {
 			parser.CustomParserConfig{JSONMode: true, MessageField: "password"},
 			`{"password":"violet"}`, "violet", "[secret]",
 		},
+		"secret holding an address": {
+			parser.CustomParserConfig{Pattern: `^pin (?P<password>\S+)$`},
+			"pin violet!zelda@example.com", "violet", "pin [secret]",
+		},
+		"group inside a secret": {
+			parser.CustomParserConfig{Pattern: `^pin (?P<password>(?P<prefix>\w+)-\w+)$`},
+			"pin violet-amber", "violet", "pin [secret]",
+		},
+		"secret in brackets": {
+			parser.CustomParserConfig{Pattern: `^pin \[(?P<password>\w+)\]$`},
+			"pin [violet]", "violet", "pin [[secret]]",
+		},
 		"value that names what follows": {
 			parser.CustomParserConfig{Pattern: `^auth (?P<authorization>\S+) (?P<rest>\S+)$`},
-			"auth Bearer abcdefghijklmnop", "abcdefghijklmnop\"]", "[token]",
+			"auth Bearer abcdefghijklmnop", "abcdefghijklmnop\"]", "[secret]",
 		},
 	} {
 		test.cfg.Name = "own"
@@ -151,6 +163,25 @@ func TestATraceWithoutASecretAcrossLinesStays(t *testing.T) {
 	p := parser.NewWordPressParser(&parser.Options{IncludeRaw: true})
 	got := masked(t, p, "[02-Jan-2026 15:04:05 UTC] PHP Fatal error: password=amber", "#0 /var/www/a.php(3): save()")
 	if !strings.Contains(got, `"stack_trace":"#0 /var/www/a.php(3): save()"`) {
+		t.Error(got)
+	}
+}
+
+func TestNamedValuesAreMaskedWithAutoDetection(t *testing.T) {
+	// The registry is shared: these patterns fit no line of another test.
+	err := parser.RegisterCustomParsers(parser.DefaultRegistry, []parser.CustomParserConfig{
+		{Name: "gaps-pin", Pattern: `^pin (?P<password>\S+) in (?P<city>\S+)$`},
+		{Name: "gaps-login", Pattern: `^login-gaps (?P<remote_user>\S+) (?P<rest>.*)$`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto, ok := parser.New("auto", parser.DefaultParserOptions())
+	if !ok {
+		t.Fatal("no auto parser")
+	}
+	got := masked(t, auto, "pin violet in Hyrule")
+	if strings.Contains(got, "violet") || strings.Contains(got, "Hyrule") {
 		t.Error(got)
 	}
 }

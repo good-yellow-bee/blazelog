@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
@@ -163,17 +164,19 @@ func (j *joiner) entry(open *openEntry) joined {
 	}
 	if j.masker != nil {
 		// Only the format knows where in its lines the sign-in name stands.
-		var named func(string) string
-		if own, ok := j.parser.(parser.SignInMasker); ok {
+		own, ok := j.parser.(parser.SignInMasker)
+		var before map[string]string
+		if ok {
+			before = textsOf(entry)
 			own.MaskSignIn(entry, raw, privacy.Name)
-		}
-		if own, ok := j.parser.(*parser.CustomParser); ok {
-			named = own.NamedValues(raw)
+			dropUnchanged(before, textsOf(entry))
+			// With raw changed, the trace may no longer be seen to continue a value of it.
+			if _, hasTrace := entry.Fields["stack_trace"].(string); hasTrace && before["raw"] != "" {
+				before["field stack_trace"] = before["raw"]
+			}
 		}
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
-		if named != nil {
-			hideNamed(entry, named, left)
-		}
+		keepHidden(j.masker, entry, before)
 	}
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
@@ -266,22 +269,69 @@ func maskTrace(m *privacy.Masker, mask func(string) string, raw, maskedRaw, trac
 	return strings.Join(a[len(a)-same:], "\n")
 }
 
-// hideNamed applies named to the texts of a masked entry.
-func hideNamed(entry *models.LogEntry, named func(string) string, left int64) {
-	hide := func(text string) string {
-		text = named(text)
-		if len(text) > MaxEntryBytes {
-			text, _ = limitText(strings.TrimSuffix(text, cutMark(left)), left)
-		}
-		return text
-	}
-	entry.Raw, entry.Message = hide(entry.Raw), hide(entry.Message)
+// textsOf returns the texts of an entry: raw, message and the text fields.
+func textsOf(entry *models.LogEntry) map[string]string {
+	texts := map[string]string{"raw": entry.Raw, "message": entry.Message}
 	for key, value := range entry.Fields {
 		if text, ok := value.(string); ok {
-			entry.Fields[key] = hide(text)
+			texts["field "+key] = text
+		}
+	}
+	return texts
+}
+
+func dropUnchanged(before, after map[string]string) {
+	for key, text := range before {
+		if after[key] == text {
+			delete(before, key)
 		}
 	}
 }
+
+// keepHidden guards the texts the parser changed before they were masked. A placeholder
+// can take from a rule what it needs to see the rest of a secret: a text that shows a
+// word the rules would have hidden in the original is hidden whole.
+func keepHidden(m *privacy.Masker, entry *models.LogEntry, original map[string]string) {
+	now := textsOf(entry)
+	for key, text := range original {
+		if showsOnly(now[key], m.MaskText(text)) {
+			continue
+		}
+		switch key {
+		case "raw":
+			entry.Raw = privacy.Secret
+		case "message":
+			entry.Message = privacy.Secret
+		default:
+			entry.Fields[strings.TrimPrefix(key, "field ")] = privacy.Secret
+		}
+	}
+}
+
+var placeholderWords = map[string]bool{"email": true, "ip": true, "token": true, "secret": true, "card": true,
+	"name": true, "address": true, "phone": true, "order": true, "query": true}
+
+// showsOnly reports whether each word of text, placeholders aside, is in allowed at
+// least as often. The mark on cut text is not compared.
+func showsOnly(text, allowed string) bool {
+	text, _, _ = strings.Cut(text, " [cut by blazelog: ")
+	left := map[string]int{}
+	for _, word := range strings.FieldsFunc(allowed, notInWord) {
+		left[word]++
+	}
+	for _, word := range strings.FieldsFunc(text, notInWord) {
+		if placeholderWords[word] {
+			continue
+		}
+		if left[word] == 0 {
+			return false
+		}
+		left[word]--
+	}
+	return true
+}
+
+func notInWord(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
 
 // validText replaces bytes that are not UTF-8, which cannot be sent.
 func validText(text string) string {
