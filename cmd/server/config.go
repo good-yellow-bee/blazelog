@@ -283,6 +283,35 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	// Zero means the default; a negative value would fail only later, or never say so.
+	for _, v := range []struct {
+		name  string
+		value int
+	}{
+		{"auth.rate_limit_per_ip", c.Auth.RateLimitPerIP},
+		{"auth.rate_limit_per_user", c.Auth.RateLimitPerUser},
+		{"clickhouse.batch_size", c.ClickHouse.BatchSize},
+		{"clickhouse.max_buffer_size", c.ClickHouse.MaxBufferSize},
+		{"clickhouse.max_open_conns", c.ClickHouse.MaxOpenConns},
+	} {
+		if v.value < 0 {
+			return fmt.Errorf("%s must not be negative", v.name)
+		}
+	}
+	for _, v := range []struct{ name, value string }{
+		{"auth.access_token_ttl", c.Auth.AccessTokenTTL},
+		{"auth.refresh_token_ttl", c.Auth.RefreshTokenTTL},
+		{"clickhouse.flush_interval", c.ClickHouse.FlushInterval},
+	} {
+		d, err := time.ParseDuration(v.value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", v.name, err)
+		}
+		if d < 0 {
+			return fmt.Errorf("%s must not be negative", v.name)
+		}
+	}
+
 	maxQueryRange, err := time.ParseDuration(c.API.MaxQueryRange)
 	if err != nil {
 		return fmt.Errorf("api.max_query_range: %w", err)

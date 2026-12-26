@@ -137,14 +137,16 @@ func (r *sqliteTokenRepo) RevokeAllForUser(ctx context.Context, userID string) e
 	return nil
 }
 
-// DeleteExpired removes expired tokens from the database.
+// DeleteExpired removes tokens that expired more than a day ago. The margin is
+// for expires_at being text with a local offset, which compares badly across a
+// clock change.
 func (r *sqliteTokenRepo) DeleteExpired(ctx context.Context) (int64, error) {
 	query := `
 		DELETE FROM refresh_tokens
 		WHERE expires_at < ?
 	`
 
-	result, err := r.db.ExecContext(ctx, query, time.Now())
+	result, err := r.db.ExecContext(ctx, query, time.Now().Add(-24*time.Hour))
 	if err != nil {
 		return 0, fmt.Errorf("delete expired tokens: %w", err)
 	}
