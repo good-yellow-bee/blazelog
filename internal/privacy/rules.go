@@ -67,7 +67,9 @@ var (
 	// name=value parameters, or one credential
 	reAuthLeft = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+`)
 	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
-	reAuthOne  = regexp.MustCompile(`^(?:"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
+	// One credential: quoted, quoted with escaped quotes, or bare, also behind a quote never closed
+	reAuthOne = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])+"|"[^"\r\n]+"|'[^'\r\n]+'|` +
+		`\\+"[^"\r\n]+?\\+"|\\+'[^'\r\n]+?\\+'|(?:\\*["'])?[^\s,;"'<>\\]+)`)
 
 	// What every form field of the later personal pass holds; that search is not cheap.
 	reFormLabel = regexp.MustCompile(`(?i)[\w\]]\[(?:address|phone|order)\]`)
