@@ -49,6 +49,7 @@ type openEntry struct {
 	// origin sees every line, also those left out of lines.
 	origin parser.Origin
 	lines  []string
+	whole  string // the first line as it was read, if it was cut
 	bytes  int
 	cut    int64
 	last   tailer.Line
@@ -155,6 +156,9 @@ func (o *openEntry) add(text string, line *tailer.Line) {
 		o.cut += int64(len(text)) + 1
 		return
 	}
+	if len(o.lines) == 0 && line.Cut > 0 {
+		o.whole = validText(line.Text)
+	}
 	o.lines = append(o.lines, text)
 	o.bytes += len(text) + 1
 }
@@ -179,6 +183,10 @@ func (j *joiner) closeAll() []joined {
 func (j *joiner) entry(open *openEntry) joined {
 	text := strings.TrimRight(strings.Join(open.lines, "\n"), "\n")
 	left := open.cut
+	whole := open.whole
+	if whole == "" {
+		whole, _, _ = strings.Cut(text, "\n")
+	}
 	if j.masker != nil && (left > 0 || len(text) > MaxEntryBytes) {
 		kept := j.masker.SafeCut(text, MaxEntryBytes-cutMarkBytes)
 		left += int64(len(text) - len(kept))
@@ -210,10 +218,12 @@ func (j *joiner) entry(open *openEntry) joined {
 	}
 	if j.masker != nil {
 		// Only the format knows where in its lines the sign-in name stands.
+		var named *parser.NamedValues
 		if own, ok := j.parser.(parser.SignInMasker); ok {
-			own.MaskSignIn(entry, raw, privacy.Name)
+			named = own.MaskSignIn(entry, text, whole)
 		}
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
+		named.Hide(j.masker, entry, MaxEntryBytes)
 	}
 	if open.hideAll {
 		entry.Raw, entry.Message, entry.Fields = privacy.Secret, privacy.Secret, map[string]any{}
