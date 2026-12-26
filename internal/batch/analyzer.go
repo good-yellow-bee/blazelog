@@ -62,7 +62,7 @@ func (a *Analyzer) Analyze(ctx context.Context, patterns []string) (*Report, err
 	startTime := time.Now()
 
 	// Expand glob patterns to file list
-	files := expandGlobs(patterns)
+	files := ExpandGlobs(patterns)
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no files match the specified patterns")
 	}
@@ -380,8 +380,8 @@ func (a *Analyzer) getParser(file *os.File, path string) (parser.Parser, error) 
 	return p, nil
 }
 
-// expandGlobs expands glob patterns to absolute file paths.
-func expandGlobs(patterns []string) []string {
+// ExpandGlobs expands glob patterns to absolute file paths.
+func ExpandGlobs(patterns []string) []string {
 	var files []string
 	seen := make(map[string]bool)
 
