@@ -163,6 +163,10 @@ while nobody else writes to the table. With two servers, entries sent again afte
 be stored twice. When you replace a server, stop the old one before you start the new one. To
 split the load, give each server its own database (`clickhouse.database`).
 
+Likewise, point `clickhouse.addresses` at a single ClickHouse server (or multiple aliases/proxies
+for the same server), not independent nodes with separate local `MergeTree` tables. Failover across
+independent nodes splits confirmed writes and causes reads and erasures to miss entries on the other node.
+
 After a crash the server also waits for the inserts it left running, for which it must be
 able to see them. The ClickHouse user of the Docker install is. If the server's log says
 "cannot see running inserts" or "cannot see whether a change of the logs table is running", run this as a ClickHouse administrator, with the user from

@@ -76,6 +76,10 @@ func NewClickHouseStorage(config *ClickHouseConfig) *ClickHouseStorage {
 
 // Open initializes the ClickHouse connection.
 func (s *ClickHouseStorage) Open() error {
+	if len(s.config.Addresses) > 1 {
+		log.Printf("warning: clickhouse.addresses has %d entries; BlazeLog uses a local MergeTree table, "+
+			"so multiple addresses must point to the same ClickHouse server, not independent nodes", len(s.config.Addresses))
+	}
 	opts := &clickhouse.Options{
 		Addr: s.config.Addresses,
 		Auth: clickhouse.Auth{
@@ -170,13 +174,21 @@ func (s *ClickHouseStorage) Migrate() error {
 	}
 
 	// Migration: Add project_id column to existing tables (before indexes that depend on it)
-	migrations := []string{
-		"ALTER TABLE logs ADD COLUMN IF NOT EXISTS project_id String DEFAULT '' AFTER id",
+	var projectColErr error
+	if _, err := s.db.ExecContext(ctx, "ALTER TABLE logs ADD COLUMN IF NOT EXISTS project_id String DEFAULT '' AFTER id"); err != nil {
+		projectColErr = err
+		fmt.Printf("warning: migration failed (may already exist): %v\n", err)
 	}
-	for _, migration := range migrations {
-		if _, err := s.db.ExecContext(ctx, migration); err != nil {
-			fmt.Printf("warning: migration failed (may already exist): %v\n", err)
+	var hasProjectID uint64
+	if err := s.db.QueryRowContext(ctx, `SELECT count() FROM system.columns
+		WHERE database = currentDatabase() AND table = 'logs' AND name = 'project_id'`).Scan(&hasProjectID); err != nil {
+		return fmt.Errorf("verify project_id column: %w", err)
+	}
+	if hasProjectID == 0 {
+		if projectColErr != nil {
+			return fmt.Errorf("logs table is missing required project_id column: %w", projectColErr)
 		}
+		return fmt.Errorf("logs table is missing required project_id column")
 	}
 
 	// Add indexes (these are idempotent in ClickHouse)

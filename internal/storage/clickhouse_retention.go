@@ -271,12 +271,21 @@ func (r *clickhouseLogRepo) refuseWhileChanging(ctx context.Context, only string
 	case reason == "":
 		return busy
 	}
-	log.Printf("a change of the table %s has failed and stops every deletion until it ends. Change: %s. Failure: %s. "+
+	log.Print(stuckMutationMessage(database, table, id, command, reason))
+	return ErrLogsStuck
+}
+
+func stuckMutationMessage(database, table, id, command, reason string) string {
+	extra := "A stopped change is not run again by itself: repeat a stopped erasure too"
+	if strings.Contains(command, "MATERIALIZE INDEX idx_message_lower") {
+		extra = "A stopped index build is not run again on restart: resume it with " +
+			"ALTER TABLE logs MATERIALIZE INDEX idx_message_lower; repeat a stopped erasure too"
+	}
+	return fmt.Sprintf("a change of the table %s has failed and stops every deletion until it ends. Change: %s. Failure: %s. "+
 		"Remove the cause of the failure, or stop the change in ClickHouse with "+
 		"KILL MUTATION WHERE database = '%s' AND table = '%s' AND mutation_id = '%s'; then repeat the request. "+
-		"A stopped change is not run again by itself: repeat a stopped erasure too",
-		table, command, reason, database, table, id)
-	return ErrLogsStuck
+		"%s",
+		table, command, reason, database, table, id, extra)
 }
 
 // deleteAndRebuildSummaries deletes the entries matching where and reports how many. The summaries

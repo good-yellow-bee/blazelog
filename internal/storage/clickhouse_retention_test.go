@@ -1,8 +1,13 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"os"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseTTLDays(t *testing.T) {
@@ -44,5 +49,36 @@ func TestClickHouseRepoValidationGuards(t *testing.T) {
 	}
 	if _, err := repo.DeleteByProjectText(ctx, "proj-1", ""); err == nil {
 		t.Error("DeleteByProjectText with empty text should fail")
+	}
+}
+
+func TestStuckMutationMessage_IncludesRematerializeForIndex(t *testing.T) {
+	msg := stuckMutationMessage("blazelog", "logs", "m1", "MATERIALIZE INDEX idx_message_lower", "disk full")
+	if !strings.Contains(msg, "ALTER TABLE logs MATERIALIZE INDEX idx_message_lower") {
+		t.Errorf("index build message missing rematerialize instruction: %s", msg)
+	}
+	if !strings.Contains(msg, "KILL MUTATION WHERE database = 'blazelog' AND table = 'logs' AND mutation_id = 'm1'") {
+		t.Errorf("index build message missing KILL MUTATION: %s", msg)
+	}
+
+	delMsg := stuckMutationMessage("blazelog", "logs", "m2", "DELETE WHERE project_id = 'p'", "disk full")
+	if strings.Contains(delMsg, "MATERIALIZE INDEX") {
+		t.Errorf("non-index mutation should not include MATERIALIZE INDEX instruction: %s", delMsg)
+	}
+}
+
+func TestClickHouseOpen_WarnsOnMultipleAddresses(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	s := NewClickHouseStorage(&ClickHouseConfig{
+		Addresses:   []string{"127.0.0.1:1", "127.0.0.1:2"},
+		DialTimeout: 50 * time.Millisecond,
+	})
+	_ = s.Open()
+
+	if !strings.Contains(buf.String(), "clickhouse.addresses has 2 entries") {
+		t.Errorf("expected multi-address warning in log, got: %q", buf.String())
 	}
 }
