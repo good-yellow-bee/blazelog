@@ -163,6 +163,9 @@ func (m *mockUserRepository) Update(ctx context.Context, user *models.User) erro
 	return nil
 }
 
+func (m *mockUserRepository) ReplacePassword(context.Context, string, string, int, bool) (bool, error) {
+	return true, nil
+}
 func (m *mockUserRepository) UpdatePassword(ctx context.Context, id, passwordHash string) error {
 	return nil
 }
