@@ -732,7 +732,7 @@ func maskSecretFields(text string, fields *keyed, late bool) string {
 			}
 		} else {
 			// For =, %3D, : — don't consume across newlines if value is empty on this line
-			if strings.Contains(prefix, "\n") && !(late && startsQuoted(rest)) {
+			if strings.Contains(prefix, "\n") && (!late || !startsQuoted(rest)) {
 				b.WriteString(text[cursor:end])
 				cursor = end
 				continue
