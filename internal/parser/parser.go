@@ -74,6 +74,17 @@ func StartsEntry(p MultiLineParser, first, line string) bool {
 	return starts
 }
 
+// StartsAfter is StartsEntry for the lines that follow one open entry: what depends on
+// its first line alone is worked out once.
+func StartsAfter(p MultiLineParser, first string) func(line string) bool {
+	auto, ok := p.(*autoParser)
+	if !ok {
+		return func(line string) bool { return StartsEntry(p, first, line) }
+	}
+	after := auto.after(first)
+	return func(line string) bool { return after(line, auto.IsStartOfEntry(line)) }
+}
+
 // StreamParser is an interface for parsers that can stream-parse from a reader.
 type StreamParser interface {
 	Parser
