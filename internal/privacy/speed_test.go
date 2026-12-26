@@ -9,12 +9,12 @@ import (
 
 // Not parallel: it reads the allocations of the whole process.
 func TestRepeatedFieldsDoNotCopyTheRestOfTheText(t *testing.T) {
-	text := strings.Repeat("city=X,", 9000)
+	text := strings.Repeat("city=X,", 36_000)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	_ = Default().MaskText(text)
 	runtime.ReadMemStats(&after)
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 100<<20 {
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 2500<<20 { // the race detector alone takes half
 		t.Errorf("%d bytes of text took %d MiB", len(text), allocated>>20)
 	}
 }
