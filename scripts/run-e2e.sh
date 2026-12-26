@@ -112,12 +112,15 @@ auth:
   rate_limit_per_user: 1000
 EOF
 
+BLAZELOG_DB_KEY="$db_key" \
+    "$SERVER_BIN" init-db -c "$WORK_DIR/server.yaml" >"$WORK_DIR/server.log" 2>&1
+
 BLAZELOG_MASTER_KEY="$master_key" \
 BLAZELOG_DB_KEY="$db_key" \
 BLAZELOG_JWT_SECRET="$jwt_secret" \
 BLAZELOG_CSRF_SECRET="$csrf_secret" \
 BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD="$E2E_ADMIN_PASSWORD" \
-    "$SERVER_BIN" -c "$WORK_DIR/server.yaml" -a "127.0.0.1:${GRPC_PORT}" >"$WORK_DIR/server.log" 2>&1 &
+    "$SERVER_BIN" -c "$WORK_DIR/server.yaml" -a "127.0.0.1:${GRPC_PORT}" >>"$WORK_DIR/server.log" 2>&1 &
 SERVER_PID=$!
 
 # Wait until the server reports ready

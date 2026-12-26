@@ -35,6 +35,11 @@ func freeAddress(t *testing.T) string {
 
 func serverCommand(t *testing.T, grpc, http string, extra ...string) *exec.Cmd {
 	t.Helper()
+	return serverCommandWithInit(t, grpc, http, false, extra...)
+}
+
+func serverCommandWithInit(t *testing.T, grpc, http string, initDB bool, extra ...string) *exec.Cmd {
+	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")
 	config := "server: {grpc_address: '" + grpc + "', http_address: '" + http + "', allow_insecure: true}\n" +
@@ -44,6 +49,13 @@ func serverCommand(t *testing.T, grpc, http string, extra ...string) *exec.Cmd {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
+	if initDB {
+		initCmd := exec.CommandContext(ctx, os.Args[0], "init-db", "-c", path)
+		initCmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
+		if out, err := initCmd.CombinedOutput(); err != nil {
+			t.Fatalf("init-db failed: %v\n%s", err, out)
+		}
+	}
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-c", path}, extra...)...)
 	cmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
 	return cmd
@@ -61,7 +73,7 @@ func TestServerUsesConfiguredAddress(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var output bytes.Buffer
-			cmd := serverCommand(t, configured, freeAddress(t), tt.args...)
+			cmd := serverCommandWithInit(t, configured, freeAddress(t), true, tt.args...)
 			cmd.Stdout, cmd.Stderr = &output, &output
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -96,6 +108,24 @@ func TestServerRefusesBadSecretBeforeTouchingData(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(cmd.Args[2]), "data")); !os.IsNotExist(err) {
 		t.Errorf("data folder was created: %v", err)
+	}
+}
+
+func TestServerRefusesMissingDBWithoutCreatingFiles(t *testing.T) {
+	setGoodSecrets(t)
+	cmd := serverCommand(t, freeAddress(t), freeAddress(t))
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("server started without initialized database")
+	}
+	if !strings.Contains(string(output), "database file not found") {
+		t.Errorf("output = %s", output)
+	}
+	if strings.Contains(string(output), goodKey) {
+		t.Errorf("database key leaked in server output")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(cmd.Args[2]), "data")); !os.IsNotExist(err) {
+		t.Errorf("data folder was created on normal start: %v", err)
 	}
 }
 

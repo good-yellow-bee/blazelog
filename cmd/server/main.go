@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"syscall"
 	"time"
@@ -54,6 +53,15 @@ var healthCmd = &cobra.Command{
 	RunE:  runHealthCheck,
 }
 
+var initDBCmd = &cobra.Command{
+	Use:   "init-db",
+	Short: "Explicitly initialize a new encrypted SQLite database",
+	Long: `Create and initialize a new encrypted SQLite database at the configured
+database.path using BLAZELOG_DB_KEY. Refuses to overwrite an existing file or
+orphaned WAL/SHM/journal sidecar.`,
+	RunE: runInitDB,
+}
+
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "config file path (optional)")
 	rootCmd.PersistentFlags().StringVarP(&profile, "profile", "p", "", "config profile, loads configs/server-{profile}.yaml")
@@ -62,6 +70,7 @@ func init() {
 
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(healthCmd)
+	rootCmd.AddCommand(initDBCmd)
 
 	healthCmd.Flags().String("url", "", "health endpoint URL (default: this machine, port and scheme from --config)")
 }
@@ -158,6 +167,44 @@ func isLoopback(host string) bool {
 // profilePattern validates profile names (alphanumeric and hyphens only).
 var profilePattern = regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
 
+// runInitDB explicitly initializes a new encrypted SQLite database at cfg.Database.Path.
+func runInitDB(cmd *cobra.Command, args []string) error {
+	cmd.SilenceUsage = true
+
+	cfgPath, err := configPath()
+	if err != nil {
+		return err
+	}
+	var cfg *Config
+	if cfgPath != "" {
+		cfg, err = LoadConfig(cfgPath)
+		if err != nil {
+			if profile != "" {
+				return fmt.Errorf("load config for profile %q: %w", profile, err)
+			}
+			return fmt.Errorf("load config: %w", err)
+		}
+	} else {
+		cfg = DefaultConfig()
+	}
+
+	dbKey := os.Getenv("BLAZELOG_DB_KEY")
+	if problem := secretProblem(dbKey, minKeyLength); problem != "" {
+		return fmt.Errorf("BLAZELOG_DB_KEY %s; %s", problem, makeKeyHint)
+	}
+
+	store := storage.NewSQLiteStorage(cfg.Database.Path, nil, []byte(dbKey))
+	if err := store.Init(); err != nil {
+		return fmt.Errorf("initialize database: %w", err)
+	}
+	if err := store.Close(); err != nil {
+		return fmt.Errorf("close initialized database: %w", err)
+	}
+
+	log.Printf("database initialized at %s", cfg.Database.Path)
+	return nil
+}
+
 func runServer(cmd *cobra.Command, args []string) error {
 	cmd.SilenceUsage = true // the usage text would bury the error
 
@@ -208,13 +255,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	masterKey := os.Getenv("BLAZELOG_MASTER_KEY")
 	dbKey := os.Getenv("BLAZELOG_DB_KEY")
 
-	// Auto-create data directory
-	dbDir := filepath.Dir(cfg.Database.Path)
-	if err := os.MkdirAll(dbDir, 0750); err != nil {
-		return fmt.Errorf("create data directory: %w", err)
-	}
-
-	// Initialize storage
+	// Open existing encrypted database (never creates a new file on normal start)
 	store := storage.NewSQLiteStorage(cfg.Database.Path, []byte(masterKey), []byte(dbKey))
 	if err := store.Open(); err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -230,7 +271,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("ensure admin user: %w", err)
 	}
 
-	log.Printf("database initialized at %s", cfg.Database.Path)
+	log.Printf("database opened at %s", cfg.Database.Path)
 
 	// Initialize ClickHouse storage (if enabled)
 	var logBuffer *storage.LogBuffer

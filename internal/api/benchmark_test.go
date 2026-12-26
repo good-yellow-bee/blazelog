@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,24 +20,13 @@ import (
 func benchServer(b *testing.B) (*Server, storage.Storage, func()) {
 	b.Helper()
 
-	// Create temp DB
-	tmpFile, err := os.CreateTemp("", "blazelog-bench-*.db")
-	if err != nil {
-		b.Fatalf("create temp file: %v", err)
-	}
-	tmpFile.Close()
+	dbPath := filepath.Join(b.TempDir(), "blazelog-bench.db")
 
 	masterKey := []byte("test-master-key-32-bytes-long!!")
 	dbKey := []byte("test-db-key-32-bytes-long!!!!!")
-	store := storage.NewSQLiteStorage(tmpFile.Name(), masterKey, dbKey)
-	if err := store.Open(); err != nil {
-		os.Remove(tmpFile.Name())
-		b.Fatalf("open storage: %v", err)
-	}
-	if err := store.Migrate(); err != nil {
-		store.Close()
-		os.Remove(tmpFile.Name())
-		b.Fatalf("migrate storage: %v", err)
+	store := storage.NewSQLiteStorage(dbPath, masterKey, dbKey)
+	if err := store.Init(); err != nil {
+		b.Fatalf("init storage: %v", err)
 	}
 
 	cfg := &Config{
@@ -55,13 +44,11 @@ func benchServer(b *testing.B) (*Server, storage.Storage, func()) {
 	srv, err := New(cfg, store, nil)
 	if err != nil {
 		store.Close()
-		os.Remove(tmpFile.Name())
 		b.Fatalf("create server: %v", err)
 	}
 
 	cleanup := func() {
 		store.Close()
-		os.Remove(tmpFile.Name())
 	}
 
 	return srv, store, cleanup

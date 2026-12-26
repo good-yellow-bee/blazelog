@@ -93,6 +93,23 @@ fi
 # No CA yet: most likely a first install, also when .env was written by hand.
 first_install=false
 [ -f certs/ca/ca.key ] || first_install=true
+
+# Check whether the compose data volume already holds a database file or sidecar
+# before generating any missing BLAZELOG_DB_KEY.
+project_name="${COMPOSE_PROJECT_NAME:-}"
+if [ -z "$project_name" ] && [ -f .env ]; then
+    project_name=$(awk -F= '/^(export )?COMPOSE_PROJECT_NAME=/{gsub(/^["'\'']|["'\'']$/, "", $2); print $2; exit}' .env)
+fi
+project_name="${project_name:-blazelog}"
+data_vol="${project_name}-data"
+db_exists=false
+if [ -n "$(docker volume inspect "$data_vol" 2>/dev/null || true)" ]; then
+    if docker run --rm -v "${data_vol}:/data:ro" --entrypoint sh alpine:3.25 -c \
+        'test -e /data/blazelog.db -o -e /data/blazelog.db-wal -o -e /data/blazelog.db-shm -o -e /data/blazelog.db-journal' 2>/dev/null; then
+        db_exists=true
+    fi
+fi
+
 umask 077
 new_env=true
 env_file=$(mktemp .env.XXXXXX) # replaces .env only when it is complete
@@ -102,6 +119,12 @@ if [ -f .env ]; then
     new_env=false
     cat .env > "$env_file"
     [ -z "$(tail -c 1 .env)" ] || echo >> "$env_file"
+fi
+
+if $db_exists && ! grep -Eq "^(export )?BLAZELOG_DB_KEY=[\"']?[^\"']" "$env_file"; then
+    echo "Database already exists in volume ${data_vol}, but BLAZELOG_DB_KEY is missing from .env." >&2
+    echo "Restore the matching BLAZELOG_DB_KEY instead of generating a replacement." >&2
+    exit 1
 fi
 
 add_secret() { # name, bytes
@@ -147,6 +170,14 @@ in_server_image '
     chown 65532 server/*.key # user of the server image
     chown 1000 agent/*.key   # user of the agent image
     [ ! -f agent/blazelog-key ] || chown 1000 agent/blazelog-key'
+
+# 3. Database initialization (runs as default nonroot user 65532 so /data/blazelog.db has right owner)
+if ! $db_exists; then
+    docker compose run --rm --no-deps -T --entrypoint sh server -euc '
+        if [ ! -e /data/blazelog.db ] && [ ! -e /data/blazelog.db-wal ] && [ ! -e /data/blazelog.db-shm ] && [ ! -e /data/blazelog.db-journal ]; then
+            /blazelog-server init-db -c /etc/blazelog/server.yaml
+        fi'
+fi
 
 echo
 echo "Ready. Next: docker compose up -d --build --wait"

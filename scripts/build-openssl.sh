@@ -128,13 +128,26 @@ case "${GOOS}/${GOARCH}" in
                 echo "  perl: $(command -v perl || echo none) ($(perl -e 'print $^O' || true))"
                 echo "  make: $(command -v make || echo none), gmake: $(command -v gmake || echo none), mingw32-make: $(command -v mingw32-make || echo none)"
 
-                # OpenSSL's mingw64 target requires a Unix-path Perl (MSYS/Cygwin, e.g. Git Bash's /usr/bin/perl).
-                if command -v perl >/dev/null 2>&1 && perl -e 'exit(($^O eq "msys" || $^O eq "cygwin") ? 0 : 1)'; then
-                    PERL_BIN="$(command -v perl)"
-                elif [ -x /usr/bin/perl ]; then
-                    PERL_BIN="/usr/bin/perl"
-                elif [ -x /c/msys64/usr/bin/perl.exe ]; then
-                    PERL_BIN="/c/msys64/usr/bin/perl.exe"
+                # OpenSSL's mingw64 target requires a Unix-path Perl with IPC::Cmd (full MSYS2 Perl).
+                # Git Bash's /usr/bin/perl is stripped of Locale::Maketext::Simple, so prefer MSYS2 Perl first.
+                PERL_BIN=""
+                for candidate in /c/msys64/usr/bin/perl.exe /usr/bin/perl "$(command -v perl || true)"; do
+                    if [ -n "$candidate" ] && [ -x "$candidate" ] && \
+                       "$candidate" -MIPC::Cmd -e 'exit(($^O eq "msys" || $^O eq "cygwin") ? 0 : 1)' 2>/dev/null; then
+                        PERL_BIN="$candidate"
+                        break
+                    fi
+                done
+                if [ -z "$PERL_BIN" ] && [ -x /c/msys64/usr/bin/pacman.exe ]; then
+                    echo "Installing MSYS2 perl/make for OpenSSL Configure..."
+                    /c/msys64/usr/bin/pacman.exe -S --noconfirm --needed perl make
+                    if [ -x /c/msys64/usr/bin/perl.exe ]; then
+                        PERL_BIN="/c/msys64/usr/bin/perl.exe"
+                    fi
+                fi
+                if [ -z "$PERL_BIN" ]; then
+                    echo "ERROR: no Unix-path Perl with IPC::Cmd found on Windows host" >&2
+                    exit 1
                 fi
                 if [ -x /c/msys64/usr/bin/make.exe ]; then
                     MAKE_BIN="/c/msys64/usr/bin/make.exe"

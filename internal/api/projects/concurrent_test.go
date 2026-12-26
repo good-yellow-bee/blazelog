@@ -48,13 +48,10 @@ func TestUpdate_KeepsAConcurrentChangeOfTheOtherField(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			store := storage.NewSQLiteStorage(filepath.Join(t.TempDir(), "p.db"),
 				[]byte("test-master-key-32-bytes-long!!"), []byte("test-db-key-32-bytes-long!!!!!"))
-			if err := store.Open(); err != nil {
+			if err := store.Init(); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { store.Close() })
-			if err := store.Migrate(); err != nil {
-				t.Fatal(err)
-			}
 			ctx := context.Background()
 			project := models.NewProject("first", "old")
 			project.ID = "p1"

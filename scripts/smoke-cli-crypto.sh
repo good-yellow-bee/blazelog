@@ -102,8 +102,39 @@ WORK_DIR="$(mktemp -d "${TMP_BASE}/blz-smoke.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 DB="${WORK_DIR}/test.db"
 
-# Stage 2 step 1 uses an empty placeholder file before step 4 introduces explicit db init.
-: > "$DB"
+# Refuse missing database without creating a file
+if BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" "$BIN" project list --db "$DB" >/dev/null 2>&1; then
+    echo "FAIL: CLI opened missing database" >&2
+    exit 1
+fi
+if [ -e "$DB" ]; then
+    echo "FAIL: CLI created file on missing database check" >&2
+    exit 1
+fi
+echo "OK: missing database refused without creating file"
+
+# Refuse 0-byte empty file without modifying it
+EMPTY_DB="${WORK_DIR}/empty.db"
+: > "$EMPTY_DB"
+if BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" "$BIN" project list --db "$EMPTY_DB" >/dev/null 2>&1; then
+    echo "FAIL: CLI opened 0-byte empty file" >&2
+    exit 1
+fi
+if [ -s "$EMPTY_DB" ]; then
+    echo "FAIL: CLI modified 0-byte empty file" >&2
+    exit 1
+fi
+echo "OK: 0-byte empty database refused unchanged"
+
+# Explicitly initialize a new encrypted database
+BLAZELOG_DB_KEY="$RIGHT_KEY" "$BIN" db init --db "$DB"
+
+# Refuse second init on existing database
+if BLAZELOG_DB_KEY="$RIGHT_KEY" "$BIN" db init --db "$DB" >/dev/null 2>&1; then
+    echo "FAIL: db init overwrote existing database" >&2
+    exit 1
+fi
+echo "OK: db init refuses existing database"
 
 P1="proj-${LABEL}-1"
 P2="proj-${LABEL}-2"

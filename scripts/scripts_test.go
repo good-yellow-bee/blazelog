@@ -163,6 +163,32 @@ func TestSetupAddsAdminPassword(t *testing.T) {
 	}
 }
 
+// setup.sh refuses to generate a replacement BLAZELOG_DB_KEY when the data volume already has a database.
+func TestSetupRefusesMissingDBKeyWhenDBExists(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+	write(t, filepath.Join(dir, "config", "server.yaml"), "")
+	write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+	write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
+	write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$1 $2" in
+"volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
+"run --rm") exit 0 ;;
+esac
+exit 0
+`)
+	out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+	if err == nil {
+		t.Fatalf("setup.sh succeeded with existing DB and missing BLAZELOG_DB_KEY:\n%s", out)
+	}
+	if !strings.Contains(out, "BLAZELOG_DB_KEY is missing") {
+		t.Errorf("unexpected error output:\n%s", out)
+	}
+	if strings.Contains(read(t, filepath.Join(dir, ".env")), "BLAZELOG_DB_KEY=") {
+		t.Error("setup.sh generated a replacement BLAZELOG_DB_KEY despite existing database")
+	}
+}
+
 // The backup commands of the guide archive the volumes of the project in use.
 func TestBackupCommandsUseProjectName(t *testing.T) {
 	_, section, _ := strings.Cut(read(t, "../docs/DEPLOYMENT.md"), "\n## Backup\n")
@@ -192,7 +218,7 @@ esac
 func TestSmokeServerRemovesItsFolder(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "server"), `#!/bin/sh
-if [ "$1" = health ]; then [ -s "$STATE/folder" ]; else pwd > "$STATE/folder"; exec sleep 30 >/dev/null 2>&1; fi
+if [ "$1" = init-db ]; then exit 0; elif [ "$1" = health ]; then [ -s "$STATE/folder" ]; else pwd > "$STATE/folder"; exec sleep 30 >/dev/null 2>&1; fi
 `)
 	if out, err := run(".", []string{"STATE=" + dir}, "./smoke-server.sh", filepath.Join(dir, "server")); err != nil {
 		t.Fatalf("%v: %s", err, out)
