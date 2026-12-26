@@ -86,6 +86,7 @@ Add every operator and viewer to the projects they should see, under Settings, P
 - Every agent has a key of its own and can store entries only in its own projects. The server keeps only a hash of the key. In the documented install the agent also needs a certificate from your CA, see [Agents](DEPLOYMENT.md#agents) and the [mTLS Guide](guides/mtls.md).
 - The server connects to ClickHouse without TLS. Keep ClickHouse on the same machine or in a private network, as the Docker install does.
 - Behind a proxy, list its address in `auth.trusted_proxies`. Only then does the server use the client address from `X-Forwarded-For`.
+- The proxy must append the address it received the request from to `X-Forwarded-For`, or replace the header with it. The server takes the rightmost address that is not in `trusted_proxies`, so list every proxy of a chain. It reads `X-Real-IP` only when there is no `X-Forwarded-For`: a proxy that sends `X-Real-IP` alone must replace one the client sent.
 
 ---
 

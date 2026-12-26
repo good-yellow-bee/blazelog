@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -82,7 +83,7 @@ type RateLimiter struct {
 // rateLimiterEntry wraps a limiter with last access time for cleanup.
 type rateLimiterEntry struct {
 	limiter    *rate.Limiter
-	lastAccess int64 // unix nano, updated on each access
+	lastAccess atomic.Int64 // unix nano, updated on each access
 }
 
 // NewRateLimiter creates a new rate limiter with a 1 minute window.
@@ -113,15 +114,13 @@ func (rl *RateLimiter) Allow(key string) bool {
 	// Load or create limiter for this key
 	entry, loaded := rl.limiters.Load(key)
 	if !loaded {
-		newEntry := &rateLimiterEntry{
-			limiter:    rate.NewLimiter(rl.limit, rl.burst),
-			lastAccess: now,
-		}
+		newEntry := &rateLimiterEntry{limiter: rate.NewLimiter(rl.limit, rl.burst)}
+		newEntry.lastAccess.Store(now)
 		entry, _ = rl.limiters.LoadOrStore(key, newEntry)
 	}
 
 	e := entry.(*rateLimiterEntry)
-	e.lastAccess = now // Update access time (benign race, approximate is fine)
+	e.lastAccess.Store(now)
 
 	return e.limiter.Allow()
 }
@@ -142,7 +141,7 @@ func (rl *RateLimiter) cleanup() {
 
 	rl.limiters.Range(func(key, value any) bool {
 		entry := value.(*rateLimiterEntry)
-		if entry.lastAccess < cutoff {
+		if entry.lastAccess.Load() < cutoff {
 			rl.limiters.Delete(key)
 		}
 		return true
@@ -211,18 +210,20 @@ func getClientIP(r *http.Request) string {
 
 	// Only trust proxy headers if request comes from a trusted proxy
 	if isTrustedProxy(directIP) {
-		// Check X-Forwarded-For header (for proxies)
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			// X-Forwarded-For is comma-separated: client, proxy1, proxy2, ...
-			// Take the first (leftmost) IP which should be the original client
+		// X-Forwarded-For is "client, proxy1, proxy2": each proxy appends the address
+		// it saw, so only what is right of the first untrusted one can be believed.
+		if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xff != "" {
 			parts := strings.Split(xff, ",")
-			if len(parts) > 0 {
-				clientIP := strings.TrimSpace(parts[0])
-				// Validate it looks like an IP
-				if net.ParseIP(clientIP) != nil {
-					return clientIP
+			for i := len(parts) - 1; i >= 0; i-- {
+				ip := strings.TrimSpace(parts[i])
+				if net.ParseIP(ip) == nil {
+					break
+				}
+				if !isTrustedProxy(ip) {
+					return ip
 				}
 			}
+			return directIP
 		}
 
 		// Check X-Real-IP header
