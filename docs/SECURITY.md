@@ -98,15 +98,15 @@ Add every operator and viewer to the projects they should see, under Settings, P
 
 | Data | Protection |
 |------|------------|
-| Passwords | bcrypt hash |
-| Refresh tokens, agent keys | Hash |
-| SSH credentials saved by an earlier version | AES-256-GCM with `BLAZELOG_MASTER_KEY`; without that key they can't be read |
-| Rest of the SQLite database (user names, emails, projects) | Not encrypted by BlazeLog |
+| SQLite database and active WAL (accounts, emails, roles, projects, memberships, alerts, tokens, agents) | Encrypted with SQLCipher 4 (AES-256-CBC with HMAC-SHA512 via OpenSSL 3) using `BLAZELOG_DB_KEY`; temporary tables stay in memory |
+| Passwords | bcrypt hash inside the encrypted SQLite database |
+| Refresh tokens, agent keys | Hash inside the encrypted SQLite database |
+| SSH credentials | AES-256-GCM with `BLAZELOG_MASTER_KEY` inside the encrypted SQLite database; without `BLAZELOG_MASTER_KEY` they can't be read |
 | Logs in ClickHouse, the agent's disk buffer | Not encrypted by BlazeLog |
 
-`BLAZELOG_DB_KEY` must be set, but does not encrypt the database file in this version.
+Keep `BLAZELOG_DB_KEY` and `BLAZELOG_MASTER_KEY` in a separate secret store outside the data directory. Without the matching `BLAZELOG_DB_KEY`, the database file cannot be opened; there is no automatic unencrypted fallback.
 
-So protect the files on the server:
+Protect the host files as well:
 
 - Keep the data on an encrypted disk.
 - Let only the BlazeLog user read the SQLite database, its `-wal` and `-shm` files and the folder they are in.

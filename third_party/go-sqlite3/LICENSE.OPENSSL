@@ -1,0 +1,6 @@
+OpenSSL 3.5.10 is licensed under the Apache License, Version 2.0.
+A full copy of the Apache License, Version 2.0 is provided in the repository root LICENSE file,
+and the canonical upstream license text is distributed with OpenSSL at:
+https://www.openssl.org/source/apache-license-2.0.txt
+
+Copyright 1998-2026 The OpenSSL Project Authors. All Rights Reserved.

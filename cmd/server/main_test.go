@@ -35,6 +35,11 @@ func freeAddress(t *testing.T) string {
 
 func serverCommand(t *testing.T, grpc, http string, extra ...string) *exec.Cmd {
 	t.Helper()
+	return serverCommandWithInit(t, grpc, http, false, extra...)
+}
+
+func serverCommandWithInit(t *testing.T, grpc, http string, initDB bool, extra ...string) *exec.Cmd {
+	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")
 	config := "server: {grpc_address: '" + grpc + "', http_address: '" + http + "', allow_insecure: true}\n" +
@@ -44,6 +49,13 @@ func serverCommand(t *testing.T, grpc, http string, extra ...string) *exec.Cmd {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
+	if initDB {
+		initCmd := exec.CommandContext(ctx, os.Args[0], "init-db", "-c", path)
+		initCmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
+		if out, err := initCmd.CombinedOutput(); err != nil {
+			t.Fatalf("init-db failed: %v\n%s", err, out)
+		}
+	}
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-c", path}, extra...)...)
 	cmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
 	return cmd
@@ -61,7 +73,7 @@ func TestServerUsesConfiguredAddress(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var output bytes.Buffer
-			cmd := serverCommand(t, configured, freeAddress(t), tt.args...)
+			cmd := serverCommandWithInit(t, configured, freeAddress(t), true, tt.args...)
 			cmd.Stdout, cmd.Stderr = &output, &output
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -97,6 +109,124 @@ func TestServerRefusesBadSecretBeforeTouchingData(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(filepath.Dir(cmd.Args[2]), "data")); !os.IsNotExist(err) {
 		t.Errorf("data folder was created: %v", err)
 	}
+}
+
+func TestServerRefusesMissingDBWithoutCreatingFiles(t *testing.T) {
+	setGoodSecrets(t)
+	cmd := serverCommand(t, freeAddress(t), freeAddress(t))
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("server started without initialized database")
+	}
+	if !strings.Contains(string(output), "database file not found") {
+		t.Errorf("output = %s", output)
+	}
+	if strings.Contains(string(output), goodKey) {
+		t.Errorf("database key leaked in server output")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(cmd.Args[2]), "data")); !os.IsNotExist(err) {
+		t.Errorf("data folder was created on normal start: %v", err)
+	}
+}
+
+func TestServerInitDBRefusals(t *testing.T) {
+	runInit := func(t *testing.T, cfgPath string) (string, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		t.Cleanup(cancel)
+		cmd := exec.CommandContext(ctx, os.Args[0], "init-db", "-c", cfgPath)
+		cmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	writeCfg := func(t *testing.T, dbPath string) string {
+		t.Helper()
+		cfgPath := filepath.Join(filepath.Dir(dbPath), "server.yaml")
+		cfg := "server: {allow_insecure: true}\nmetrics: {enabled: false}\ndatabase: {path: '" + dbPath + "'}\n"
+		if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return cfgPath
+	}
+
+	t.Run("refuses missing or weak DB key", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "blazelog.db")
+		cfgPath := writeCfg(t, dbPath)
+
+		t.Setenv("BLAZELOG_DB_KEY", "")
+		if _, err := runInit(t, cfgPath); err == nil {
+			t.Fatal("init-db succeeded without BLAZELOG_DB_KEY")
+		}
+		t.Setenv("BLAZELOG_DB_KEY", "too-short")
+		if _, err := runInit(t, cfgPath); err == nil {
+			t.Fatal("init-db succeeded with weak BLAZELOG_DB_KEY")
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("init-db created file on rejected key: %v", err)
+		}
+	})
+
+	t.Run("refuses existing database unchanged", func(t *testing.T) {
+		setGoodSecrets(t)
+		dbPath := filepath.Join(t.TempDir(), "blazelog.db")
+		cfgPath := writeCfg(t, dbPath)
+
+		if out, err := runInit(t, cfgPath); err != nil {
+			t.Fatalf("first init-db failed: %v\n%s", err, out)
+		}
+		before, err := os.ReadFile(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runInit(t, cfgPath); err == nil {
+			t.Fatal("second init-db overwrote existing DB")
+		}
+		after, err := os.ReadFile(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatal("second init-db modified existing DB bytes")
+		}
+	})
+
+	t.Run("refuses orphaned WAL sidecar unchanged", func(t *testing.T) {
+		setGoodSecrets(t)
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "blazelog.db")
+		cfgPath := writeCfg(t, dbPath)
+		walPath := dbPath + "-wal"
+		if err := os.WriteFile(walPath, []byte("orphan-wal"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runInit(t, cfgPath); err == nil {
+			t.Fatal("init-db succeeded despite orphaned WAL")
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("init-db created DB despite orphaned WAL: %v", err)
+		}
+		got, err := os.ReadFile(walPath)
+		if err != nil || string(got) != "orphan-wal" {
+			t.Fatalf("orphaned WAL modified: %q err=%v", got, err)
+		}
+	})
+
+	t.Run("db-path prints configured inline YAML path", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "custom.db")
+		cfgPath := writeCfg(t, dbPath)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		t.Cleanup(cancel)
+		cmd := exec.CommandContext(ctx, os.Args[0], "db-path", "-c", cfgPath)
+		cmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("db-path failed: %v\n%s", err, out)
+		}
+		if strings.TrimSpace(string(out)) != dbPath {
+			t.Fatalf("db-path = %q, want %q", strings.TrimSpace(string(out)), dbPath)
+		}
+	})
 }
 
 func TestLocalHealthURL(t *testing.T) {

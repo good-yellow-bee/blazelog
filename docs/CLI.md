@@ -12,15 +12,18 @@
 
 ## Commands that need the database
 
-`user`, `project` and `agent` work directly on the server's database file, so run them on the server's machine. The server creates the file at its first start.
+`db`, `user`, `project` and `agent` work directly on the server's encrypted database file, so run them on the server's machine. A normal server start never creates a database file; initialize a new database explicitly first with `blazelog db init` or `blazelog-server init-db`.
 
-- `BLAZELOG_DB_KEY` must be set, to the same value as for the server.
+- `BLAZELOG_DB_KEY` must be set, to the exact same value as for the server.
 - `--db <path>` or `BLAZELOG_DB_PATH` names the file. Default: `/data/blazelog.db`, the path in the server image. A server started without Docker uses `./data/blazelog.db` unless its configuration says otherwise.
 
 ```bash
 export BLAZELOG_DB_PATH=./data/blazelog.db
+blazelog db init
 blazelog user list
 ```
+
+`db init` creates and initializes a new encrypted SQLite database into an empty location and refuses to overwrite an existing file or orphaned sidecar (`-wal`, `-shm`, `-journal`).
 
 ## Users
 
@@ -170,9 +173,12 @@ blazelog cert agent --ca-dir ca --name agent1 --out agent
 ## Server
 
 ```bash
+blazelog-server init-db -c server.yaml
 blazelog-server -c server.yaml
 blazelog-server health -c server.yaml
 ```
+
+`init-db` explicitly initializes a new encrypted database at `database.path` using `BLAZELOG_DB_KEY` and refuses to overwrite an existing file. Normal startup opens only an existing encrypted database.
 
 | Flag | Meaning |
 |------|---------|

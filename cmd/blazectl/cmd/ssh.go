@@ -454,24 +454,9 @@ func init() {
 	sshTestCmd.Flags().StringVar(&sshID, "id", "", "connection ID")
 }
 
-// openSSHDB opens the SQLite database.
+// openSSHDB opens the SQLite database through the shared opening path.
 func openSSHDB() (*storage.SQLiteStorage, error) {
-	dbKey := os.Getenv("BLAZELOG_DB_KEY")
-	if dbKey == "" {
-		return nil, fmt.Errorf("BLAZELOG_DB_KEY environment variable is required")
-	}
-
-	// Get master key from environment for credential encryption
-	var masterKey []byte
-	if key := os.Getenv("BLAZELOG_MASTER_KEY"); key != "" {
-		masterKey = []byte(key)
-	}
-
-	store := storage.NewSQLiteStorage(sshDBPath, masterKey, []byte(dbKey))
-	if err := store.Open(); err != nil {
-		return nil, fmt.Errorf("open database at %s: %w", sshDBPath, err)
-	}
-	return store, nil
+	return openDatabase(sshDBPath)
 }
 
 // resolveConnection finds a connection by name or ID.

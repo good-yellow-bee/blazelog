@@ -25,6 +25,8 @@ jobs:
 
       - name: Set up Go and tools
         uses: ./.github/actions/setup
+        with:
+          openssl: "true"
 
       - name: Check that Go versions agree
         run: make check-versions
@@ -55,6 +57,8 @@ jobs:
 
       - name: Set up Go and tools
         uses: ./.github/actions/setup
+        with:
+          openssl: "true"
 
       - name: Run linters
         run: make lint LINT_FLAGS="--new-from-merge-base=$BASE"
@@ -69,6 +73,8 @@ jobs:
 
       - name: Set up Go and tools
         uses: ./.github/actions/setup
+        with:
+          openssl: "true"
 
       - name: Run tests with coverage
         run: go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
@@ -112,6 +118,8 @@ jobs:
 
       - name: Set up Go and tools
         uses: ./.github/actions/setup
+        with:
+          openssl: "true"
 
       - name: Run integration tests
         run: make test-integration
@@ -181,6 +189,8 @@ jobs:
 
       - name: Set up Go and tools
         uses: ./.github/actions/setup
+        with:
+          openssl: "true"
 
       - name: Run gosec
         run: make gosec

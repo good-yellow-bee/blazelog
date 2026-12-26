@@ -21,11 +21,11 @@ cd blazelog/deployments/docker
 
 To open BlazeLog from other machines, add the names or addresses they will use: `./setup.sh logs.example.com 203.0.113.5`.
 
-The script builds the server image and writes:
+The script builds the server image, initializes the encrypted database in the data volume on a first install, and writes:
 
 | Path | Content |
 |------|---------|
-| `.env` | Random secrets, among them the first password of the user `admin` |
+| `.env` | Random secrets, including `BLAZELOG_DB_KEY` for the database and the first password of the user `admin` |
 | `certs/ca/` | Your own certificate authority (CA). Keep `ca.key` private |
 | `certs/server/` | Certificates of the server |
 | `certs/agent/` | Certificate of the agent on this machine |

@@ -163,6 +163,149 @@ func TestSetupAddsAdminPassword(t *testing.T) {
 	}
 }
 
+// setup.sh refuses to generate a replacement BLAZELOG_DB_KEY when the data volume already has a database,
+// fails closed if the volume probe errors, and does not probe when the volume does not exist.
+func TestSetupRefusesMissingDBKeyWhenDBExists(t *testing.T) {
+	t.Run("existing DB with missing key refused", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$1 $2" in
+"volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
+"run --rm") echo exists; exit 0 ;;
+esac
+exit 0
+`)
+		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+		if err == nil {
+			t.Fatalf("setup.sh succeeded with existing DB and missing BLAZELOG_DB_KEY:\n%s", out)
+		}
+		if !strings.Contains(out, "BLAZELOG_DB_KEY is missing") {
+			t.Errorf("unexpected error output:\n%s", out)
+		}
+		if strings.Contains(read(t, filepath.Join(dir, ".env")), "BLAZELOG_DB_KEY=") {
+			t.Error("setup.sh generated a replacement BLAZELOG_DB_KEY despite existing database")
+		}
+	})
+
+	t.Run("probe error fails closed", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$1 $2" in
+"volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
+"run --rm") echo "pull failed" >&2; exit 125 ;;
+esac
+exit 0
+`)
+		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+		if err == nil {
+			t.Fatalf("setup.sh succeeded despite failed volume probe:\n%s", out)
+		}
+		if strings.Contains(read(t, filepath.Join(dir, ".env")), "BLAZELOG_DB_KEY=") {
+			t.Error("setup.sh modified .env after probe failure")
+		}
+	})
+
+	t.Run("missing volume outputs no such volume exit 1 and skips probe", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+		log := filepath.Join(dir, "docker.log")
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+echo "$*" >> `+log+`
+case "$1 $2" in
+"volume inspect") echo "Error response from daemon: get blazelog-data: no such volume" >&2; exit 1 ;;
+"run --rm") echo "unexpected docker run" >&2; exit 99 ;;
+esac
+exit 0
+`)
+		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+		if err != nil {
+			t.Fatalf("setup.sh failed on missing volume: %v\n%s", err, out)
+		}
+		if strings.Contains(read(t, log), "alpine:3.25") {
+			t.Errorf("setup.sh unexpectedly probed missing volume:\n%s", read(t, log))
+		}
+	})
+
+	t.Run("docker daemon error fails closed before writing .env", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$1 $2" in
+"volume inspect") echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+esac
+exit 0
+`)
+		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+		if err == nil {
+			t.Fatalf("setup.sh succeeded when docker daemon was unavailable:\n%s", out)
+		}
+		if _, statErr := os.Stat(filepath.Join(dir, ".env")); !os.IsNotExist(statErr) {
+			t.Errorf("setup.sh wrote .env despite volume inspect error: %v", statErr)
+		}
+	})
+
+	t.Run("custom database.path in server.yaml is passed to volume probe", func(t *testing.T) {
+		cases := []struct {
+			name string
+			yaml string
+			want string
+		}{
+			{
+				name: "block yaml",
+				yaml: "database:\n  path: \"/data/custom.sqlite\" # custom location\n",
+				want: "DB_PATH=/data/custom.sqlite",
+			},
+			{
+				name: "inline yaml",
+				yaml: "database: {path: '/data/inline.sqlite', other: true}\n",
+				want: "DB_PATH=/data/inline.sqlite",
+			},
+			{
+				name: "inline yaml without path falls back to default",
+				yaml: "database: {other: true}\n",
+				want: "DB_PATH=/data/blazelog.db",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+				write(t, filepath.Join(dir, "config", "server.yaml"), tc.yaml)
+				write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+				write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
+				log := filepath.Join(dir, "docker.log")
+				write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+echo "$*" >> `+log+`
+case "$1 $2" in
+"volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
+"run --rm") echo exists; exit 0 ;;
+esac
+exit 0
+`)
+				out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+				if err == nil {
+					t.Fatalf("setup.sh succeeded despite existing DB at custom path:\n%s", out)
+				}
+				if !strings.Contains(read(t, log), tc.want) {
+					t.Errorf("expected probe to receive %q, got:\n%s", tc.want, read(t, log))
+				}
+			})
+		}
+	})
+}
+
 // The backup commands of the guide archive the volumes of the project in use.
 func TestBackupCommandsUseProjectName(t *testing.T) {
 	_, section, _ := strings.Cut(read(t, "../docs/DEPLOYMENT.md"), "\n## Backup\n")
@@ -192,7 +335,7 @@ esac
 func TestSmokeServerRemovesItsFolder(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "server"), `#!/bin/sh
-if [ "$1" = health ]; then [ -s "$STATE/folder" ]; else pwd > "$STATE/folder"; exec sleep 30 >/dev/null 2>&1; fi
+if [ "$1" = init-db ]; then exit 0; elif [ "$1" = health ]; then [ -s "$STATE/folder" ]; else pwd > "$STATE/folder"; exec sleep 30 >/dev/null 2>&1; fi
 `)
 	if out, err := run(".", []string{"STATE=" + dir}, "./smoke-server.sh", filepath.Join(dir, "server")); err != nil {
 		t.Fatalf("%v: %s", err, out)

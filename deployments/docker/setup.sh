@@ -93,6 +93,90 @@ fi
 # No CA yet: most likely a first install, also when .env was written by hand.
 first_install=false
 [ -f certs/ca/ca.key ] || first_install=true
+
+# Check whether the compose data volume already holds a database file or sidecar
+# before generating any missing BLAZELOG_DB_KEY.
+project_name="${COMPOSE_PROJECT_NAME:-}"
+if [ -z "$project_name" ] && [ -f .env ]; then
+    project_name=$(awk -F= '/^(export )?COMPOSE_PROJECT_NAME=/{gsub(/^["'\'']|["'\'']$/, "", $2); print $2; exit}' .env)
+fi
+project_name="${project_name:-blazelog}"
+data_vol="${project_name}-data"
+# Resolve database.path from config/server.yaml (supports block and inline YAML, default /data/blazelog.db).
+configured_db_path="/data/blazelog.db"
+if [ -f config/server.yaml ]; then
+    parsed_db_path=$(awk '
+        function clean(v) {
+            sub(/^[[:space:]]*/, "", v)
+            if (v ~ /^"/) {
+                sub(/^"/, "", v)
+                sub(/".*$/, "", v)
+                return v
+            }
+            if (v ~ /^'\''/) {
+                sub(/^'\''/, "", v)
+                sub(/'\''.*$/, "", v)
+                return v
+            }
+            sub(/[[:space:]]*(#.*)?$/, "", v)
+            return v
+        }
+        /^[[:space:]]*#/ { next }
+        /^database:[[:space:]]*\{/ {
+            line = $0
+            if (sub(/^.*[{,[:space:]]path:[[:space:]]*/, "", line) > 0) {
+                if (line !~ /^["'\'']/) {
+                    sub(/[},].*$/, "", line)
+                }
+                val = clean(line)
+                if (val != "") { print val; exit }
+            }
+            next
+        }
+        /^database:[[:space:]]*(#.*)?$/ { in_db = 1; next }
+        in_db && /^[^[:space:]]/ { in_db = 0 }
+        in_db && /^[[:space:]]+path:/ {
+            line = $0
+            sub(/^[^:]*:[[:space:]]*/, "", line)
+            val = clean(line)
+            if (val != "") { print val; exit }
+        }
+    ' config/server.yaml)
+    if [ -n "$parsed_db_path" ]; then
+        configured_db_path="$parsed_db_path"
+    fi
+fi
+
+db_exists=false
+vol_rc=0
+vol_out=$(docker volume inspect "$data_vol" 2>&1) || vol_rc=$?
+if [ "$vol_rc" -eq 0 ]; then
+    if [ -n "$vol_out" ]; then
+        probe=$(docker run --rm -e "DB_PATH=${configured_db_path}" -v "${data_vol}:/data:ro" --entrypoint sh alpine:3.25 -euc '
+            for f in "$DB_PATH" "${DB_PATH}-wal" "${DB_PATH}-shm" "${DB_PATH}-journal"; do
+                if [ -e "$f" ] || [ -L "$f" ]; then echo exists; exit 0; fi
+            done
+            echo absent') || {
+            echo "Failed to inspect existing volume ${data_vol}; refusing to modify .env." >&2
+            exit 1
+        }
+        case "$probe" in
+            exists) db_exists=true ;;
+            absent) db_exists=false ;;
+            *)
+                echo "Unexpected volume probe output for ${data_vol}; refusing to modify .env." >&2
+                exit 1
+                ;;
+        esac
+    fi
+elif printf '%s\n' "$vol_out" | grep -iq 'no such volume'; then
+    db_exists=false
+else
+    echo "Failed to check Docker volume ${data_vol}; refusing to modify .env:" >&2
+    printf '%s\n' "$vol_out" >&2
+    exit 1
+fi
+
 umask 077
 new_env=true
 env_file=$(mktemp .env.XXXXXX) # replaces .env only when it is complete
@@ -102,6 +186,12 @@ if [ -f .env ]; then
     new_env=false
     cat .env > "$env_file"
     [ -z "$(tail -c 1 .env)" ] || echo >> "$env_file"
+fi
+
+if $db_exists && ! grep -Eq "^(export )?BLAZELOG_DB_KEY=[\"']?[^\"']" "$env_file"; then
+    echo "Database already exists in volume ${data_vol}, but BLAZELOG_DB_KEY is missing from .env." >&2
+    echo "Restore the matching BLAZELOG_DB_KEY instead of generating a replacement." >&2
+    exit 1
 fi
 
 add_secret() { # name, bytes
@@ -147,6 +237,18 @@ in_server_image '
     chown 65532 server/*.key # user of the server image
     chown 1000 agent/*.key   # user of the agent image
     [ ! -f agent/blazelog-key ] || chown 1000 agent/blazelog-key'
+
+# 3. Database initialization (runs as default nonroot user 65532 so DB file has right owner)
+if ! $db_exists; then
+    docker compose run --rm --no-deps -T --entrypoint sh server -euc '
+        db=$(/blazelog-server db-path -c /etc/blazelog/server.yaml)
+        if [ ! -e "$db" ] && [ ! -L "$db" ] && \
+           [ ! -e "${db}-wal" ] && [ ! -L "${db}-wal" ] && \
+           [ ! -e "${db}-shm" ] && [ ! -L "${db}-shm" ] && \
+           [ ! -e "${db}-journal" ] && [ ! -L "${db}-journal" ]; then
+            /blazelog-server init-db -c /etc/blazelog/server.yaml
+        fi'
+fi
 
 echo
 echo "Ready. Next: docker compose up -d --build --wait"

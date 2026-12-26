@@ -24,11 +24,8 @@ func setupTestDB(t *testing.T) (*storage.SQLiteStorage, func()) {
 	dbKey := []byte("test-db-key-32-bytes-long!!!!!")
 
 	store := storage.NewSQLiteStorage(dbPath, masterKey, dbKey)
-	if err := store.Open(); err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	if err := store.Migrate(); err != nil {
-		t.Fatalf("migrate db: %v", err)
+	if err := store.Init(); err != nil {
+		t.Fatalf("init db: %v", err)
 	}
 
 	cleanup := func() {
@@ -249,13 +246,10 @@ func TestSSHDeleteTakesOnlyAPlainYes(t *testing.T) {
 			sshDBPath, sshName = filepath.Join(t.TempDir(), "test.db"), "web"
 			t.Cleanup(func() { sshDBPath, sshName = defaultDBPath, "" })
 			store := storage.NewSQLiteStorage(sshDBPath, []byte("test-master-key-32-bytes-long!!!"), []byte("test-db-key"))
-			if err := store.Open(); err != nil {
+			if err := store.Init(); err != nil {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			if err := store.Migrate(); err != nil {
-				t.Fatal(err)
-			}
 			ctx := context.Background()
 			project := models.NewProject("shop", "")
 			if err := store.Projects().Create(ctx, project); err != nil {

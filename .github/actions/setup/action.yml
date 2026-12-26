@@ -1,6 +1,12 @@
 name: Set up Go and the build tool cache
 description: Installs the Go version from go.mod and caches the tools pinned in tools.mk
 
+inputs:
+  openssl:
+    description: Build and cache pinned static OpenSSL libcrypto for the host runner
+    required: false
+    default: "false"
+
 runs:
   using: composite
   steps:
@@ -15,3 +21,24 @@ runs:
       with:
         path: .tools
         key: tools-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools.mk', 'go.mod') }}
+
+    - name: Cache pinned OpenSSL
+      if: inputs.openssl == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/openssl
+        key: openssl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-openssl.sh', 'third_party/go-sqlite3/SQLCIPHER_PIN.txt') }}
+
+    - name: Build pinned OpenSSL for host runner
+      if: inputs.openssl == 'true'
+      shell: bash
+      run: |
+        GOOS="$(go env GOOS)"
+        GOARCH="$(go env GOARCH)"
+        GOOS="$GOOS" GOARCH="$GOARCH" ./scripts/build-openssl.sh
+        OSSL_DIR="$(pwd)/.cache/openssl/${GOOS}-${GOARCH}"
+        if [ "$GOOS" = "windows" ] && command -v cygpath >/dev/null 2>&1; then
+          OSSL_DIR="$(cygpath -m "$OSSL_DIR")"
+        fi
+        echo "CGO_CFLAGS=-I${OSSL_DIR}/include" >> "$GITHUB_ENV"
+        echo "CGO_LDFLAGS=-L${OSSL_DIR}/lib" >> "$GITHUB_ENV"

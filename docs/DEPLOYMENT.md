@@ -26,7 +26,7 @@ All commands run in `deployments/docker` unless noted.
 | Variable | Rule | Purpose |
 |----------|------|---------|
 | `BLAZELOG_MASTER_KEY` | 32+ characters | Must be set. Encrypts SSH credentials stored by older versions; SSH collection is [switched off](future-features.md) |
-| `BLAZELOG_DB_KEY` | 32+ characters | Must be set. Doesn't encrypt the database file, see [Encryption at Rest](SECURITY.md#encryption-at-rest) |
+| `BLAZELOG_DB_KEY` | 32+ characters | Encrypts the SQLite database and active WAL with SQLCipher 4, see [Encryption at Rest](SECURITY.md#encryption-at-rest). Keep a safe backup; losing it locks out the database |
 | `BLAZELOG_JWT_SECRET` | 32+ characters | Signs API tokens |
 | `BLAZELOG_CSRF_SECRET` | 32+ characters | Protects web UI forms. Not needed with `BLAZELOG_WEB_UI_ENABLED=false` |
 | `CLICKHOUSE_PASSWORD` | 16+ characters | Password of the log database |
@@ -272,7 +272,7 @@ This version refuses weak secrets and unencrypted connections. Before you upgrad
    |----------|----------------------------|
    | `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET` | Delete a bad line, step 5 makes a new value. Everybody signs in again |
    | `CLICKHOUSE_PASSWORD` | Delete a bad line. No other effect, server and database both read it from `.env` |
-   | `BLAZELOG_DB_KEY` | Delete a bad line. No other effect in this version |
+   | `BLAZELOG_DB_KEY` | Keep the matching key for an existing encrypted database; never delete or replace it without offline key rotation |
    | `BLAZELOG_MASTER_KEY` | Delete a bad line. Stored SSH credentials can't be read any more; this version does not use them |
    | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Delete the line, it is not used once `admin` exists, even if step 5 writes a new one. The account keeps its password: change it in step 6 |
 
@@ -367,9 +367,11 @@ Needs your own ClickHouse 24.3 with a database and user `blazelog`, reachable fr
 1. `make build`, then `make install-systemd`: copies the programs, the units, `configs/server.yaml` and `configs/agent.yaml`. Configs that are already in `/etc/blazelog/` are kept.
 2. Secrets: copy `deployments/docker/config/server.env.example` to `/etc/blazelog/server.env`, mode 600. Fill in results, not commands: systemd does not run them.
 3. Certificates: make `ca.crt`, `server.*` and `web.*` as in the [mTLS guide](guides/mtls.md) and put them in `/etc/blazelog/certs/`, the keys readable for the user `blazelog` only.
-4. Start:
+4. Initialize the encrypted database once (on a fresh install) and start:
 
    ```sh
+   sudo sh -c 'set -a; . /etc/blazelog/server.env; cd /var/lib/blazelog
+     runuser -u blazelog -- blazelog-server init-db -c /etc/blazelog/server.yaml'
    sudo systemctl enable --now blazelog-server
    sudo journalctl -u blazelog-server -f
    ```
