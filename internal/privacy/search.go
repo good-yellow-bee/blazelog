@@ -88,13 +88,19 @@ func newKeyed(full *regexp.Regexp, w *words, keyword, suffix string) keyed {
 // end of the text from each of them.
 const failedChecks = 16
 
+// manyBrackets reports a keyword from which a suffix may run through brackets to the end
+// of the text: trying it costs more than leaving it to the whole expression.
+func manyBrackets(s string) bool {
+	return strings.Count(s[:min(len(s), 128)], "[") > 12
+}
+
 // find returns what full.FindStringSubmatchIndex finds in text[from:], as positions in text.
 // odd is foldsBeyondASCII(text), asked once for all the searches of a text.
 func (k *keyed) find(text string, from int, odd bool) []int {
 	start := from
 	if !odd {
 		i := k.words.index(text, from)
-		for failed := 0; i >= 0 && failed < failedChecks && !k.at.MatchString(text[i:]); failed++ {
+		for failed := 0; i >= 0 && failed < failedChecks && !manyBrackets(text[i:]) && !k.at.MatchString(text[i:]); failed++ {
 			i = k.words.index(text, i+1)
 		}
 		if i < 0 {
