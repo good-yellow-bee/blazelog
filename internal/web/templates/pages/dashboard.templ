@@ -229,7 +229,7 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 				charts.volume.setOption({
 					tooltip: { trigger: 'axis' },
 					legend: { data: ['Total', 'Errors + fatal'], bottom: 0 },
-					grid: { left: '3%', right: '4%', bottom: '15%', containLabel: true },
+					grid: { left: '3%', right: 24, bottom: '15%', containLabel: true },
 					xAxis: { type: 'category', data: [], boundaryGap: false },
 					yAxis: { type: 'value' },
 					series: [

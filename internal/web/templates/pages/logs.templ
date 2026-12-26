@@ -233,17 +233,17 @@ templ LogFilters() {
 			id="logs-active-advanced-filter"
 			x-show="hasAdvancedFilter()"
 			x-cloak
-			class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-subtle px-3 py-2 text-sm"
+			class="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-hairline bg-subtle px-3 py-2 text-sm"
 		>
 			<div class="min-w-0 flex-1 text-body">
 				<span class="font-medium text-ink">Advanced filter active:</span>
-				<code class="ml-1 font-mono text-xs text-ink break-all" x-text="filterExpr.trim()"></code>
+				<code class="ml-1 font-mono text-xs text-ink break-words" x-text="filterExpr.trim()"></code>
 				<span class="ml-1 text-muted">(only project and time range apply alongside it)</span>
 			</div>
 			<button
 				type="button"
 				@click="clearAdvancedFilter()"
-				class="text-sm font-medium text-link hover:text-ink shrink-0"
+				class="self-start sm:self-auto text-sm font-medium text-link hover:text-ink shrink-0"
 			>
 				Clear advanced filter
 			</button>
