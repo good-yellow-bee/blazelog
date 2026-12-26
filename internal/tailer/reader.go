@@ -1018,7 +1018,7 @@ func (r *reader) split(s *stream, chunk []byte, start int64) bool {
 		}
 		s.add(chunk[i:i+n], r.opts.MaxLineBytes)
 		i += n + 1
-		if !r.sendText(s, start+int64(i), chunk[max(0, i-tailLen):i]) {
+		if !r.sendText(s, start+int64(i), chunk[max(0, i-tailLen):i], false) {
 			return false
 		}
 	}
@@ -1034,7 +1034,7 @@ func (r *reader) quiet(s *stream) bool {
 		if idle < r.opts.PartialAfter {
 			return true
 		}
-		if !r.sendText(s, s.read, s.tail) {
+		if !r.sendText(s, s.read, s.tail, true) {
 			return false
 		}
 	}
@@ -1049,7 +1049,7 @@ func (r *reader) quiet(s *stream) bool {
 
 // flush sends all that waits, without the time limits.
 func (r *reader) flush(s *stream) bool {
-	if s.hasPartial() && !r.sendText(s, s.read, s.tail) {
+	if s.hasPartial() && !r.sendText(s, s.read, s.tail, true) {
 		return false
 	}
 	return r.opts.QuietAfter == 0 || !s.unquiet || r.sendQuiet(s)
@@ -1124,10 +1124,10 @@ func (r *reader) findCopy(s *stream) *stream {
 	return &known
 }
 
-func (r *reader) sendText(s *stream, offset int64, tail []byte) bool {
+func (r *reader) sendText(s *stream, offset int64, tail []byte, partial bool) bool {
 	text, cut := s.take()
 	s.unquiet = true
-	return r.send(&Line{Text: text, Cut: cut, FilePath: s.path, Time: time.Now(), Position: r.position(s, offset, tail)})
+	return r.send(&Line{Text: text, Cut: cut, Partial: partial, FilePath: s.path, Time: time.Now(), Position: r.position(s, offset, tail)})
 }
 
 func (r *reader) sendQuiet(s *stream) bool {

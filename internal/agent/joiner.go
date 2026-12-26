@@ -37,6 +37,8 @@ type joiner struct {
 	multi  parser.MultiLineParser // nil when each line is an entry
 	masker *privacy.Masker        // nil when masking is disabled for this source
 	open   map[position.FileID]*openEntry
+	// half holds, per file, the end of a line whose rest is still to come.
+	half map[position.FileID]string
 }
 
 type openEntry struct {
@@ -57,7 +59,7 @@ type joined struct {
 
 func newJoiner(p parser.Parser, m *privacy.Masker) *joiner {
 	multi, _ := p.(parser.MultiLineParser)
-	return &joiner{parser: p, multi: multi, masker: m, open: make(map[position.FileID]*openEntry)}
+	return &joiner{parser: p, multi: multi, masker: m, open: make(map[position.FileID]*openEntry), half: make(map[position.FileID]string)}
 }
 
 // add takes the next line and returns the entry it completes, if any.
@@ -82,6 +84,9 @@ func (j *joiner) add(line *tailer.Line) []joined {
 		first = open.lines[0]
 	}
 	starts := text != "" && j.multi != nil && parser.StartsEntry(j.multi, first, text)
+	if j.masker != nil {
+		text = j.maskContinued(id, text, line.Partial)
+	}
 	if open == nil && !starts {
 		if text == "" && line.Cut == 0 {
 			return nil
@@ -99,6 +104,42 @@ func (j *joiner) add(line *tailer.Line) []joined {
 	}
 	open.add(text, line)
 	return done
+}
+
+// halfBytes is how much of an unfinished line is kept to mask its rest with.
+const halfBytes = 1024
+
+// maskContinued returns text, masked together with what came before it in the same line
+// if a value of one reaches into the other.
+func (j *joiner) maskContinued(id position.FileID, text string, partial bool) string {
+	before, continued := j.half[id]
+	delete(j.half, id)
+	if partial {
+		kept := before + text
+		from := max(0, len(kept)-halfBytes)
+		for from < len(kept) && !utf8.RuneStart(kept[from]) {
+			from++
+		}
+		j.half[id] = kept[from:]
+	}
+	if !continued || text == "" {
+		return text
+	}
+	whole, head, alone := j.masker.MaskText(before+text), j.masker.MaskText(before), j.masker.MaskText(text)
+	if whole == head+alone {
+		return text
+	}
+	same := 0
+	for same < min(len(whole), len(head)) && whole[same] == head[same] {
+		same++
+	}
+	for same < len(whole) && !utf8.RuneStart(whole[same]) {
+		same--
+	}
+	if rest := whole[same:]; rest != "" && showsOnly(rest, alone) {
+		return rest
+	}
+	return privacy.Secret
 }
 
 // add appends a line, as long as the entry has room.
