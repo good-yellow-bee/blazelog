@@ -26,7 +26,7 @@ func TestWholeUnicodeEmailAddresses(t *testing.T) {
 		"from żaneta@żółw.pl, ok":         "from [email], ok",
 		"to=zofia%40łąka.example.pl&a=1":  "to=[email]&a=[query]",
 		"from jan@example.com — received": "from [email] — received",
-		"adres: jan@example.com, Łódź":    "adres: [email], Łódź",
+		"konto: jan@example.com, Łódź":    "konto: [email], Łódź",
 		"jan@shop.kraków.pl ok":           "[email] ok",
 		"jan@poczta.example.żółw.pl.":     "[email].",
 		"nazwa@żółw bez domeny":           "nazwa@żółw bez domeny",
