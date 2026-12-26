@@ -29,7 +29,10 @@ func TestParsePrintsWhileReading(t *testing.T) {
 		go func() {
 			defer close(done)
 			rootCmd.SetArgs([]string{"parse", "nginx", fifo, "-o", format})
-			defer rootCmd.SetArgs(nil)
+			defer func() {
+				resetFlags([]string{"parse"})
+				rootCmd.SetArgs(nil)
+			}()
 			if err := rootCmd.Execute(); err != nil {
 				t.Error(err)
 			}
