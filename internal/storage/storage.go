@@ -37,6 +37,9 @@ type UserRepository interface {
 	GetByEmail(ctx context.Context, email string) (*models.User, error)
 	Update(ctx context.Context, user *models.User) error
 	UpdatePassword(ctx context.Context, id, passwordHash string) error
+	// ReplacePassword is UpdatePassword for a user unchanged since it was read at
+	// tokenVersion; false means nothing was written. keepAdmin also refuses an admin.
+	ReplacePassword(ctx context.Context, id, passwordHash string, tokenVersion int, keepAdmin bool) (bool, error)
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context) ([]*models.User, error)
 	Count(ctx context.Context) (int64, error)

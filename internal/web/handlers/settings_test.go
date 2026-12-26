@@ -163,3 +163,21 @@ func TestShowUsers_RequiresAdmin(t *testing.T) {
 		})
 	}
 }
+
+func TestShowUsers_PageHasNoSessionID(t *testing.T) {
+	h := NewHandler(nil, nil, nil, "csrf")
+	sess := &session.Session{ID: "secret-session-id", UserID: "account-id", Username: "root", Role: "admin"}
+	req := httptest.NewRequest("GET", "/settings/users", nil)
+	req = req.WithContext(context.WithValue(req.Context(), SessionContextKey, sess))
+
+	rec := httptest.NewRecorder()
+	h.ShowUsers(rec, req)
+
+	body := rec.Body.String()
+	if strings.Contains(body, sess.ID) {
+		t.Error("page holds the session ID")
+	}
+	if !strings.Contains(body, sess.UserID) {
+		t.Error("page misses the account ID")
+	}
+}

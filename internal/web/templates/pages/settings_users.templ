@@ -115,7 +115,7 @@ templ SettingsUsers(user *session.Session, csrfToken string, cspNonce string) {
 			)
 		</div>
 
-		@UsersScript(user.ID, cspNonce)
+		@UsersScript(user.UserID, cspNonce)
 	}
 }
 

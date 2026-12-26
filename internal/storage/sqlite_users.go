@@ -93,7 +93,8 @@ func (r *sqliteUserRepo) GetByEmail(ctx context.Context, email string) (*models.
 
 func (r *sqliteUserRepo) Update(ctx context.Context, user *models.User) error {
 	query := `
-		UPDATE users SET username = ?, email = ?, role = ?, updated_at = ?
+		UPDATE users SET username = ?, email = COALESCE(NULLIF(?, ''), email),
+			role = COALESCE(NULLIF(?, ''), role), updated_at = ?
 		WHERE id = ?
 	`
 	result, err := r.db.ExecContext(ctx, query,
@@ -124,6 +125,22 @@ func (r *sqliteUserRepo) UpdatePassword(ctx context.Context, id, passwordHash st
 		return fmt.Errorf("user not found: %s", id)
 	}
 	return nil
+}
+
+func (r *sqliteUserRepo) ReplacePassword(ctx context.Context, id, passwordHash string, tokenVersion int, keepAdmin bool) (bool, error) {
+	query := `
+		UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ?
+		WHERE id = ? AND token_version = ? AND NOT (? AND role = ?)
+	`
+	result, err := r.db.ExecContext(ctx, query, passwordHash, time.Now(), id, tokenVersion, keepAdmin, models.RoleAdmin)
+	if err != nil {
+		return false, fmt.Errorf("replace password: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("replace password: %w", err)
+	}
+	return rows == 1, nil
 }
 
 func (r *sqliteUserRepo) Delete(ctx context.Context, id string) error {
