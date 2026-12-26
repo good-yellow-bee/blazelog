@@ -216,6 +216,7 @@ type RollbackOptions struct {
 	BackupDir              string
 	TargetDir              string
 	DBPath                 string
+	WorkDir                string
 	NewDBKey               []byte
 	OldDBKey               []byte
 	BackupKey              []byte
@@ -223,6 +224,7 @@ type RollbackOptions struct {
 	AcceptDataLoss         bool
 	UnencryptedBackup      bool
 	AllowExistingFKOrphans bool
+	Warnf                  func(format string, args ...any)
 }
 
 // VerifyOptions configures read-only verification of an encrypted SQLite database.
@@ -1890,6 +1892,8 @@ func executeFromRecord(
 		if err := saveOpRecord(rec); err != nil {
 			return nil, cleanOnErr(err)
 		}
+		// Swap is durable; remove restored plaintext work copy immediately since Step 9 no longer needs it.
+		_ = os.RemoveAll(restoredDir)
 		if err := hooks.runAfter(StepSwapped); err != nil {
 			return nil, cleanOnErr(err)
 		}
@@ -2162,15 +2166,23 @@ func ConvertDatabase(ctx context.Context, opts *ConvertOptions) (*OperationResul
 	}
 	if len(header) != len(sqlitePlainHeader) || !bytes.Equal(header, sqlitePlainHeader) {
 		if sourceID.Size >= sqlCipherPageSize {
-			if err := testEncryptedOnPrivateCopy(absDB, opts.NewDBKey); err == nil {
+			probeErr := testEncryptedOnPrivateCopy(absDB, opts.NewDBKey)
+			if probeErr == nil {
 				return &OperationResult{
 					Operation:        OpConvert,
 					DBPath:           absDB,
 					AlreadyEncrypted: true,
 				}, ErrDatabaseAlreadyEncrypted
 			}
+			if errors.Is(probeErr, ErrDatabaseInsufficientSpace) ||
+				errors.Is(probeErr, os.ErrPermission) ||
+				strings.Contains(probeErr.Error(), "changed concurrently") ||
+				strings.Contains(probeErr.Error(), "prepare temp directory") {
+				return nil, sanitizeKeyError(probeErr, allKeys...)
+			}
+			return nil, sanitizeKeyError(fmt.Errorf("%w: %s is not a plain SQLite database and could not be verified as an already-encrypted BlazeLog database with BLAZELOG_DB_KEY (%w); file left untouched", ErrDatabaseUnrecognized, absDB, probeErr), allKeys...)
 		}
-		return nil, fmt.Errorf("%w: %s is not a plain SQLite database and could not be verified as an already-encrypted BlazeLog database with BLAZELOG_DB_KEY; file left untouched", ErrDatabaseUnrecognized, absDB)
+		return nil, fmt.Errorf("%w: %s is not a plain SQLite database and is smaller than a database page; file left untouched", ErrDatabaseUnrecognized, absDB)
 	}
 
 	if err := checkDiskSpaceRequirements(filepath.Dir(absDB), absBackup, absWorkBase, sourceBytes); err != nil {
@@ -2518,10 +2530,12 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 
 func verifySourceSetMatchesRecord(rec *OperationRecord) error {
 	dbDir := filepath.Dir(rec.DBPath)
+	recorded := make(map[string]bool, len(rec.SourceFiles))
 	for _, sf := range rec.SourceFiles {
 		if !isSafeBaseName(sf.Name) {
 			return fmt.Errorf("invalid source file name in operation record: %q", sf.Name)
 		}
+		recorded[sf.Name] = true
 		p := filepath.Join(dbDir, sf.Name)
 		if _, exists, err := statRegularOptional(p); err != nil {
 			return fmt.Errorf("stat source file %s: %w", p, err)
@@ -2534,6 +2548,16 @@ func verifySourceSetMatchesRecord(rec *OperationRecord) error {
 		}
 		if gotSize != sf.Size || gotSHA != sf.SHA256 {
 			return fmt.Errorf("source file %s changed since cold copy (expected %s, got %s); refusing to resume — use 'blazelog db rollback'", p, shortHash(sf.SHA256), shortHash(gotSHA))
+		}
+	}
+	// Reject any new sidecar (-wal, -shm, -journal) created after the cold copy.
+	for _, side := range sidecarPaths(rec.DBPath) {
+		if _, err := os.Lstat(side); err == nil {
+			if !recorded[filepath.Base(side)] {
+				return fmt.Errorf("unexpected sidecar %s appeared after cold copy; refusing to resume — use 'blazelog db rollback'", side)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stat sidecar %s: %w", side, err)
 		}
 	}
 	return nil
@@ -2687,6 +2711,15 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 		}
 		disjoint["db-dir"] = filepath.Dir(absDB)
 	}
+	baseTmp := tempBaseDir()
+	if strings.TrimSpace(opts.WorkDir) != "" {
+		absWork, err := filepath.Abs(opts.WorkDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve --work-dir: %w", err)
+		}
+		baseTmp = absWork
+		disjoint["work-dir"] = absWork
+	}
 	if err := validateDisjointDirs(disjoint); err != nil {
 		return nil, err
 	}
@@ -2711,7 +2744,6 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 			totalBackupBytes += uint64(fe.Size)
 		}
 	}
-	baseTmp := tempBaseDir()
 	if err := os.MkdirAll(baseTmp, 0o700); err != nil {
 		return nil, fmt.Errorf("prepare temp directory %s: %w", baseTmp, err)
 	}
@@ -2727,6 +2759,9 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 		return nil, fmt.Errorf("create rollback probe dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(probeDir) }()
+	if manifest.Operation == OpConvert {
+		warnOut(opts.Warnf, "using temporary directory %s to verify plaintext old generation during rollback; ensure it is on an encrypted filesystem", probeDir)
+	}
 	if err := restoreBackupSet(absBackup, probeDir, manifest, opts.BackupKey); err != nil {
 		return nil, sanitizeKeyError(fmt.Errorf("restore backup into verification probe: %w", err), allKeys...)
 	}
@@ -2775,15 +2810,23 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 			preSwapConfirmed := false
 			if activeErr == nil && activeRec.OpID == manifest.OpID {
 				switch activeRec.Step {
-				case StepLocked, StepColdCopyStarted:
-					preSwapConfirmed = true
 				case StepColdCopyVerified, StepTrialRestoreVerified:
 					if verifySourceSetMatchesRecord(activeRec) == nil {
 						preSwapConfirmed = true
 					}
-				case StepOriginalCheckpointStarted:
-					// Pre-swap failure during checkpoint: new encrypted generation was never swapped in.
-					preSwapConfirmed = true
+				case StepLocked, StepColdCopyStarted, StepOriginalCheckpointStarted:
+					// Inspect a private copy of the live source under the old engine to verify
+					// no new writes were committed after the interruption (e.g. by a process ignoring .dbop.json).
+					if copyDBPath, cleanupCopy, cerr := copyDBSetForReadOnlyCheck(absDB); cerr == nil {
+						if srcDB, closeSrc, oerr := openSourceDB(copyDBPath, manifest.Operation, opts.OldDBKey, false); oerr == nil {
+							curSnap, serr := computeLogicalSnapshot(ctx, srcDB)
+							closeErr := closeSrc()
+							if serr == nil && closeErr == nil && curSnap.LogicalDigest == oldSnap.LogicalDigest {
+								preSwapConfirmed = true
+							}
+						}
+						cleanupCopy()
+					}
 				case StepCheckpointVerified, StepExportStarted, StepExportDone, StepTargetVerified, StepSwapPrepared:
 					if verifyFileMatchesClean(absDB, activeRec.SourceCleanSHA256) == nil {
 						preSwapConfirmed = true

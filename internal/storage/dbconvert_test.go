@@ -1230,6 +1230,93 @@ func TestDBRollback_BeforeWritesAfterWritesAndPreSwap(t *testing.T) {
 		if preRB.TableCounts["users"] != 3 {
 			t.Fatalf("expected 3 users in pre-swap rollback, got %d", preRB.TableCounts["users"])
 		}
+
+		// If an external process committed a new write to pDB during the Step 5 interruption,
+		// rollback MUST refuse without --accept-data-loss (never silently drop new writes)!
+		extDB, err := sql.Open("sqlite3", "file:"+pDB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := extDB.ExecContext(ctx,
+			"INSERT INTO users (id, username, email, password_hash, role, created_at, updated_at) VALUES ('u-ext-step5', 'ext_step5', 'ext5@synthetic.test', 'h', 'viewer', '2026-12-26T12:00:00Z', '2026-12-26T12:00:00Z')",
+		); err != nil {
+			_ = extDB.Close()
+			t.Fatal(err)
+		}
+		_ = extDB.Close()
+
+		if _, err := RollbackDatabase(ctx, &RollbackOptions{
+			BackupDir: pBkp,
+			TargetDir: filepath.Join(pRoot, "rb-step5-must-fail"),
+			DBPath:    pDB,
+			BackupKey: []byte(testBackupKey),
+			MasterKey: []byte(testMasterKey),
+		}); err == nil {
+			t.Fatal("expected Step 5 rollback to refuse after external write without --accept-data-loss")
+		}
+		if _, err := RollbackDatabase(ctx, &RollbackOptions{
+			BackupDir:      pBkp,
+			TargetDir:      filepath.Join(pRoot, "rb-step5-accepted"),
+			DBPath:         pDB,
+			WorkDir:        filepath.Join(pRoot, "rb-work"),
+			BackupKey:      []byte(testBackupKey),
+			MasterKey:      []byte(testMasterKey),
+			AcceptDataLoss: true,
+		}); err != nil {
+			t.Fatalf("expected Step 5 rollback with --accept-data-loss to succeed, got %v", err)
+		}
+	})
+
+	// Regression test: new -wal sidecar appearing after cold copy must be detected by verifySourceSetMatchesRecord.
+	t.Run("new_wal_sidecar_after_cold_copy_refuses_resume_and_preswap_rollback", func(t *testing.T) {
+		wRoot := t.TempDir()
+		wDBDir := filepath.Join(wRoot, "db")
+		_ = os.MkdirAll(wDBDir, 0o700)
+		wDB := filepath.Join(wDBDir, "blazelog.db")
+		createRichPlainDB(t, wDB, len(migrations), false)
+		wBkp := filepath.Join(wRoot, "bkp")
+
+		errStop := errors.New("stop after cold copy")
+		_, err := ConvertDatabase(ctx, &ConvertOptions{
+			DBPath:    wDB,
+			BackupDir: wBkp,
+			WorkDir:   filepath.Join(wRoot, "work"),
+			NewDBKey:  []byte(testKeyV1),
+			BackupKey: []byte(testBackupKey),
+			MasterKey: []byte(testMasterKey),
+			hooks: &convertHooks{
+				afterStep: func(s DBOperationStep) error {
+					if s == StepColdCopyVerified {
+						return errStop
+					}
+					return nil
+				},
+			},
+		})
+		if !errors.Is(err, errStop) {
+			t.Fatalf("expected stop after cold copy, got %v", err)
+		}
+		// Simulate an external writer leaving a brand-new -wal sidecar not present at cold copy.
+		if err := os.WriteFile(wDB+"-wal", []byte("unexpected-new-wal"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ResumeDatabaseOperation(ctx, &ResumeOptions{
+			DBPath:    wDB,
+			NewDBKey:  []byte(testKeyV1),
+			BackupKey: []byte(testBackupKey),
+			MasterKey: []byte(testMasterKey),
+		}); err == nil || !strings.Contains(err.Error(), "unexpected sidecar") {
+			t.Fatalf("expected resume to reject newly appeared -wal sidecar, got %v", err)
+		}
+		if _, err := RollbackDatabase(ctx, &RollbackOptions{
+			BackupDir: wBkp,
+			TargetDir: filepath.Join(wRoot, "rb-wal-must-fail"),
+			DBPath:    wDB,
+			BackupKey: []byte(testBackupKey),
+			MasterKey: []byte(testMasterKey),
+		}); err == nil {
+			t.Fatal("expected rollback to reject newly appeared -wal sidecar without --accept-data-loss")
+		}
 	})
 
 	// Now perform a new write on the converted DB: simple rollback MUST refuse, explicit --accept-data-loss succeeds.

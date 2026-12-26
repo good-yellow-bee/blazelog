@@ -311,6 +311,7 @@ func newServerDBRollbackCmd() *cobra.Command {
 		backupDir              string
 		targetDir              string
 		dbPath                 string
+		workDir                string
 		acceptDataLoss         bool
 		unencryptedBackup      bool
 		allowExistingFKOrphans bool
@@ -338,6 +339,7 @@ func newServerDBRollbackCmd() *cobra.Command {
 				BackupDir:              backupDir,
 				TargetDir:              targetDir,
 				DBPath:                 resolvedPath,
+				WorkDir:                workDir,
 				NewDBKey:               newKey,
 				OldDBKey:               oldKey,
 				BackupKey:              backupKey,
@@ -345,6 +347,9 @@ func newServerDBRollbackCmd() *cobra.Command {
 				AcceptDataLoss:         acceptDataLoss,
 				UnencryptedBackup:      unencryptedBackup,
 				AllowExistingFKOrphans: allowExistingFKOrphans,
+				Warnf: func(format string, a ...any) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: "+format+"\n", a...)
+				},
 			})
 			if err != nil {
 				return err
@@ -356,6 +361,7 @@ func newServerDBRollbackCmd() *cobra.Command {
 	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "verified cold backup directory (required)")
 	cmd.Flags().StringVar(&targetDir, "target-dir", "", "new or empty destination directory for the restored old generation (required)")
 	cmd.Flags().StringVar(&dbPath, "db", "", "path to active database to lock and check for post-conversion writes (defaults to server config unless --accept-data-loss)")
+	cmd.Flags().StringVar(&workDir, "work-dir", "", "temporary directory for rollback verification probe (recommended: encrypted filesystem)")
 	cmd.Flags().BoolVar(&acceptDataLoss, "accept-data-loss", false, "explicitly accept potential loss of writes made after conversion")
 	cmd.Flags().BoolVar(&unencryptedBackup, "unencrypted-backup", false, "accept an unencrypted cold backup directory")
 	cmd.Flags().BoolVar(&allowExistingFKOrphans, "allow-existing-fk-orphans", false, "allow pre-existing BlazeLog foreign key orphan rows during verification")
