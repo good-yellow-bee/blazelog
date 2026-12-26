@@ -41,9 +41,8 @@ type Collector struct {
 	source     SourceConfig
 	tailer     *tailer.MultiTailer
 	joiner     *joiner
-	entries    chan *models.LogEntry
-	labels     map[string]string
-	lineNumber int64
+	entries chan *models.LogEntry
+	labels  map[string]string
 
 	badTime  bool // a wrong timestamp_format has been logged
 	unparsed atomic.Uint64
@@ -178,8 +177,6 @@ func (c *Collector) send(ctx context.Context, done []joined) bool {
 
 		entry := d.entry
 		entry.Source = c.source.Name
-		c.lineNumber++
-		entry.LineNumber = c.lineNumber
 		for k, v := range c.labels {
 			entry.SetLabel(k, v)
 		}
