@@ -119,6 +119,13 @@ func (s *Store) Files(source, pattern string) (files []Position, known bool) {
 	return append([]Position(nil), saved...), known
 }
 
+// Unsaved reports whether the store holds changes that have not been written to disk.
+func (s *Store) Unsaved() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unsaved
+}
+
 // Begin registers a source on its first start, with the positions reading starts from.
 // Paths without a file that can be read are noted by positions without File.Head.
 func (s *Store) Begin(source, pattern string, start []Position) error {

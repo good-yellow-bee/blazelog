@@ -239,9 +239,12 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 		r.watchRotation(path)
 	}
 	if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), found...); err != nil {
-		return err
+		r.report("positions", err)
 	}
-	return r.opts.Positions.Forget(r.opts.Source, r.mt.key(), gone...)
+	if err := r.opts.Positions.Forget(r.opts.Source, r.mt.key(), gone...); err != nil {
+		r.report("positions", err)
+	}
+	return nil
 }
 
 // bind finds the files that hold the contents of saved positions.
