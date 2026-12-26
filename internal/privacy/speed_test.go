@@ -32,7 +32,7 @@ func BenchmarkBrackets(b *testing.B) {
 	m := Default()
 	for name, text := range map[string]string{
 		"personal":  "a=1 city" + strings.Repeat("[city]", 2500),
-		"secret":    "password" + strings.Repeat("[password]", 1500),
+		"secret":    "a=1 pwd" + strings.Repeat("[pwd]", 3000),
 		"mixed":     "a=1 " + strings.Repeat("city[x]", 2100),
 		"ordinary":  `[2026-12-22T10:00:00+00:00] main.ERROR: {"city":"x","password":"y","token_count":3} customer_id[1]=2 sessions: 4`,
 		"manywords": strings.Repeat("the keys of the city order of passes ", 400),
