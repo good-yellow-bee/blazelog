@@ -90,6 +90,9 @@ if [ ! -f certs/ca/ca.key ]; then
 fi
 
 # 1. Secrets
+# No CA yet: most likely a first install, also when .env was written by hand.
+first_install=false
+[ -f certs/ca/ca.key ] || first_install=true
 umask 077
 new_env=true
 env_file=$(mktemp .env.XXXXXX) # replaces .env only when it is complete
@@ -114,7 +117,7 @@ add_secret BLAZELOG_DB_KEY 32
 add_secret BLAZELOG_JWT_SECRET 32
 add_secret BLAZELOG_CSRF_SECRET 32
 add_secret CLICKHOUSE_PASSWORD 24
-if $new_env; then
+if $new_env || $first_install; then
     add_secret BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD 24
 fi
 mv "$env_file" .env
@@ -147,6 +150,6 @@ in_server_image '
 
 echo
 echo "Ready. Next: docker compose up -d --build --wait"
-if $new_env; then
-    echo "Sign in as admin with BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD from .env"
+if $new_env || $first_install; then
+    echo "On a new database, sign in as admin with BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD from .env"
 fi
