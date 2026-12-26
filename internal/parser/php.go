@@ -143,7 +143,8 @@ func (p *phpParser) continuesMessage(first, line string) bool {
 	if open == nil || next == nil || open[2] != next[2] || !strings.Contains(open[3], "PHP message: ") {
 		return false
 	}
-	if fpmStart.MatchString(next[3]) || recordStart.MatchString(next[3]) {
+	// A message of PHP itself can come without the level in front.
+	if fpmStart.MatchString(next[3]) || recordStart.MatchString(next[3]) || strings.HasPrefix(next[3], "PHP message: PHP ") {
 		return false
 	}
 	began, err := time.Parse(phpTimeFormat, open[1])
