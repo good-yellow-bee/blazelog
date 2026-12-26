@@ -370,7 +370,7 @@ sudo sh -c 'set -a; . /etc/blazelog/server.env
 
 | Metric | Meaning |
 |--------|---------|
-| `blazelog_http_requests_total{method,path,status}` | HTTP requests |
+| `blazelog_http_requests_total{method,path,status}` | HTTP requests; `path` is the route or `unmatched`, a non-standard `method` is `other` |
 | `blazelog_http_request_duration_seconds{method,path}` | Their duration |
 | `blazelog_http_requests_in_flight` | HTTP requests being answered |
 | `blazelog_grpc_streams_active` | Open log streams of agents, one for each project of an agent |
