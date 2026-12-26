@@ -40,10 +40,6 @@ func generateCert(caDir, name, outputDir string, validDays int, hosts []string, 
 		return fmt.Errorf("load CA: %w", err)
 	}
 
-	if !caCert.NotAfter.After(time.Now()) {
-		return fmt.Errorf("CA certificate expired on %s", caCert.NotAfter.Format(time.DateOnly))
-	}
-
 	// Generate key pair
 	privateKey, err := rsa.GenerateKey(rand.Reader, KeySize)
 	if err != nil {
@@ -70,6 +66,9 @@ func generateCert(caDir, name, outputDir string, validDays int, hosts []string, 
 	// A certificate is of no use after its CA ends.
 	if template.NotAfter.After(caCert.NotAfter) {
 		template.NotAfter = caCert.NotAfter
+	}
+	if !template.NotAfter.After(template.NotBefore) {
+		return fmt.Errorf("CA certificate expired on %s", caCert.NotAfter.Format(time.DateOnly))
 	}
 
 	// Set extended key usage based on cert type

@@ -19,17 +19,25 @@ func TestExportReportsFailedWrite(t *testing.T) {
 }
 
 func TestEndOfDayWhenTheClockChanges(t *testing.T) {
-	zone, err := time.LoadLocation("Europe/Warsaw")
-	if err != nil {
-		t.Skip(err)
-	}
 	local := time.Local
-	time.Local = zone
 	t.Cleanup(func() { time.Local = local })
-	for _, day := range []string{"2026-03-29", "2026-10-25"} {
-		end, err := ParseDateFlagEndOfDay(day)
-		if err != nil || end.Format("2006-01-02 15:04:05.999999999") != day+" 23:59:59.999999999" {
-			t.Errorf("%s ends at %s, %v", day, end, err)
+	for _, c := range []struct{ zone, day, next string }{
+		{"Europe/Warsaw", "2026-03-29", "2026-03-30"},
+		{"Europe/Warsaw", "2026-10-25", "2026-10-26"},
+		{"America/Santiago", "2026-09-05", "2026-09-06"}, // midnight is skipped
+		{"America/Santiago", "2026-04-04", "2026-04-05"}, // the hour before midnight is repeated
+	} {
+		zone, err := time.LoadLocation(c.zone)
+		if err != nil {
+			t.Skip(err)
+		}
+		time.Local = zone
+		end, err := ParseDateFlagEndOfDay(c.day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, after := end.Format("2006-01-02"), end.Add(time.Nanosecond).Format("2006-01-02"); got != c.day || after != c.next {
+			t.Errorf("%s %s ends at %s", c.zone, c.day, end)
 		}
 	}
 }
