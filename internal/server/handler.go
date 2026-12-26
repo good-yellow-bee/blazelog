@@ -254,25 +254,28 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 	idleTimer := time.NewTimer(streamIdleTimeout)
 	defer idleTimer.Stop()
 
-	recvCh := make(chan *blazelogv1.LogBatch, 1)
-	errCh := make(chan error, 1)
+	type recvEvent struct {
+		batch *blazelogv1.LogBatch
+		err   error
+	}
+	recvCh := make(chan recvEvent, 1)
 
 	// Receive goroutine - blocks on stream.Recv() which unblocks when:
 	// 1. Client sends data (normal flow)
 	// 2. Client closes stream (returns io.EOF)
 	// 3. Server returns from StreamLogs (gRPC framework cancels stream context)
-	// On idle timeout, returning from this function triggers gRPC cleanup
-	// which cancels the stream context and unblocks stream.Recv().
+	// Batches and the terminal error travel on the same channel so EOF cannot
+	// overtake the last received batch.
 	go func() {
 		for {
 			batch, err := stream.Recv()
-			if err != nil {
-				errCh <- err
+			ev := recvEvent{batch: batch, err: err}
+			select {
+			case recvCh <- ev:
+			case <-ctx.Done():
 				return
 			}
-			select {
-			case recvCh <- batch:
-			case <-ctx.Done():
+			if err != nil {
 				return
 			}
 		}
@@ -289,16 +292,33 @@ func (h *Handler) StreamLogs(stream grpc.BidiStreamingServer[blazelogv1.LogBatch
 		case err := <-ackErr:
 			return err
 
-		case err := <-errCh:
-			if errors.Is(err, io.EOF) {
-				if h.verbose {
-					log.Printf("stream closed by client")
+		case ev := <-recvCh:
+			if ev.err != nil {
+				if errors.Is(ev.err, io.EOF) {
+					if h.verbose {
+						log.Printf("stream closed by client")
+					}
+					close(received)
+					select {
+					case <-acksDone:
+						select {
+						case err := <-ackErr:
+							return err
+						default:
+							return nil
+						}
+					case <-idleTimer.C:
+						return status.Error(codes.DeadlineExceeded, "stream idle timeout")
+					case <-h.stopCh:
+						return errShuttingDown
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
-				return nil
+				return ev.err
 			}
-			return err
 
-		case batch := <-recvCh:
+			batch := ev.batch
 			// Reset idle timer
 			if !idleTimer.Stop() {
 				select {
@@ -352,11 +372,17 @@ func failed(err error) <-chan error {
 // sendResults answers the received batches in order, as their results come in.
 func (h *Handler) sendResults(ctx context.Context, stream grpc.BidiStreamingServer[blazelogv1.LogBatch, blazelogv1.StreamResponse], received <-chan receivedBatch) error {
 	for {
-		var batch receivedBatch
+		var (
+			batch receivedBatch
+			ok    bool
+		)
 		select {
 		case <-ctx.Done():
 			return nil
-		case batch = <-received:
+		case batch, ok = <-received:
+			if !ok {
+				return nil
+			}
 		}
 
 		var err error
