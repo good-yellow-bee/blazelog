@@ -471,7 +471,7 @@ func applyBuiltinRules(text string) string {
 		})
 	}
 	// The rest of a value that begins with "[secret]".
-	if fieldSep && strings.Contains(text, Secret) {
+	if fieldSep && mayBeGlued(text) {
 		text = reGluedSecret.ReplaceAllStringFunc(text, maskGlued)
 	}
 	// Last: an address glued to the next word would take the name of a header with it.
@@ -1146,6 +1146,21 @@ func maskEmails(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// mayBeGlued reports a "[secret]" with something behind it that reGluedSecret would take and
+// maskGlued not keep. The search is not cheap.
+func mayBeGlued(text string) bool {
+	for {
+		i := strings.Index(text, Secret)
+		if i < 0 {
+			return false
+		}
+		text = text[i+len(Secret):]
+		if text != "" && !isSpaceByte(text[0]) && strings.IndexByte("&,;\"'}<>\\|)]", text[0]) < 0 {
+			return true
+		}
+	}
 }
 
 // maskGlued drops what follows "[secret]" at once, unless it is punctuation alone or begins
