@@ -1204,7 +1204,6 @@ func (r *reader) returned(s *stream) bool {
 		}
 		if (s.at == p.Path || isRotated(r.target(p.Path), s.at)) && (p.Offset > int64(p.File.HeadLen) || sameInode(s, p)) && r.hasContent(s.f, p) && s.skipTo(p.Offset) == nil {
 			s.path, s.id, s.hasID = p.Path, p.File, true
-			s.continued = len(s.tail) > 0 && s.tail[len(s.tail)-1] != '\n'
 			r.addStream(s)
 			r.replaced = slices.DeleteFunc(r.replaced, func(c *replacedContent) bool { return c.mark.File == p.File })
 			if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), p.File); err != nil {
@@ -1244,7 +1243,6 @@ func (r *reader) continued(s *stream) *stream {
 			if err := old.skipTo(c.mark.Offset); err != nil {
 				return nil
 			}
-			old.continued = len(old.tail) > 0 && old.tail[len(old.tail)-1] != '\n'
 		}
 		old.moveTo(s)
 		r.replaced = slices.Delete(r.replaced, i, i+1)
@@ -1496,7 +1494,8 @@ func (r *reader) flush(s *stream) bool {
 	if s.hasPartial() && !r.sendText(s, s.read, s.tail, true) {
 		return false
 	}
-	return r.opts.QuietAfter == 0 || (!s.unquiet && !s.continued) || r.sendQuiet(s, true)
+	// Without an identity nothing was sent, so there is nothing to retire.
+	return r.opts.QuietAfter == 0 || !s.hasID || (!s.unquiet && !s.continued) || r.sendQuiet(s, true)
 }
 
 // replace handles a file whose content was exchanged in place, as copytruncate does, or
