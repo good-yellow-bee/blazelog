@@ -221,10 +221,10 @@ func (r *reader) markInitialCopies() {
 			continue
 		}
 		for _, o := range r.streams {
-			if o == s || o.f == nil || o.isCopy() || !isRotated(r.target(o.path), s.at) || s.info.Size() > o.info.Size() {
+			if o == s || o.f == nil || o.isCopy() || filepath.Dir(s.at) != filepath.Dir(r.target(o.path)) || !isRotated(r.target(o.path), s.at) || s.info.Size() > o.info.Size() {
 				continue
 			}
-			if !sameStart(o.f, s.f) || !r.sameEnd(s, o) {
+			if !sameStart(o.f, s.f) || !r.sameEnd(s, o) || !samePrefix(s.f, o.f, s.info.Size()) {
 				continue
 			}
 			head := make([]byte, min(s.info.Size(), headMax))
@@ -240,14 +240,38 @@ func (r *reader) markInitialCopies() {
 	}
 }
 
+// samePrefix reports whether the first size bytes of a and b are identical.
+func samePrefix(a, b *os.File, size int64) bool {
+	const bufSize = 32 * 1024
+	bufA, bufB := make([]byte, bufSize), make([]byte, bufSize)
+	for off := int64(0); off < size; {
+		n := int(min(int64(bufSize), size-off))
+		if _, err := a.ReadAt(bufA[:n], off); err != nil {
+			return false
+		}
+		if _, err := b.ReadAt(bufB[:n], off); err != nil {
+			return false
+		}
+		if !bytes.Equal(bufA[:n], bufB[:n]) {
+			return false
+		}
+		off += int64(n)
+	}
+	return true
+}
+
 // resume finds the files read before a restart, wherever they are now.
 func (r *reader) resume(saved []position.Position, matched []file) error {
 	sort.SliceStable(saved, func(i, j int) bool { return saved[i].Seen.Before(saved[j].Seen) })
 	newest := make(map[string]*position.Position)
+	now := time.Now()
 	for i := range saved {
 		p := &saved[i]
 		r.countGeneration(p.File)
-		newest[p.Path], r.since = p, p.Seen
+		newest[p.Path] = p
+		if p.File.HeadLen > 0 || !p.Seen.After(now) || r.since.IsZero() {
+			r.since = p.Seen
+		}
 		if p.File.HeadLen == 0 && p.Offset > 0 {
 			r.skip[p.Path] = *p
 		}
@@ -554,7 +578,7 @@ func (r *reader) glob(pattern string) []string {
 
 func hasMeta(path string) bool { return strings.ContainsAny(path, `*?[\`) }
 
-// staticRoot returns the canonical directory prefix of pattern before any glob metacharacter.
+// staticRoot returns the canonical absolute directory prefix of pattern before any glob metacharacter.
 func staticRoot(pattern string) string {
 	dir := filepath.Dir(pattern)
 	for hasMeta(dir) {
@@ -563,6 +587,9 @@ func staticRoot(pattern string) string {
 			return ""
 		}
 		dir = parent
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
 	}
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		return resolved
@@ -577,6 +604,9 @@ func (r *reader) warnOutsideRoot(path, root string) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return
+	}
+	if abs, err := filepath.Abs(resolved); err == nil {
+		resolved = abs
 	}
 	rel, err := filepath.Rel(root, resolved)
 	if err != nil || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
