@@ -83,6 +83,9 @@ var (
 	reEmailEnd     = regexp.MustCompile(`\[email\][\p{L}\p{M}\p{N}_-]*(?:\.[\p{L}\p{M}\p{N}_-]+)*`)
 	reEmailStart   = regexp.MustCompile(`[\p{L}\p{M}\p{N}_.+-]*[\p{L}\p{M}]\[email\]`)
 
+	// What every form field of the later personal pass holds; that search is not cheap.
+	reFormLabel = regexp.MustCompile(`(?i)[\w\]]\[(?:address|phone|order)\]`)
+
 	reFormIndexes = regexp.MustCompile(`^(?:\[\w*\]){1,9}`)
 
 	// 4. user:pass@ in URL
@@ -429,12 +432,12 @@ func applyBuiltinRules(text string) string {
 
 	// Secret fields the first pass cannot read. After all other rules, so that no value is
 	// cut before one of them has seen it whole.
-	if fieldSep && (strings.IndexByte(text, '\n') >= 0 || strings.IndexByte(text, ']') >= 0) && maybeSecretField(text) {
+	if fieldSep && mayMatchLateSecret(text) && maybeSecretField(text) {
 		text = maskSecretFields(text, &lateSecrets, true)
 	}
 
 	// Fields of a form, billing[phone], that rule 14 takes for labels like "[phone]:".
-	if fieldSep && strings.IndexByte(text, ']') >= 0 && maybePersonalField(text) {
+	if fieldSep && reFormLabel.MatchString(text) && maybePersonalField(text) {
 		text = maskPersonalFields(text, true)
 	}
 
@@ -733,6 +736,17 @@ func maskPrintRSecrets(text string) string {
 }
 
 // --- Rule 5b: Generic secret fields ---
+
+// mayMatchLateSecret reports what every match of lateSecrets holds: a line break, or a
+// bracket before a quote. A marker alone has neither, and the search is not cheap.
+func mayMatchLateSecret(text string) bool {
+	for _, part := range []string{"\n", `]"`, `]'`, `]\"`, `]\'`} {
+		if strings.Contains(text, part) {
+			return true
+		}
+	}
+	return false
+}
 
 // late is the pass for lateSecrets: none of its matches is a label like "[session]:", and
 // a value on another line is taken only if quoted.
