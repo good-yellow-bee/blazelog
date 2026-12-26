@@ -1293,7 +1293,10 @@ func TestStream_SendsLaterBatchOfTheSameSecond(t *testing.T) {
 		defer cancel()
 		began := time.Now()
 		table := storagetest.Entries{{ID: "00000000-0000-4000-8000-00000000000b", Timestamp: began}}
-		late := &storage.LogRecord{ID: "00000000-0000-4000-8000-00000000000a", Timestamp: began}
+		late := []*storage.LogRecord{
+			{ID: "00000000-0000-4000-8000-00000000000a", Timestamp: began},
+			{ID: "00000000-0000-4000-8000-00000000000c", Timestamp: began.Add(-20 * time.Second)}, // in reach of a 30 s flush interval
+		}
 		store, repo := newMockLogStorage()
 		repo.queryFunc = func(filter *storage.LogFilter) []*storage.LogRecord {
 			if !filter.SkipTotal {
@@ -1303,19 +1306,19 @@ func TestStream_SendsLaterBatchOfTheSameSecond(t *testing.T) {
 				t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
 			}
 			if len(table) == 1 && time.Since(began) > 5*time.Second {
-				table = append(table, late)
+				table = append(table, late...)
 			}
 			return table.Page(filter).Entries
 		}
 		rec := httptest.NewRecorder()
-		NewHandlerWithStorageAndConfig(store, nil, HandlerConfig{}).Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
+		NewHandlerWithStorageAndConfig(store, nil, HandlerConfig{LogFlushInterval: 30 * time.Second}).Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
 
 		for _, entry := range table {
 			if got := strings.Count(rec.Body.String(), entry.ID); got != 1 {
 				t.Errorf("entry %s was sent %d times, want 1", entry.ID, got)
 			}
 		}
-		if len(table) != 2 {
+		if len(table) != 3 {
 			t.Error("the second batch was never stored")
 		}
 	})

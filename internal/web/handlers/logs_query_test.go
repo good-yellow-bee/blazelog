@@ -299,7 +299,7 @@ func serveStream(t *testing.T, logs storage.LogStorage, w http.ResponseWriter, r
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(r.Context(), SessionContextKey, sess)
-	(&Handler{logStorage: logs, sessions: sessions}).StreamLogs(w, r.WithContext(ctx))
+	(&Handler{logStorage: logs, sessions: sessions, logFlushInterval: 30 * time.Second}).StreamLogs(w, r.WithContext(ctx))
 }
 
 func TestZeroRange(t *testing.T) {
@@ -317,7 +317,10 @@ func TestStreamLogs_SendsLaterBatchOfTheSameSecond(t *testing.T) {
 		defer cancel()
 		began := time.Now()
 		table := storagetest.Entries{{ID: "00000000-0000-4000-8000-00000000000b", Timestamp: began}}
-		late := &storage.LogRecord{ID: "00000000-0000-4000-8000-00000000000a", Timestamp: began}
+		late := []*storage.LogRecord{
+			{ID: "00000000-0000-4000-8000-00000000000a", Timestamp: began},
+			{ID: "00000000-0000-4000-8000-00000000000c", Timestamp: began.Add(-20 * time.Second)}, // in reach of a 30 s flush interval
+		}
 		store := &queryLogStorage{query: func(filter *storage.LogFilter) []*storage.LogRecord {
 			if !filter.SkipTotal {
 				t.Error("stream requested a total")
@@ -326,7 +329,7 @@ func TestStreamLogs_SendsLaterBatchOfTheSameSecond(t *testing.T) {
 				t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
 			}
 			if len(table) == 1 && time.Since(began) > 5*time.Second {
-				table = append(table, late)
+				table = append(table, late...)
 			}
 			return table.Page(filter).Entries
 		}}
@@ -338,7 +341,7 @@ func TestStreamLogs_SendsLaterBatchOfTheSameSecond(t *testing.T) {
 				t.Errorf("entry %s was sent %d times, want 1", entry.ID, got)
 			}
 		}
-		if len(table) != 2 {
+		if len(table) != 3 {
 			t.Error("the second batch was never stored")
 		}
 	})

@@ -653,8 +653,12 @@ func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where claus
 }
 
 func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause, order string, limit, offset int, skip map[LogKey]struct{}, retry bool) ([]*LogRecord, bool, error) {
-	query := fmt.Sprintf("SELECT timestamp, id FROM logs%s%s ORDER BY %s LIMIT %d OFFSET %d",
-		prewhere.sql("PREWHERE"), where.sql("WHERE"), order, limit+1+len(skip), max(offset, 0))
+	distinct := ""
+	if skip != nil { // a skipped entry that is stored twice must not take the place of another
+		distinct = " LIMIT 1 BY timestamp, id"
+	}
+	query := fmt.Sprintf("SELECT timestamp, id FROM logs%s%s ORDER BY %s%s LIMIT %d OFFSET %d",
+		prewhere.sql("PREWHERE"), where.sql("WHERE"), order, distinct, limit+1+len(skip), max(offset, 0))
 
 	var keys []LogKey
 	var tuples []string

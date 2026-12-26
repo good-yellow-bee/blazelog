@@ -169,14 +169,17 @@ type LogKey struct {
 
 // Compare orders keys as ClickHouse does, which sorts UUIDs by their second half first.
 func (k LogKey) Compare(other LogKey) int {
-	return cmp.Or(cmp.Compare(k.Millis, other.Millis), strings.Compare(uuidOrder(k.ID), uuidOrder(other.ID)))
+	first, second := uuidHalves(k.ID)
+	otherFirst, otherSecond := uuidHalves(other.ID)
+	return cmp.Or(cmp.Compare(k.Millis, other.Millis), strings.Compare(second, otherSecond), strings.Compare(first, otherFirst))
 }
 
-func uuidOrder(id string) string {
-	if len(id) != 36 {
-		return id
+func uuidHalves(id string) (first, second string) {
+	const half = len("00000000-0000-0000")
+	if len(id) <= half {
+		return id, ""
 	}
-	return id[19:] + id[:18]
+	return id[:half], id[half:]
 }
 
 // LogFilter defines query parameters for log retrieval.
@@ -206,7 +209,7 @@ type LogFilter struct {
 	// After keeps only entries that follow this position in (timestamp, id) order.
 	After *LogPosition
 
-	// Skip leaves these entries out before the page is cut.
+	// Skip leaves these entries out before the page is cut; the total still counts them.
 	Skip map[LogKey]struct{}
 
 	// Pagination.

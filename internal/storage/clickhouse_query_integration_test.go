@@ -402,3 +402,26 @@ func TestLogTail_SendsEachEntryOnce_Integration(t *testing.T) {
 	}
 	assertEachOnce(t, want, got)
 }
+
+func TestLogTail_AdvancesPastRepeatedRows_Integration(t *testing.T) {
+	store, cleanup := setupClickHouseTest(t)
+	defer cleanup()
+
+	second := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	want := insertAt(t, store, slices.Repeat([]time.Time{second}, 300)...)
+	if err := store.Logs().(*clickhouseLogRepo).insert(t.Context(), want); err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, insertAt(t, store, second.Add(time.Second))...)
+
+	tail := NewLogTail(second.Add(-time.Minute), 0)
+	var got []*LogRecord
+	for range 6 {
+		entries, _, err := tail.Next(t.Context(), store.Logs(), LogFilter{Limit: 100, SkipTotal: true, OrderBy: "timestamp"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, entries...)
+	}
+	assertEachOnce(t, want, got)
+}

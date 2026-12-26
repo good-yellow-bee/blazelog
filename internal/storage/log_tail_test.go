@@ -123,3 +123,19 @@ func TestLogTail_LooksBackFurtherWithLongerFlushInterval(t *testing.T) {
 		}
 	})
 }
+
+func TestLogTail_KeepsPlaceWithinMillisecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := &tailRepo{}
+		began := time.Now()
+		tail := storage.NewLogTail(began.Add(-time.Second), 4999500*time.Microsecond)
+		got := make(map[string]int)
+		repo.store("busy", began, 5200)
+		repo.store("busy", began.Add(10*time.Second), 1)
+		time.Sleep(20 * time.Second)
+		for range 15 {
+			tick(t, tail, repo, got)
+		}
+		assertSentOnce(t, repo.table, got)
+	})
+}

@@ -53,26 +53,22 @@ func (t *LogTail) Next(ctx context.Context, logs LogRepository, filter LogFilter
 		return nil, false, err
 	}
 
-	entries := make([]*LogRecord, 0, len(result.Entries))
 	for _, entry := range result.Entries {
 		key := LogKey{entry.Timestamp.UnixMilli(), entry.ID}
-		if _, ok := t.sent[key]; ok {
-			continue // stored twice
-		}
 		t.sent[key] = struct{}{}
 		t.newest = max(t.newest, key.Millis)
-		entries = append(entries, entry)
 	}
 	t.forget()
-	return entries, result.HasMore, nil
+	return result.Entries, result.HasMore, nil
 }
 
 // forget moves the look-back forward and drops the entries that fall out of it.
 func (t *LogTail) forget() {
-	oldest := time.UnixMilli(t.newest).Add(-t.lookBack)
-	if oldest.After(t.after.Timestamp) {
-		t.after = LogPosition{Timestamp: oldest}
-		maps.DeleteFunc(t.sent, func(key LogKey, _ struct{}) bool { return key.Millis < oldest.UnixMilli() })
+	// In milliseconds, as in ClickHouse: within one, the ID in after still counts.
+	oldest := t.newest - t.lookBack.Milliseconds()
+	if oldest > t.after.Timestamp.UnixMilli() {
+		t.after = LogPosition{Timestamp: time.UnixMilli(oldest)}
+		maps.DeleteFunc(t.sent, func(key LogKey, _ struct{}) bool { return key.Millis < oldest })
 	}
 	if excess := len(t.sent) - maxTailSent; excess > 0 {
 		keys := slices.SortedFunc(maps.Keys(t.sent), LogKey.Compare)
