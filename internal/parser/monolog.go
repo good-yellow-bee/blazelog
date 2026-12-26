@@ -505,7 +505,7 @@ func (p *monologParser) Type() models.LogType { return p.logType }
 // CanParse returns true if the line looks like a line written by Monolog.
 func (p *monologParser) CanParse(line string) bool {
 	if strings.HasPrefix(line, "{") {
-		return monologStart.MatchString(line) && strings.Contains(line, `"level_name":`)
+		return monologStart.MatchString(line) && strings.Contains(line, `"level_name":`) || isJSONRecord(line)
 	}
 	return monologRegex.MatchString(line)
 }

@@ -33,6 +33,8 @@ var (
 	// fpmStart matches what a PHP-FPM worker writes, which has no time. Only its known texts
 	// count, so a line of a message such as "ERROR: x" does not split it.
 	fpmStart = regexp.MustCompile(`^(?:DEBUG|NOTICE|WARNING|ERROR|ALERT): (?:(?:pid \d+, )?\S+\(\), line \d+: +)?(?:PHP message: |Access to the script |\[pool |failed to |unable to )`)
+	// fpmBare is a diagnostic of PHP itself without the level of PHP-FPM; stack trace lines are not.
+	fpmBare  = regexp.MustCompile(`^PHP message: PHP (?:(?:Recoverable |Catchable )?[Ff]atal error|Parse error|Warning|Notice|Deprecated|Strict Standards): `)
 	fpmPool  = regexp.MustCompile(`^\[pool ([^\]]+)\] (.*)$`)
 	fpmChild = regexp.MustCompile(`^child \d+ said into std(?:out|err): "(.*?)"?(?:, pipe is closed)?$`)
 	// fpmWorker matches a line of a worker that PHP-FPM wrapped (decorate_workers_output = yes).
@@ -144,7 +146,7 @@ func (p *phpParser) continuesMessage(first, line string) bool {
 		return false
 	}
 	// A message of PHP itself can come without the level in front.
-	if fpmStart.MatchString(next[3]) || recordStart.MatchString(next[3]) || strings.HasPrefix(next[3], "PHP message: PHP ") {
+	if fpmStart.MatchString(next[3]) || recordStart.MatchString(next[3]) || fpmBare.MatchString(next[3]) {
 		return false
 	}
 	began, err := time.Parse(phpTimeFormat, open[1])

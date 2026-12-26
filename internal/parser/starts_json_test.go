@@ -17,6 +17,14 @@ func TestMonologJSONStartsAnEntryInAnyKeyOrder(t *testing.T) {
 	}
 }
 
+func TestAutoReadsMonologJSONInAnyKeyOrder(t *testing.T) {
+	line := `{"datetime":"2026-12-22T10:00:00+00:00","level_name":"ERROR","channel":"main","message":"boom"}`
+	entry, err := mustNew(t, "auto", nil).Parse(line)
+	if err != nil || entry.Message != "boom" {
+		t.Fatalf("entry %+v, error %v", entry, err)
+	}
+}
+
 func TestPHPMessageOfTheSameWorkerWithoutLevelStartsAnEntry(t *testing.T) {
 	p := mustNew(t, "php", nil).(MultiLineParser)
 	wrapped := func(text string) string {
@@ -26,7 +34,9 @@ func TestPHPMessageOfTheSameWorkerWithoutLevelStartsAnEntry(t *testing.T) {
 	if !StartsEntry(p, first, wrapped("PHP message: PHP Fatal error:  second")) {
 		t.Error("the second message joined the first")
 	}
-	if StartsEntry(p, first, wrapped("PHP message: and more of the first")) {
-		t.Error("a continuation began an entry")
+	for _, more := range []string{"and more of the first", "PHP Stack trace:", "PHP   1. {main}() /var/www/a.php:0"} {
+		if StartsEntry(p, first, wrapped("PHP message: "+more)) {
+			t.Errorf("%q began an entry", more)
+		}
 	}
 }
