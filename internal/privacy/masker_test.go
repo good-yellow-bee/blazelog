@@ -473,6 +473,9 @@ func TestLinearTimeOnHostileInputs(t *testing.T) {
 		"a=1 " + strings.Repeat("?", 16000) + "= ",
 		"a=1 city" + strings.Repeat("[city]", 800),
 		strings.Repeat("password=x ", 1500),
+		"password" + strings.Repeat("[a]", 4000),
+		strings.Repeat("\"password\"\n", 1500),
+		strings.Repeat("password_hash(a\n#", 1000),
 	}
 	for i, in := range inputs {
 		start := time.Now()

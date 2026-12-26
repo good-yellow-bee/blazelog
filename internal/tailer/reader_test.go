@@ -326,7 +326,9 @@ func TestLongAndUnfinishedLines(t *testing.T) {
 	}
 	l.expectText("short")
 	started := time.Now()
-	l.expectText("unfinished")
+	if line, _ := l.next(5 * time.Second); line.Text != "unfinished" || !line.Partial {
+		t.Errorf("want the unfinished line marked, got %+v", line)
+	}
 	if waited := time.Since(started); waited < 100*time.Millisecond {
 		t.Errorf("unfinished line came after %v", waited)
 	}

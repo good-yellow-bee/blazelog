@@ -23,6 +23,8 @@ type Line struct {
 	Cut int64
 	// Position is where reading goes on after this line.
 	Position position.Position
+	// Partial marks a line sent before its end: the next one of the file continues it.
+	Partial bool
 	// Quiet marks that nothing was added to the file for Options.QuietAfter. It has no text.
 	Quiet bool
 }
