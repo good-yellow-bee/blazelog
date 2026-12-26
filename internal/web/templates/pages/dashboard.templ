@@ -335,9 +335,11 @@ templ DashboardScript(isAdmin bool, hasInitialStats bool, cspNonce string) {
 				const sequence = ++this.loadSequence;
 				const range = this.timeRange;
 				this.loading = true;
+				const controller = new AbortController();
+				const timeout = setTimeout(() => controller.abort(), 35000);
 				let data;
 				try {
-					data = await (await request(`/dashboard/stats?range=${range}`)).json();
+					data = await (await request(`/dashboard/stats?range=${range}`, { signal: controller.signal })).json();
 					if (sequence !== this.loadSequence) return;
 					this.loadError = '';
 					this.staleData = false;
@@ -353,6 +355,7 @@ templ DashboardScript(isAdmin bool, hasInitialStats bool, cspNonce string) {
 					}
 					return;
 				} finally {
+					clearTimeout(timeout);
 					if (sequence === this.loadSequence) this.loading = false;
 				}
 				if (!{{ isAdmin }} && !data.total_logs) {
