@@ -25,6 +25,10 @@ type Line struct {
 	Position position.Position
 	// Partial marks a line sent before its end: the next one of the file continues it.
 	Partial bool
+	// Continued marks text following an earlier partial, including a late rotation copy.
+	Continued bool
+	// Retired marks the final Quiet event for this stream.
+	Retired bool
 	// Quiet marks that nothing was added to the file for Options.QuietAfter. It has no text.
 	Quiet bool
 }

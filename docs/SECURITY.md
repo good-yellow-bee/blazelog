@@ -34,6 +34,8 @@ Masking is on by default and covers the message, the raw text, the URI, all fiel
 
 In the agent's config you can add patterns of your own under `masking.patterns`, or turn masking off for one source with `masking: false`, see [Configuration](CONFIGURATION.md#agent). Both count for new entries only. Entries stored before stay as they are.
 
+If the agent restarts between two writes to the same line, it loses the masking context from the first part and may leave the continuation readable.
+
 ### Where data is kept
 
 | Place | Content | How long |

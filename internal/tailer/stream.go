@@ -41,10 +41,11 @@ type stream struct {
 	partial []byte // text after the last line end
 	cut     int64  // bytes of that text left out
 
-	seenSize int64
-	modTime  time.Time
-	lastData time.Time
-	unquiet  bool // lines were sent after the last Quiet line
+	seenSize  int64
+	modTime   time.Time
+	lastData  time.Time
+	continued bool
+	unquiet   bool // lines were sent after the last Quiet line
 
 	orphan   bool      // no configured path leads to the file anymore
 	linkTime time.Time // modification time when a path last led to it

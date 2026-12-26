@@ -108,10 +108,10 @@ func TestWhatCrossesIsHiddenInNestedValuesAndWithinTheLimit(t *testing.T) {
 	entry := &models.LogEntry{Raw: strings.Repeat("x ", MaxEntryBytes/2), Fields: map[string]any{
 		"meta": map[string]any{"list": []any{"quartz-owl done"}},
 	}}
-	if !hideCrossed(entry, []string{"x "}, false, 0) || len(entry.Raw) > MaxEntryBytes {
+	if !hideCrossed(entry, []string{"x "}, 0) || len(entry.Raw) > MaxEntryBytes {
 		t.Errorf("raw has %d bytes", len(entry.Raw))
 	}
-	hideCrossed(entry, []string{"quartz-owl"}, false, 0)
+	hideCrossed(entry, []string{"quartz-owl"}, 0)
 	got := entry.Fields["meta"].(map[string]any)["list"].([]any)[0]
 	if got != "[secret] done" {
 		t.Errorf("nested value %q", got)
@@ -138,5 +138,67 @@ func TestAutoHidesACrossedEntryInEveryForm(t *testing.T) {
 				t.Errorf("%s: %q is left", name, hidden)
 			}
 		}
+	}
+}
+
+func TestContinuationLimits(t *testing.T) {
+	const record = `{"message":"qu\u0061rtz","context":{"pin":918273},"level_name":"ERROR","datetime":"2026-12-26T10:00:00+00:00","channel":"app"}`
+	for _, tc := range []struct{ format, first, rest string }{
+		{"nginx", "password=" + strings.Repeat("x", halfBytes+1), "quartz done"},
+		{"nginx", "password=", strings.Repeat("q", MaxEntryBytes+1)},
+		{"magento", "password=", record},
+		{"prestashop", "password=", record},
+		{"shopware", "password=", record},
+		{"woocommerce", "password=\"", `2026-12-26T10:00:00Z ERROR quartz CONTEXT: {"pin":918273}`},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			p, ok := parser.New(tc.format, parser.DefaultParserOptions())
+			if !ok {
+				t.Fatal("no parser")
+			}
+			done := joinAll(t, p, part(tc.first), line(tc.rest))
+			if len(done) != 2 {
+				t.Fatalf("got %d entries", len(done))
+			}
+			last := done[1].entry
+			got := fmt.Sprint(last.Raw, last.Message, last.Fields)
+			for _, word := range []string{"quartz", "918273", "qqqq"} {
+				if strings.Contains(got, word) {
+					t.Errorf("unexpected %q", word)
+				}
+			}
+		})
+	}
+}
+
+func TestPartialLineLifetime(t *testing.T) {
+	p, ok := parser.New("nginx", parser.DefaultParserOptions())
+	if !ok {
+		t.Fatal("no parser")
+	}
+	j := newJoiner(p, privacy.Default())
+	for i := range 256 {
+		first := part("password=")
+		first.Position.File.Inode = uint64(i)
+		j.add(&first)
+		quiet := tailer.Line{Quiet: true, Position: first.Position}
+		j.add(&quiet)
+		if len(j.half) != 1 {
+			t.Fatal("lost partial line on quiet")
+		}
+		quiet.Retired = true
+		j.add(&quiet)
+		if len(j.half) != 0 {
+			t.Fatal("kept retired line")
+		}
+	}
+	for _, l := range []tailer.Line{{Text: "quartz", Continued: true, Partial: true}, line("owl")} {
+		if got := rawOf(j.add(&l)); got != privacy.Secret {
+			t.Fatalf("continued: %q", got)
+		}
+	}
+	next := line("ordinary")
+	if got := rawOf(j.add(&next)); got != next.Text {
+		t.Fatalf("next: %q", got)
 	}
 }

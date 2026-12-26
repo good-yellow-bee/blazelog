@@ -37,11 +37,17 @@ type joiner struct {
 	multi  parser.MultiLineParser // nil when each line is an entry
 	masker *privacy.Masker        // nil when masking is disabled for this source
 	open   map[position.FileID]*openEntry
-	// half holds, per file, the end of a line whose rest is still to come.
-	half map[position.FileID]string
+	// half tracks unfinished lines until a newline or file retirement.
+	half map[position.FileID]partialLine
+}
+
+type partialLine struct {
+	text       string
+	incomplete bool
 }
 
 type openEntry struct {
+	hideAll bool
 	// origin sees every line, also those left out of lines.
 	origin parser.Origin
 	lines  []string
@@ -63,13 +69,16 @@ type joined struct {
 
 func newJoiner(p parser.Parser, m *privacy.Masker) *joiner {
 	multi, _ := p.(parser.MultiLineParser)
-	return &joiner{parser: p, multi: multi, masker: m, open: make(map[position.FileID]*openEntry), half: make(map[position.FileID]string)}
+	return &joiner{parser: p, multi: multi, masker: m, open: make(map[position.FileID]*openEntry), half: make(map[position.FileID]partialLine)}
 }
 
 // add takes the next line and returns the entry it completes, if any.
 func (j *joiner) add(line *tailer.Line) []joined {
 	id := line.Position.File
 	if line.Quiet {
+		if line.Retired {
+			delete(j.half, id)
+		}
 		return j.close(id)
 	}
 
@@ -85,14 +94,15 @@ func (j *joiner) add(line *tailer.Line) []joined {
 	}
 	starts := text != "" && j.multi != nil && j.startsEntry(open, text)
 	var crossed string
+	var hideAll bool
 	if j.masker != nil {
-		crossed = j.crossed(id, text, line.Partial)
+		crossed, hideAll = j.crossed(id, text, line)
 	}
 	if open == nil && !starts {
 		if text == "" && line.Cut == 0 {
 			return nil
 		}
-		single := &openEntry{}
+		single := &openEntry{hideAll: hideAll}
 		single.hide(crossed)
 		single.add(text, line)
 		return []joined{j.entry(single)}
@@ -105,6 +115,7 @@ func (j *joiner) add(line *tailer.Line) []joined {
 		j.open[id] = open
 	}
 	open.add(text, line)
+	open.hideAll = open.hideAll || hideAll
 	open.hide(crossed)
 	return done
 }
@@ -112,25 +123,29 @@ func (j *joiner) add(line *tailer.Line) []joined {
 // halfBytes is how much of an unfinished line is kept to mask its rest with.
 const halfBytes = 1024
 
-// crossed remembers the end of an unfinished line and returns how the next part of it
-// begins, if that continues a value that is masked with what came before.
-func (j *joiner) crossed(id position.FileID, text string, partial bool) string {
-	before, continued := j.half[id]
-	delete(j.half, id)
-	if partial {
-		kept := before + text
-		from := max(0, len(kept)-halfBytes)
-		for from < len(kept) && !utf8.RuneStart(kept[from]) {
-			from++
+// crossed returns the prefix to hide and whether the whole entry needs masking.
+func (j *joiner) crossed(id position.FileID, text string, line *tailer.Line) (string, bool) {
+	prev, found := j.half[id]
+	unknown := prev.incomplete || (line.Continued && !found)
+	before := prev.text
+	if line.Partial {
+		next := partialLine{incomplete: unknown || line.Cut > 0 || len(before)+len(text) > halfBytes}
+		if !next.incomplete {
+			next.text = strings.Clone(before + text)
 		}
-		j.half[id] = strings.Clone(kept[from:]) // not the whole line behind it
+		j.half[id] = next
+	} else if found {
+		delete(j.half, id)
 	}
-	if !continued || text == "" {
-		return ""
+	if unknown || (found && line.Cut > 0) {
+		return "", true
+	}
+	if !found || text == "" {
+		return "", false
 	}
 	whole, head, alone := j.masker.MaskText(before+text), j.masker.MaskText(before), j.masker.MaskText(text)
 	if whole == head+alone {
-		return ""
+		return "", false
 	}
 	same := 0
 	for same < min(len(whole), len(alone)) && whole[len(whole)-1-same] == alone[len(alone)-1-same] {
@@ -139,7 +154,7 @@ func (j *joiner) crossed(id position.FileID, text string, partial bool) string {
 	for same > 0 && !utf8.RuneStart(alone[len(alone)-same]) {
 		same--
 	}
-	return alone[:len(alone)-same]
+	return alone[:len(alone)-same], false
 }
 
 func (o *openEntry) hide(start string) {
@@ -148,15 +163,20 @@ func (o *openEntry) hide(start string) {
 	}
 }
 
-// hideCrossed hides them in the texts of the masked entry, and reports whether it had to
-// cut one. A text that shows words of one in another form is hidden whole, and so is all
-// of an entry of a format that takes parts of words by their place.
-func hideCrossed(entry *models.LogEntry, hidden []string, placed bool, left int64) bool {
-	if len(hidden) == 0 {
-		return false
+// Decoded JSON and positional captures can bear little resemblance to the source text.
+func (j *joiner) transformsValues() bool {
+	switch j.parser.Type() {
+	case models.LogTypeMagento, models.LogTypePrestaShop, models.LogTypeShopware, models.LogTypeWooCommerce:
+		return true
+	default:
+		_, placed := j.parser.(parser.SignInMasker)
+		return placed
 	}
-	if placed {
-		entry.Raw, entry.Message, entry.Fields = privacy.Secret, privacy.Secret, map[string]any{}
+}
+
+// hideCrossed hides matching text and reports whether a replacement needed truncation.
+func hideCrossed(entry *models.LogEntry, hidden []string, left int64) bool {
+	if len(hidden) == 0 {
 		return false
 	}
 	cut := false
@@ -276,10 +296,11 @@ func (j *joiner) entry(open *openEntry) joined {
 		}
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
 	}
-	// A format of the user, also one auto picks, takes parts of words by their place, and
-	// auto can decode or cut a value into a form that no longer matches what was read.
-	_, placed := j.parser.(parser.SignInMasker)
-	wasCut = hideCrossed(entry, open.hidden, placed, left) || wasCut
+	if open.hideAll || (len(open.hidden) > 0 && (wasCut || j.transformsValues())) {
+		entry.Raw, entry.Message, entry.Fields = privacy.Secret, privacy.Secret, map[string]any{}
+	} else {
+		wasCut = hideCrossed(entry, open.hidden, left) || wasCut
+	}
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
 	entry.Position = &pos
