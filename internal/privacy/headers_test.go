@@ -13,6 +13,8 @@ func TestAuthorizationCredentialsAfterTheScheme(t *testing.T) {
 		"Authorization: Bearer abcdefghijklmnop":                                       "Authorization: [secret] [token]",
 		`Authorization: Digest username="jan", uri="/x", response="abc123"` + "\nnext": "Authorization: [secret] [secret]\nnext",
 		"Authorization: AWS4-HMAC-SHA256 Credential=a/b, Signature=c":                  "Authorization: [secret] [secret]",
+		`Authorization: Digest username = "jan", response = "abc123"`:                  "Authorization: [secret] [secret]",
+		"Authorization: Basic YTo=, status=401":                                        "Authorization: [secret] [secret], status=401",
 		"Authorization: failed for user":                                               "Authorization: [secret] for user",
 		"Authorization: Basic authentication":                                          "Authorization: [secret] [token]",
 	})

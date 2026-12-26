@@ -65,7 +65,7 @@ var (
 		`(?:basic|bearer|token|digest|oauth|api-?key|key|hoba|mutual|negotiate|ntlm|aws4-hmac-sha256|sharedkey|hmac|jwt)[ \t]`)
 	// The credential, or the rest of the line where it is a list of name=value
 	reAuthLeft = regexp.MustCompile(`(?i)(authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+)` +
-		`([\w-]+=[^=\s\n][^\r\n]*|[^\s,;"'<>\\]+)`)
+		`([\w-]+(?:=[^=\s,;]|[ \t]+=[ \t]*[^=\s,;]|=[ \t]+")[^\r\n]*|[^\s,;"'<>\\]+)`)
 
 	// 4. user:pass@ in URL
 	reURLCreds = regexp.MustCompile(`://([^/\s:@]+:[^/\s@]+)@`)
