@@ -345,7 +345,8 @@ func maskCardsFast(text string) string {
 				if (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') {
 					ok = false
 				} else if (next == '.' || next == ',') && matchEnd+1 < n && text[matchEnd+1] >= '0' && text[matchEnd+1] <= '9' {
-					ok = false
+					// A comma also parts list items and CSV columns: a valid card number is one.
+					ok = next == ',' && luhnValid(cardDigits(text[start:matchEnd]))
 				}
 			}
 			if !ok && lastValidEnd > 0 {
@@ -370,6 +371,16 @@ func maskCardsFast(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// cardDigits is s without the spaces and dashes between the digits.
+func cardDigits(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == ' ' || r == '-' {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // maskIPv4Fast replaces dotted-quad IPv4 addresses (0-255 per octet) while preserving

@@ -60,6 +60,13 @@ var (
 	// 3. Authorization bearer/basic/token
 	reAuthHeader = regexp.MustCompile(`(?i)\b(bearer|basic|token)(\s+)[\w.~+/=-]{8,}`)
 
+	// 3b. An Authorization value with its scheme, whose credential may outlive rule 5
+	reAuthScheme = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?` +
+		`(?:basic|bearer|token|digest|oauth|api-?key|key|hoba|mutual|negotiate|ntlm|aws4-hmac-sha256|sharedkey|hmac|jwt)[ \t]`)
+	// The credential, or the rest of the line where it is a list of name=value
+	reAuthLeft = regexp.MustCompile(`(?i)(authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+)` +
+		`([\w-]+=[^=\s\n][^\r\n]*|[^\s,;"'<>\\]+)`)
+
 	// 4. user:pass@ in URL
 	reURLCreds = regexp.MustCompile(`://([^/\s:@]+:[^/\s@]+)@`)
 
@@ -254,6 +261,7 @@ func hasDigit(s string) bool {
 
 func applyBuiltinRules(text string) string {
 	h, digitCount := scanHints(text)
+	original := text
 
 	// Fast exit for plain short identifiers (e.g. map keys "channel", "INFO", "main")
 	if h&(hintDigit|hintAt|hintPercent|hintColon|hintEq|hintSpace|hintSlash|hintQuery|hintDot|hintDash|hintUnderscore) == 0 && len(text) < 15 {
@@ -336,7 +344,7 @@ func applyBuiltinRules(text string) string {
 		if h&hintEq != 0 && strings.Contains(text, "=>") && strings.Contains(text, "[") {
 			text = maskPrintRPersonal(text)
 		}
-		text = maskPersonalFields(text)
+		text = maskPersonalFields(text, false)
 	}
 	if strings.Contains(text, Phone) {
 		text = stripPhoneExtensions(text)
@@ -397,6 +405,16 @@ func applyBuiltinRules(text string) string {
 	// cut before one of them has seen it whole.
 	if fieldSep && (strings.IndexByte(text, '\n') >= 0 || strings.IndexByte(text, ']') >= 0) && maybeSecretField(text) {
 		text = maskSecretFields(text, &lateSecrets, true)
+	}
+
+	// Fields of a form, billing[phone], that rule 14 takes for labels like "[phone]:".
+	if fieldSep && strings.IndexByte(text, ']') >= 0 && maybePersonalField(text) {
+		text = maskPersonalFields(text, true)
+	}
+
+	// Credentials left after an authorization scheme that rule 5 took for the value.
+	if containsFoldASCII(original, "authorization") && reAuthScheme.MatchString(original) {
+		text = maskAuthLeft(text)
 	}
 
 	// 21. Password arguments, last: the whole list goes, with what other rules left of it
@@ -861,6 +879,17 @@ func looksLikeNextArrowKey(rest string) bool {
 	return k+1 < len(rest) && rest[k] == '=' && rest[k+1] == '>'
 }
 
+// maskAuthLeft replaces what follows the "[secret]" of an Authorization value.
+func maskAuthLeft(text string) string {
+	return reAuthLeft.ReplaceAllStringFunc(text, func(match string) string {
+		m := reAuthLeft.FindStringSubmatch(match)
+		if rePlaceholderExact.FindString(m[2]) == m[2] {
+			return match
+		}
+		return m[1] + Secret
+	})
+}
+
 // --- Rule 7 & 8: Name before email & Emails ---
 
 func maskNameBeforeEmail(text string) string {
@@ -1148,7 +1177,8 @@ func maskPrintRPersonal(text string) string {
 	return b.String()
 }
 
-func maskPersonalFields(text string) string {
+// late takes only the bracketed keys of forms, which the first pass leaves as labels.
+func maskPersonalFields(text string, late bool) string {
 	var b strings.Builder
 	cursor := 0
 	odd := foldsBeyondASCII(text)
@@ -1175,6 +1205,11 @@ func maskPersonalFields(text string) string {
 		} else if text[keyStart] == '"' || text[keyStart] == '\'' {
 			keyStart++
 		}
+		if late && !isFormKey(text, keyStart, key) {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
 		if !escapedQuote && keyStart > 0 {
 			prev := text[keyStart-1]
 			if isWordByte(prev) || prev == '\\' || prev == '-' {
@@ -1187,14 +1222,10 @@ func maskPersonalFields(text string) string {
 				cursor = end
 				continue
 			}
-			if prev == '[' {
-				lowKey := strings.ToLower(key)
-				if (lowKey == "address" || lowKey == "phone" || lowKey == "order") &&
-					keyStart+len(key) < len(text) && text[keyStart+len(key)] == ']' {
-					b.WriteString(text[cursor:end])
-					cursor = end
-					continue
-				}
+			if !late && prev == '[' && isLabelKey(text, keyStart, key) {
+				b.WriteString(text[cursor:end])
+				cursor = end
+				continue
 			}
 		}
 
@@ -1232,6 +1263,24 @@ func maskPersonalFields(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// isLabelKey reports "address]", "phone]" or "order]" at text[i], as in a placeholder.
+func isLabelKey(text string, i int, key string) bool {
+	low := strings.ToLower(key)
+	return (low == "address" || low == "phone" || low == "order") && i+len(key) < len(text) && text[i+len(key)] == ']'
+}
+
+// isFormKey reports a label key at text[i] that is a form field, as in "billing[phone]=".
+func isFormKey(text string, i int, key string) bool {
+	return i >= 2 && text[i-1] == '[' && (isWordByte(text[i-2]) || text[i-2] == ']') &&
+		isLabelKey(text, i, key) && isFormSeparator(text[i+len(key)+1:])
+}
+
+// isFormSeparator reports what follows the key of a form field. "[phone]:" and "[phone] "
+// are how text goes on after a placeholder.
+func isFormSeparator(s string) bool {
+	return s != "" && strings.IndexByte(`="'\`, s[0]) >= 0 || len(s) >= 3 && strings.EqualFold(s[:3], "%3d")
 }
 
 // scanPersonalValue scans the value of a personal-data-named field starting at text[start].
