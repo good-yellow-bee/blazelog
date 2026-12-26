@@ -2,8 +2,8 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
@@ -32,17 +32,25 @@ func (s *TokenService) CreateRefreshToken(ctx context.Context, userID string) (s
 
 // CreateRefreshTokenWithVersion creates and stores a refresh token bound to a user's token version.
 func (s *TokenService) CreateRefreshTokenWithVersion(ctx context.Context, userID string, tokenVersion int) (string, error) {
-	token, plainToken, err := models.NewRefreshToken(userID, s.ttl)
+	token, plainToken, err := s.newToken(userID, tokenVersion)
 	if err != nil {
-		return "", fmt.Errorf("generate refresh token: %w", err)
+		return "", err
 	}
-	token.TokenVersion = tokenVersion
 
 	if err := s.storage.Tokens().Create(ctx, token); err != nil {
 		return "", fmt.Errorf("store refresh token: %w", err)
 	}
 
 	return plainToken, nil
+}
+
+func (s *TokenService) newToken(userID string, tokenVersion int) (*models.RefreshToken, string, error) {
+	token, plainToken, err := models.NewRefreshToken(userID, s.ttl)
+	if err != nil {
+		return nil, "", fmt.Errorf("generate refresh token: %w", err)
+	}
+	token.TokenVersion = tokenVersion
+	return token, plainToken, nil
 }
 
 // ValidateRefreshToken validates a refresh token and returns the associated user.
@@ -54,11 +62,11 @@ func (s *TokenService) ValidateRefreshToken(ctx context.Context, plainToken stri
 		return nil, fmt.Errorf("lookup refresh token: %w", err)
 	}
 	if token == nil {
-		return nil, fmt.Errorf("token not found")
+		return nil, fmt.Errorf("%w: token not found", ErrTokenInvalid)
 	}
 
 	if !token.IsValid() {
-		return nil, fmt.Errorf("token expired or revoked")
+		return nil, fmt.Errorf("%w: token expired or revoked", ErrTokenInvalid)
 	}
 
 	// Get user
@@ -67,10 +75,10 @@ func (s *TokenService) ValidateRefreshToken(ctx context.Context, plainToken stri
 		return nil, fmt.Errorf("get user: %w", err)
 	}
 	if user == nil {
-		return nil, fmt.Errorf("user not found")
+		return nil, fmt.Errorf("%w: user not found", ErrTokenInvalid)
 	}
 	if user.TokenVersion > 0 && token.TokenVersion != user.TokenVersion {
-		return nil, fmt.Errorf("token version mismatch")
+		return nil, fmt.Errorf("%w: token version mismatch", ErrTokenInvalid)
 	}
 
 	return user, nil
@@ -87,21 +95,23 @@ func (s *TokenService) RevokeAllUserTokens(ctx context.Context, userID string) e
 	return s.storage.Tokens().RevokeAllForUser(ctx, userID)
 }
 
-// RotateRefreshToken revokes the old token and creates a new one.
-// Returns the new plaintext token.
-func (s *TokenService) RotateRefreshToken(ctx context.Context, oldPlainToken string, userID string) (string, error) {
-	return s.RotateRefreshTokenWithVersion(ctx, oldPlainToken, userID, 1)
-}
+// ErrTokenInvalid means the refresh token cannot be used, as opposed to a failing database.
+var ErrTokenInvalid = errors.New("invalid refresh token")
 
 // RotateRefreshTokenWithVersion revokes the old token and creates a new one bound to tokenVersion.
 func (s *TokenService) RotateRefreshTokenWithVersion(ctx context.Context, oldPlainToken string, userID string, tokenVersion int) (string, error) {
-	// Revoke old token (log error but continue - we still want to issue new token)
-	if err := s.RevokeRefreshToken(ctx, oldPlainToken); err != nil {
-		log.Printf("token rotation: failed to revoke old token for user %s: %v", userID, err)
+	token, plainToken, err := s.newToken(userID, tokenVersion)
+	if err != nil {
+		return "", err
 	}
-
-	// Create new token
-	return s.CreateRefreshTokenWithVersion(ctx, userID, tokenVersion)
+	rotated, err := s.storage.Tokens().Rotate(ctx, models.HashToken(oldPlainToken), token)
+	if err != nil {
+		return "", fmt.Errorf("rotate token: %w", err)
+	}
+	if !rotated {
+		return "", fmt.Errorf("%w: already revoked", ErrTokenInvalid)
+	}
+	return plainToken, nil
 }
 
 // CleanupExpiredTokens removes expired tokens from storage.

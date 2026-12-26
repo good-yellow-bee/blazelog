@@ -161,6 +161,46 @@ func TestInsertBatch_FailedInsertIsNotSettled_Integration(t *testing.T) {
 	}
 }
 
+func TestInsertBatch_DisablesAsyncInsert_Integration(t *testing.T) {
+	store := openEmptyDatabase(t)
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, store, "ALTER TABLE logs ADD CONSTRAINT only_good CHECK message != 'bad'")
+
+	user := "async_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	mustExec(t, store, fmt.Sprintf(
+		"CREATE USER %s IDENTIFIED WITH no_password SETTINGS async_insert = 1, wait_for_async_insert = 0, async_insert_busy_timeout_ms = 60000",
+		user,
+	))
+	t.Cleanup(func() {
+		mustExec(t, store, "DROP USER IF EXISTS "+user)
+	})
+	mustExec(t, store, fmt.Sprintf("GRANT SELECT, INSERT ON %s.* TO %s", store.config.Database, user))
+	mustExec(t, store, fmt.Sprintf("GRANT SELECT ON system.processes TO %s", user))
+
+	cfg := *store.config
+	cfg.Username = user
+	cfg.Password = ""
+	asyncStore := NewClickHouseStorage(&cfg)
+	if err := asyncStore.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = asyncStore.Close() })
+
+	records := recordsAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), 0, 2)
+	records[0].Message = "bad"
+	if err := asyncStore.Logs().InsertBatch(context.Background(), records[:1]); err == nil {
+		t.Fatal("InsertBatch succeeded on a constraint-rejected row under an async_insert profile; expected synchronous rejection")
+	}
+	if err := asyncStore.Logs().InsertBatch(context.Background(), records[1:]); err != nil {
+		t.Fatalf("InsertBatch failed on valid row: %v", err)
+	}
+	if rows, _ := rowCount(t, store); rows != 1 {
+		t.Errorf("%d rows, want 1", rows)
+	}
+}
+
 // The logs table as the first releases created it.
 const firstLogsTable = `
 	CREATE TABLE logs (

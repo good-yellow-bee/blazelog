@@ -116,15 +116,22 @@ func (p *autoParser) IsStartOfEntry(line string) bool {
 
 // startsAfter asks the parser of the open entry.
 func (p *autoParser) startsAfter(first, line string, starts bool) bool {
+	return p.after(first)(line, starts)
+}
+
+// after picks the parser of the entry that begins with first and returns its answer for
+// each following line.
+func (p *autoParser) after(first string) func(line string, starts bool) bool {
 	for _, member := range p.parsers {
 		if member.CanParse(first) {
 			if c, ok := member.(contextual); ok {
-				return c.startsAfter(first, line, starts)
+				return func(line string, starts bool) bool { return c.startsAfter(first, line, starts) }
 			}
-			return starts
+			return func(_ string, starts bool) bool { return starts }
 		}
 	}
-	return starts || !p.IsStartOfEntry(first) || accessStart.MatchString(first)
+	always := !p.IsStartOfEntry(first) || accessStart.MatchString(first)
+	return func(_ string, starts bool) bool { return starts || always }
 }
 
 // ParseMultiLine parses the lines of one entry.

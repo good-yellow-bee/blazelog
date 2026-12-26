@@ -258,6 +258,8 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var name string
+	var description *string
 	if req.Name != "" {
 		if err := ValidateName(req.Name); err != nil {
 			jsonError(w, http.StatusBadRequest, errCodeValidationFailed, err.Error())
@@ -274,16 +276,23 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusConflict, errCodeConflict, "project name already exists")
 			return
 		}
-		project.Name = strings.TrimSpace(req.Name)
+		name = strings.TrimSpace(req.Name)
 	}
 	if req.Description != nil {
-		project.Description = strings.TrimSpace(*req.Description)
+		trimmed := strings.TrimSpace(*req.Description)
+		description = &trimmed
 	}
 
-	project.UpdatedAt = time.Now()
-
-	if err := h.storage.Projects().Update(ctx, project); err != nil {
+	if err := h.storage.Projects().UpdateFields(ctx, id, name, description, time.Now()); err != nil {
 		log.Printf("update project error: %v", err)
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
+	}
+
+	// Answer with what is stored: another request may have changed the other field.
+	project, err = h.storage.Projects().GetByID(ctx, id)
+	if err != nil || project == nil {
+		log.Printf("update project error: read back: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
 	}

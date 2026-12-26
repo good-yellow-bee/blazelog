@@ -50,6 +50,8 @@ type openEntry struct {
 	last   tailer.Line
 	// hidden are the starts of lines that continue a value of what came before them.
 	hidden []string
+	// starts tells whether a line begins the next entry; set with the second line.
+	starts func(line string) bool
 }
 
 type joined struct {
@@ -81,11 +83,7 @@ func (j *joiner) add(line *tailer.Line) []joined {
 		shorter.Cut += int64(len(text) - len(kept))
 		text, line = kept, &shorter
 	}
-	first := ""
-	if open != nil {
-		first = open.lines[0]
-	}
-	starts := text != "" && j.multi != nil && parser.StartsEntry(j.multi, first, text)
+	starts := text != "" && j.multi != nil && j.startsEntry(open, text)
 	var crossed string
 	if j.masker != nil {
 		crossed = j.crossed(id, text, line.Partial)
@@ -197,6 +195,16 @@ func hideCrossed(entry *models.LogEntry, hidden []string, placed bool, left int6
 	entry.Raw, entry.Message = hide(entry.Raw), hide(entry.Message)
 	walk(entry.Fields)
 	return cut
+}
+
+func (j *joiner) startsEntry(open *openEntry, text string) bool {
+	if open == nil {
+		return parser.StartsEntry(j.multi, "", text)
+	}
+	if open.starts == nil {
+		open.starts = parser.StartsAfter(j.multi, open.lines[0])
+	}
+	return open.starts(text)
 }
 
 // add appends a line, as long as the entry has room.

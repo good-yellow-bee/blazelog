@@ -140,6 +140,55 @@ echo key > "$out/$name.key"
 	}
 }
 
+// A first install adds the password of the first admin, also to an .env written by hand.
+func TestSetupAddsAdminPassword(t *testing.T) {
+	for name, installed := range map[string]bool{"first install": false, "installed": true} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+		write(t, filepath.Join(dir, ".env"), "BLAZELOG_HTTP_PORT=8081\n")
+		if installed {
+			write(t, filepath.Join(dir, "certs", "ca", "ca.key"), "key")
+		}
+		write(t, filepath.Join(dir, "bin", "docker"), "#!/bin/sh\n")
+		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+		if err != nil {
+			t.Fatalf("%s: %v: %s", name, err, out)
+		}
+		added := strings.Contains(read(t, filepath.Join(dir, ".env")), "\nBLAZELOG_BOOTSTRAP_ADMIN_PASSWORD=")
+		if added == installed || strings.Contains(out, "sign in as admin") == installed {
+			t.Errorf("%s: password added = %v, output:\n%s", name, added, out)
+		}
+	}
+}
+
+// The backup commands of the guide archive the volumes of the project in use.
+func TestBackupCommandsUseProjectName(t *testing.T) {
+	_, section, _ := strings.Cut(read(t, "../docs/DEPLOYMENT.md"), "\n## Backup\n")
+	_, block, _ := strings.Cut(section, "```sh\n")
+	block, _, ok := strings.Cut(block, "```")
+	if !ok {
+		t.Fatal("no commands under Backup")
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	write(t, filepath.Join(bin, "docker"), `#!/bin/sh
+case "$1 $2" in
+"compose config") printf 'name: shop\nvolumes:\n  data:\n    name: shop-data\n' ;;
+"run --rm") echo "$*" >> `+log+` ;;
+esac
+`)
+	if out, err := run(bin, []string{withPath(bin), "HOME=" + bin}, "bash", "-euc", block); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, volume := range []string{"shop-data", "shop-clickhouse-data"} {
+		if !strings.Contains(read(t, log), "-v "+volume+":/from:ro") {
+			t.Errorf("%s is not archived:\n%s", volume, read(t, log))
+		}
+	}
+}
+
 func TestSmokeServerRemovesItsFolder(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "server"), `#!/bin/sh
