@@ -97,7 +97,7 @@ func ParseDateFlagEndOfDay(s string) (time.Time, error) {
 
 	// Try date-only format - return end of day
 	if t, err := time.ParseInLocation("2006-01-02", s, time.Local); err == nil {
-		return t.Add(24*time.Hour - time.Nanosecond), nil
+		return t.AddDate(0, 0, 1).Add(-time.Nanosecond), nil
 	}
 
 	return time.Time{}, fmt.Errorf("invalid date format: %q (expected YYYY-MM-DD or RFC3339)", s)
