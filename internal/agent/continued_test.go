@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 	"github.com/good-yellow-bee/blazelog/internal/privacy"
 	"github.com/good-yellow-bee/blazelog/internal/tailer"
@@ -104,20 +103,6 @@ func TestAPauseTakesNothingFromTheRestOfAnEntry(t *testing.T) {
 	}
 }
 
-func TestWhatCrossesIsHiddenInNestedValuesAndWithinTheLimit(t *testing.T) {
-	entry := &models.LogEntry{Raw: strings.Repeat("x ", MaxEntryBytes/2), Fields: map[string]any{
-		"meta": map[string]any{"list": []any{"quartz-owl done"}},
-	}}
-	if !hideCrossed(entry, []string{"x "}, 0) || len(entry.Raw) > MaxEntryBytes {
-		t.Errorf("raw has %d bytes", len(entry.Raw))
-	}
-	hideCrossed(entry, []string{"quartz-owl"}, 0)
-	got := entry.Fields["meta"].(map[string]any)["list"].([]any)[0]
-	if got != "[secret] done" {
-		t.Errorf("nested value %q", got)
-	}
-}
-
 func TestAutoHidesACrossedEntryInEveryForm(t *testing.T) {
 	auto, ok := parser.New("auto", parser.DefaultParserOptions())
 	if !ok {
@@ -146,6 +131,9 @@ func TestContinuationLimits(t *testing.T) {
 	for _, tc := range []struct{ format, first, rest string }{
 		{"nginx", "password=" + strings.Repeat("x", halfBytes+1), "quartz done"},
 		{"nginx", "password=", strings.Repeat("q", MaxEntryBytes+1)},
+		{"apache", "password='", `192.0.2.1 - - [10/Oct/2024:13:55:36 -0700] "GET / HTTP/1.1" 200 12 "-" "caf\xc3\xa9"`},
+		{"nginx", "password='", `192.0.2.1 - - [10/Oct/2024:13:55:36 -0700] "GET / HTTP/1.1" 200 918273`},
+		{"nginx", `password="`, "secret]"},
 		{"magento", "password=", record},
 		{"prestashop", "password=", record},
 		{"shopware", "password=", record},
@@ -161,11 +149,11 @@ func TestContinuationLimits(t *testing.T) {
 				t.Fatalf("got %d entries", len(done))
 			}
 			last := done[1].entry
-			got := fmt.Sprint(last.Raw, last.Message, last.Fields)
-			for _, word := range []string{"quartz", "918273", "qqqq"} {
-				if strings.Contains(got, word) {
-					t.Errorf("unexpected %q", word)
-				}
+			if last.Raw != privacy.Secret || last.Message != privacy.Secret || len(last.Fields) != 0 {
+				t.Error("expected a masked continuation")
+			}
+			if len(tc.rest) > MaxEntryBytes && !done[1].cut {
+				t.Error("missing cut indication")
 			}
 		})
 	}

@@ -2,10 +2,8 @@ package agent
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
@@ -54,8 +52,6 @@ type openEntry struct {
 	bytes  int
 	cut    int64
 	last   tailer.Line
-	// hidden are the starts of lines that continue a value of what came before them.
-	hidden []string
 	// starts tells whether a line begins the next entry; set with the second line.
 	starts func(line string) bool
 }
@@ -93,17 +89,12 @@ func (j *joiner) add(line *tailer.Line) []joined {
 		text, line = kept, &shorter
 	}
 	starts := text != "" && j.multi != nil && j.startsEntry(open, text)
-	var crossed string
-	var hideAll bool
-	if j.masker != nil {
-		crossed, hideAll = j.crossed(id, text, line)
-	}
+	hideAll := j.masker != nil && j.crossed(id, text, line)
 	if open == nil && !starts {
 		if text == "" && line.Cut == 0 {
 			return nil
 		}
 		single := &openEntry{hideAll: hideAll}
-		single.hide(crossed)
 		single.add(text, line)
 		return []joined{j.entry(single)}
 	}
@@ -116,15 +107,14 @@ func (j *joiner) add(line *tailer.Line) []joined {
 	}
 	open.add(text, line)
 	open.hideAll = open.hideAll || hideAll
-	open.hide(crossed)
 	return done
 }
 
 // halfBytes is how much of an unfinished line is kept to mask its rest with.
 const halfBytes = 1024
 
-// crossed returns the prefix to hide and whether the whole entry needs masking.
-func (j *joiner) crossed(id position.FileID, text string, line *tailer.Line) (string, bool) {
+// A parser can transform a value, so hide the whole entry when masking spans a pause.
+func (j *joiner) crossed(id position.FileID, text string, line *tailer.Line) bool {
 	prev, found := j.half[id]
 	unknown := prev.incomplete || (line.Continued && !found)
 	before := prev.text
@@ -138,83 +128,12 @@ func (j *joiner) crossed(id position.FileID, text string, line *tailer.Line) (st
 		delete(j.half, id)
 	}
 	if unknown || (found && line.Cut > 0) {
-		return "", true
+		return true
 	}
 	if !found || text == "" {
-		return "", false
-	}
-	whole, head, alone := j.masker.MaskText(before+text), j.masker.MaskText(before), j.masker.MaskText(text)
-	if whole == head+alone {
-		return "", false
-	}
-	same := 0
-	for same < min(len(whole), len(alone)) && whole[len(whole)-1-same] == alone[len(alone)-1-same] {
-		same++
-	}
-	for same > 0 && !utf8.RuneStart(alone[len(alone)-same]) {
-		same--
-	}
-	return alone[:len(alone)-same], false
-}
-
-func (o *openEntry) hide(start string) {
-	if start != "" {
-		o.hidden = append(o.hidden, start)
-	}
-}
-
-// Decoded JSON and positional captures can bear little resemblance to the source text.
-func (j *joiner) transformsValues() bool {
-	switch j.parser.Type() {
-	case models.LogTypeMagento, models.LogTypePrestaShop, models.LogTypeShopware, models.LogTypeWooCommerce:
-		return true
-	default:
-		_, placed := j.parser.(parser.SignInMasker)
-		return placed
-	}
-}
-
-// hideCrossed hides matching text and reports whether a replacement needed truncation.
-func hideCrossed(entry *models.LogEntry, hidden []string, left int64) bool {
-	if len(hidden) == 0 {
 		return false
 	}
-	cut := false
-	hide := func(text string) string {
-		for _, start := range hidden {
-			words := strings.FieldsFunc(placeholders.Replace(start), notInWord)
-			text = strings.ReplaceAll(text, start, privacy.Secret)
-			if slices.ContainsFunc(strings.FieldsFunc(text, notInWord), func(word string) bool {
-				return slices.Contains(words, word)
-			}) {
-				return privacy.Secret
-			}
-		}
-		if len(text) > MaxEntryBytes {
-			cut = true
-			text, _ = limitText(strings.TrimSuffix(text, cutMark(left)), left)
-		}
-		return text
-	}
-	var walk func(value any) any
-	walk = func(value any) any {
-		switch v := value.(type) {
-		case string:
-			return hide(v)
-		case map[string]any:
-			for key, item := range v {
-				v[key] = walk(item)
-			}
-		case []any:
-			for i, item := range v {
-				v[i] = walk(item)
-			}
-		}
-		return value
-	}
-	entry.Raw, entry.Message = hide(entry.Raw), hide(entry.Message)
-	walk(entry.Fields)
-	return cut
+	return j.masker.MaskText(before+text) != j.masker.MaskText(before)+j.masker.MaskText(text)
 }
 
 func (j *joiner) startsEntry(open *openEntry, text string) bool {
@@ -296,10 +215,8 @@ func (j *joiner) entry(open *openEntry) joined {
 		}
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
 	}
-	if open.hideAll || (len(open.hidden) > 0 && (wasCut || j.transformsValues())) {
+	if open.hideAll {
 		entry.Raw, entry.Message, entry.Fields = privacy.Secret, privacy.Secret, map[string]any{}
-	} else {
-		wasCut = hideCrossed(entry, open.hidden, left) || wasCut
 	}
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
@@ -391,19 +308,6 @@ func maskTrace(m *privacy.Masker, mask func(string) string, raw, maskedRaw, trac
 	}
 	return strings.Join(a[len(a)-same:], "\n")
 }
-
-var placeholderList = []string{privacy.Email, privacy.IP, privacy.Token, privacy.Secret, privacy.Card,
-	privacy.Name, privacy.Address, privacy.Phone, privacy.Order, privacy.Query}
-
-var placeholders = func() *strings.Replacer {
-	pairs := make([]string, 0, 2*len(placeholderList))
-	for _, p := range placeholderList {
-		pairs = append(pairs, p, " ")
-	}
-	return strings.NewReplacer(pairs...)
-}()
-
-func notInWord(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
 
 // validText replaces bytes that are not UTF-8, which cannot be sent.
 func validText(text string) string {
