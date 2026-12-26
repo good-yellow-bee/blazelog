@@ -241,7 +241,7 @@ func (r *reader) markInitialCopies() {
 			}
 			head := make([]byte, min(s.info.Size(), headMax))
 			if n, _ := s.f.ReadAt(head, 0); n > 0 {
-				if !o.headDone {
+				if !o.headDone && (n == headMax || bytes.IndexByte(head[:n], '\n') >= 0) {
 					o.addHead(head[:n])
 				}
 				s.copied = position.Position{
