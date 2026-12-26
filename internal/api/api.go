@@ -154,7 +154,17 @@ func (s *Server) Sessions() *session.Store {
 // Run starts the HTTP server and blocks until context is canceled.
 func (s *Server) Run(ctx context.Context) error {
 	errChan := make(chan error, 1)
-	go s.pruneTokens(ctx)
+	// Run returns only when the cleanup has ended: the caller closes the storage next.
+	pruneCtx, stopPruning := context.WithCancel(ctx)
+	pruned := make(chan struct{})
+	go func() {
+		defer close(pruned)
+		s.pruneTokens(pruneCtx)
+	}()
+	defer func() {
+		stopPruning()
+		<-pruned
+	}()
 
 	go func() {
 		log.Printf("HTTP API listening on %s", s.config.Address)
@@ -182,7 +192,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
-// pruneTokens deletes expired refresh tokens at start and once a day.
+// pruneTokens deletes long-expired refresh tokens at start and once a day.
 func (s *Server) pruneTokens(ctx context.Context) {
 	ticker := time.NewTicker(24 * time.Hour)
 	defer ticker.Stop()

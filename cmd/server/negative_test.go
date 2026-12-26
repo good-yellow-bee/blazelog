@@ -20,10 +20,21 @@ func TestConfigValidate_RejectsNegativeValues(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			cfg := DefaultConfig()
 			cfg.Server.AllowInsecure = true
+			cfg.ClickHouse.Enabled = true
 			set(cfg)
 			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), field) {
 				t.Errorf("error = %v, want one naming %s", err, field)
 			}
 		})
+	}
+}
+
+func TestConfigValidate_IgnoresClickHouseValuesWhenItIsOff(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.AllowInsecure = true
+	cfg.ClickHouse.Enabled = false
+	cfg.ClickHouse.FlushInterval, cfg.ClickHouse.BatchSize = "5", -1
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("validate: %v", err)
 	}
 }

@@ -253,6 +253,18 @@ func (c *Config) setDefaults() {
 	}
 }
 
+// notNegative checks a duration setting.
+func notNegative(name, value string) error {
+	d, err := time.ParseDuration(value)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	if d < 0 {
+		return fmt.Errorf("%s must not be negative", name)
+	}
+	return nil
+}
+
 // Validate checks the configuration for errors.
 func (c *Config) Validate() error {
 	if c.Server.GRPCAddress == "" {
@@ -283,16 +295,13 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Zero means the default; a negative value would fail only later, or never say so.
+	// Zero means the default; negative values are mistakes. ClickHouse values count only when it is on.
 	for _, v := range []struct {
 		name  string
 		value int
 	}{
 		{"auth.rate_limit_per_ip", c.Auth.RateLimitPerIP},
 		{"auth.rate_limit_per_user", c.Auth.RateLimitPerUser},
-		{"clickhouse.batch_size", c.ClickHouse.BatchSize},
-		{"clickhouse.max_buffer_size", c.ClickHouse.MaxBufferSize},
-		{"clickhouse.max_open_conns", c.ClickHouse.MaxOpenConns},
 	} {
 		if v.value < 0 {
 			return fmt.Errorf("%s must not be negative", v.name)
@@ -301,14 +310,17 @@ func (c *Config) Validate() error {
 	for _, v := range []struct{ name, value string }{
 		{"auth.access_token_ttl", c.Auth.AccessTokenTTL},
 		{"auth.refresh_token_ttl", c.Auth.RefreshTokenTTL},
-		{"clickhouse.flush_interval", c.ClickHouse.FlushInterval},
 	} {
-		d, err := time.ParseDuration(v.value)
-		if err != nil {
-			return fmt.Errorf("%s: %w", v.name, err)
+		if err := notNegative(v.name, v.value); err != nil {
+			return err
 		}
-		if d < 0 {
-			return fmt.Errorf("%s must not be negative", v.name)
+	}
+	if c.ClickHouse.Enabled {
+		if err := notNegative("clickhouse.flush_interval", c.ClickHouse.FlushInterval); err != nil {
+			return err
+		}
+		if c.ClickHouse.BatchSize < 0 || c.ClickHouse.MaxBufferSize < 0 || c.ClickHouse.MaxOpenConns < 0 {
+			return fmt.Errorf("clickhouse.batch_size, clickhouse.max_buffer_size and clickhouse.max_open_conns must not be negative")
 		}
 	}
 
