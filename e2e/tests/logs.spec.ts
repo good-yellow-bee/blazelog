@@ -303,6 +303,74 @@ test.describe('Log Viewer', () => {
     expect(pages).toEqual(['1', '2', '1']);
   });
 
+  test('paging reuses the time window while filter changes and export advance it', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-26T12:00:00.000Z') });
+    const seen: { page: string | null; start: string | null; end: string | null }[] = [];
+    await page.route('**/logs/data?*', (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      seen.push({ page: params.get('page'), start: params.get('start'), end: params.get('end') });
+      const p = Number(params.get('page') || '1');
+      const items = [{ id: `p${p}`, timestamp: '2026-12-26T11:55:00.000Z', level: 'info', message: `row ${p}` }];
+      return route.fulfill({ json: { items, total: 100, page: p, per_page: 50, total_pages: 2 } });
+    });
+    let exportEnd: string | null = null;
+    await page.route('**/logs/export?*', (route) => {
+      exportEnd = new URL(route.request().url()).searchParams.get('end');
+      return route.fulfill({ body: '[]', contentType: 'application/json' });
+    });
+
+    await page.goto('/logs');
+    await expect(page.locator('#logs-tbody')).toContainText('row 1');
+    expect(seen).toHaveLength(1);
+
+    await page.clock.runFor(60_000);
+    await page.locator('#logs-pagination nav button').last().click();
+    await expect(page.locator('#logs-tbody')).toContainText('row 2');
+    expect(seen).toHaveLength(2);
+    expect(seen[1].start).toBe(seen[0].start);
+    expect(seen[1].end).toBe(seen[0].end);
+
+    // Export still fetches up to the current time.
+    await page.getByRole('button', { name: 'Export' }).first().click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('dialog').getByRole('button', { name: 'Export' }).click();
+    await download;
+    expect(exportEnd).not.toBe(seen[0].end);
+    expect(Date.parse(exportEnd!)).toBeGreaterThan(Date.parse(seen[0].end!));
+
+    // Applying a filter starts a new time window.
+    await page.clock.runFor(60_000);
+    await page.selectOption('#logs-level-filter', 'error');
+    await expect.poll(() => seen.length).toBe(3);
+    expect(Date.parse(seen[2].end!)).toBeGreaterThan(Date.parse(seen[0].end!));
+  });
+
+  test('paging returns to a valid page when total results shrink', async ({ page }) => {
+    const pages: (string | null)[] = [];
+    let call = 0;
+    await page.route('**/logs/data?*', (route) => {
+      call++;
+      const asked = new URL(route.request().url()).searchParams.get('page');
+      pages.push(asked);
+      if (call === 1) {
+        const items = [{ id: '1', timestamp: new Date().toISOString(), level: 'info', message: 'page 1 initial' }];
+        return route.fulfill({ json: { items, total: 51, page: 1, per_page: 50, total_pages: 2 } });
+      }
+      if (call === 2) {
+        return route.fulfill({ json: { items: [], total: 49, page: 2, per_page: 50, total_pages: 1 } });
+      }
+      const items = [{ id: '1', timestamp: new Date().toISOString(), level: 'info', message: 'page 1 shrunk' }];
+      return route.fulfill({ json: { items, total: 49, page: 1, per_page: 50, total_pages: 1 } });
+    });
+
+    await page.goto('/logs');
+    await expect(page.locator('#logs-tbody')).toContainText('page 1 initial');
+    await page.locator('#logs-pagination nav button').last().click();
+    await expect(page.locator('#logs-tbody')).toContainText('page 1 shrunk');
+    await expect(page.locator('#logs-pagination')).toContainText('Showing 1 to 49 of 49');
+    expect(pages).toEqual(['1', '2', '1']);
+  });
+
   test.describe('live', () => {
     const entries = Array.from({ length: 50 }, (_, i) => ({
       id: `${i}`, timestamp: new Date().toISOString(), level: 'info', message: `entry ${i}`,
