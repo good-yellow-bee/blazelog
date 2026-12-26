@@ -368,3 +368,40 @@ func TestAgentConfig(t *testing.T) {
 		t.Errorf("FlushInterval = %v, want 1s", agent.config.FlushInterval)
 	}
 }
+
+func TestCollector_OmitsLineNumber(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.log")
+	if err := os.WriteFile(path, []byte("first line\nsecond line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewCollector(&SourceConfig{
+		Name:    "app",
+		Type:    "auto",
+		Path:    path,
+		Follow:  false,
+		StartAt: StartAtBeginning,
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+
+	var got []*models.LogEntry
+	for entry := range c.Entries() {
+		got = append(got, entry)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d entries, want 2", len(got))
+	}
+	for i, entry := range got {
+		if entry.LineNumber != 0 {
+			t.Errorf("entry %d LineNumber = %d, want 0", i, entry.LineNumber)
+		}
+	}
+}

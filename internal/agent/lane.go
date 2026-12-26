@@ -25,6 +25,9 @@ const laneDirPrefix = "project-"
 // one connection, with room for the other calls. A stream over that would wait forever.
 const maxLanes = 90
 
+// laneQueueSize bounds how many decoded entries wait in memory per lane when storage stalls.
+const laneQueueSize = 100
+
 // lane carries the entries of one project from its sources over a disk buffer of
 // its own to the server, so a project the server refuses does not hold up others.
 type lane struct {
@@ -57,7 +60,7 @@ func openLane(project, dir string, bufCfg buffer.Config) (*lane, error) {
 	return &lane{
 		project: project,
 		buffer:  buf,
-		entries: make(chan *models.LogEntry, 1000),
+		entries: make(chan *models.LogEntry, laneQueueSize),
 		stored:  make(chan struct{}, 1),
 		freed:   make(chan struct{}, 1),
 	}, nil

@@ -524,6 +524,11 @@ func (a *Agent) storeCollected(ctx context.Context, l *lane) {
 	ticker := time.NewTicker(a.config.FlushInterval)
 	defer ticker.Stop()
 
+	maxStoreBytes := storeBytes
+	if a.config.BufferMaxSize > 0 && a.config.BufferMaxSize < int64(maxStoreBytes) {
+		maxStoreBytes = int(a.config.BufferMaxSize)
+	}
+
 	var entries [][]byte
 	var ends []position.Position
 	size := 0
@@ -538,9 +543,6 @@ func (a *Agent) storeCollected(ctx context.Context, l *lane) {
 			}
 			protoEntry := ToProtoLogEntry(entry)
 			protoEntry.Id = entryID(a.config.ID, entry.Position)
-			if entry.Position != nil {
-				ends = append(ends, *entry.Position)
-			}
 			data, err := marshalEntry(protoEntry)
 			if err != nil {
 				// ToProtoLogEntry leaves nothing that cannot be marshaled.
@@ -548,9 +550,20 @@ func (a *Agent) storeCollected(ctx context.Context, l *lane) {
 				log.Printf("[agent] ERROR: left out an entry from %s: %v", entry.Source, err)
 				continue
 			}
+			if len(entries) > 0 && size+len(data) > maxStoreBytes {
+				if !a.store(ctx, l, entries, ends) {
+					for range l.entries { //nolint:revive // lets the collectors end
+					}
+					return
+				}
+				entries, ends, size = nil, nil, 0
+			}
+			if entry.Position != nil {
+				ends = append(ends, *entry.Position)
+			}
 			entries = append(entries, data)
 			size += len(data)
-			full = len(entries) >= storeEntries || size >= storeBytes
+			full = len(entries) >= storeEntries || size >= maxStoreBytes
 		case <-ticker.C:
 			full = true
 		}

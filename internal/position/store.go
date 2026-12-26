@@ -17,6 +17,10 @@ const (
 	goneAge       = 30 * 24 * time.Hour
 )
 
+// syncDirFunc syncs the parent directory after renaming the positions file.
+// Replaced in tests.
+var syncDirFunc = syncDir
+
 // Store keeps the read positions of all sources in one JSON file.
 type Store struct {
 	path string
@@ -211,6 +215,9 @@ func (s *Store) save() error {
 	}
 	if err == nil {
 		err = os.Rename(tmp.Name(), s.path)
+	}
+	if err == nil {
+		err = syncDirFunc(filepath.Dir(s.path))
 	}
 	if err != nil {
 		return fmt.Errorf("save positions: %w", err)
