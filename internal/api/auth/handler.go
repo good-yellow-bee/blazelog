@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"time"
@@ -202,6 +203,11 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	// Rotate refresh token (revoke old, create new)
 	newRefreshToken, err := h.tokenService.RotateRefreshTokenWithVersion(ctx, req.RefreshToken, user.ID, user.TokenVersion)
+	if errors.Is(err, ErrTokenUsed) {
+		log.Printf("refresh failed: %v", err)
+		jsonError(w, http.StatusUnauthorized, errCodeUnauthorized, "invalid or expired token")
+		return
+	}
 	if err != nil {
 		log.Printf("refresh error: rotate refresh token: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
