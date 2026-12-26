@@ -80,15 +80,21 @@ func (l *longRun) fail(reason string) (recorded bool) {
 	return true
 }
 
-// decide records the verdict, unless the run was interrupted first.
-func (l *longRun) decide(state string) (decided bool, err error) {
+// decide writes the summary, then records the verdict, unless the run was interrupted first.
+func (l *longRun) decide(state, summary string) (decided bool, err error) {
 	l.end.Lock()
 	defer l.end.Unlock()
 	if l.interrupted() {
 		return false, nil
 	}
 	l.decided = true
-	return true, l.state.update(func(s *runState) { s.State = state })
+	if err := l.appendTo("report.md", "\n"+summary); err != nil {
+		return true, fmt.Errorf("add the summary: %w", err)
+	}
+	if err := l.state.update(func(s *runState) { s.State = state }); err != nil {
+		return true, fmt.Errorf("record the verdict: %w", err)
+	}
+	return true, nil
 }
 
 func (l *longRun) interrupted() bool {
@@ -668,20 +674,17 @@ func (l *longRun) verdict(title string) (ok bool, err error) {
 	if !ok {
 		state = stateFailed
 	}
+	s := l.state.get()
+	summary := fmt.Sprintf("- T16 %s: commit %s, seed %d, %s, %d errors asked for, done: %s\n%s", strings.ToUpper(state), s.Commit, s.Seed, s.Duration,
+		s.Errors, strings.Join(s.Done, ", "), memory)
 	// An interruption can come while the reports are written.
-	decided, err := l.decide(state)
+	decided, err := l.decide(state, summary)
 	if !decided {
 		return interrupted()
 	}
 	if err != nil {
-		return false, fmt.Errorf("record the verdict: %w", err)
+		return false, err
 	}
-	s := l.state.get()
-	summary := fmt.Sprintf("- T16 %s: commit %s, seed %d, %s, %d errors asked for, done: %s\n%s", strings.ToUpper(state), s.Commit, s.Seed, s.Duration,
-		s.Errors, strings.Join(s.Done, ", "), memory)
 	fmt.Print(summary)
-	if err := l.appendTo("report.md", "\n"+summary); err != nil {
-		return false, fmt.Errorf("add the summary: %w", err)
-	}
 	return ok, nil
 }

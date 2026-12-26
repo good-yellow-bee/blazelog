@@ -310,6 +310,9 @@ func TestUnwrittenSummaryFails(t *testing.T) {
 	if os.Geteuid() != 0 && (ok || err == nil || !strings.Contains(err.Error(), "report.md")) {
 		t.Errorf("ok %v, error %v", ok, err)
 	}
+	if s := l.state.get(); os.Geteuid() != 0 && s.State == statePassed {
+		t.Error("a pass was recorded without its summary")
+	}
 }
 
 func TestUnrecordedVerdictFails(t *testing.T) {
