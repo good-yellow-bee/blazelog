@@ -957,13 +957,24 @@ func authCredential(s string) int {
 		}
 		return 0
 	}
-	// The closing quote has as many backslashes before it as the opening one.
-	value := slashes + 1
-	switch i := closingQuote(s, value, s[slashes], slashes); {
-	case i > value+slashes:
-		return i + 1
-	case i < 0 && value < len(s) && isWordByte(s[value]):
-		return lineEnd(s) // never closed
+	// The closing quote has the backslashes of the opening one, after any the value ends with.
+	value, run := slashes+1, 0
+	for i := value; i < len(s) && s[i] != '\n'; i++ {
+		if s[i] == '\\' {
+			run++
+			continue
+		}
+		if s[i] == s[slashes] && run%(2*slashes+2) == slashes {
+			if i == value+slashes {
+				return 0 // empty
+			}
+			return i + 1
+		}
+		run = 0
+	}
+	// Never closed: the first word is the credential.
+	if one := reAuthOne.FindString(s[value:]); strings.Trim(one, "}]") != "" {
+		return value + len(one)
 	}
 	return 0
 }
