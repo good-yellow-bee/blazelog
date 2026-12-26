@@ -19,9 +19,9 @@ const (
 	personalOrderPattern   = `order_?(?:id|no|number|increment_?id)|increment_?id|numer_?zam[oó]wienia`
 
 	secretSuffix = `(?:(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*|\]?(?:\[\w*\]){0,9}\s*(?:=|%3D)[ \t]*)`
-	// lateSecretSuffix is what secretSuffix lacks: a bracket before the closing quote
-	// ("login[password]":), and a separator and its quoted value on different lines.
-	lateSecretSuffix = `(?:(?:\]|(?:\[\w*\]){1,9}\]?)\\?["']\s*(?:=>|=|:)\s*|` +
+	// lateSecretSuffix finds what the first pass leaves: a bracket before the closing quote
+	// ("login[password]":), and a value on another line than its separator.
+	lateSecretSuffix = `(?:(?:\](?:\[\w*\]){0,9}|(?:\[\w*\]){1,9})\]?\\?["']\s*(?:=>|=|:)\s*|` +
 		`\\?["']?(?:[^\S\n]*\n\s*(?:=|%3D|:)\s*|\s*(?:=|%3D|:)[^\S\n]*\n\s*))`
 	printRSecretSuffix   = `(?::protected|:[\w\\]+:private)?\]\s*=>[ \t]*`
 	printRPersonalSuffix = `\]\s*=>\s*`
@@ -137,7 +137,7 @@ var (
 	reURLQuery = regexp.MustCompile(`([?&])([^=&#\s"'<>]+=)([^&#\s"'<>]+)`)
 
 	// 21. Calls that PHP traces print with a password among the arguments
-	rePasswordCall = regexp.MustCompile(`(?:\b(?:PDO|mysqli|wpdb)->__construct|\bmysqli->real_connect|` +
+	rePasswordCall = regexp.MustCompile(`(?:\b(?:PDO|mysqli|wpdb)->__construct|\bmysqli->(?:real_)?connect|\bPDO::connect|` +
 		`\b(?:_getPDO|mysqli_connect|mysqli_real_connect|password_verify|password_hash))\(`)
 
 	// Helper regexes for block/value parsing
@@ -288,10 +288,6 @@ func applyBuiltinRules(text string) string {
 			text = maskPrintRSecrets(text)
 		}
 		text = maskSecretFields(text, &secretFields, false)
-		// A second pass, so that nothing the first one masks is read another way.
-		if strings.IndexByte(text, '\n') >= 0 || strings.IndexByte(text, ']') >= 0 {
-			text = maskSecretFields(text, &lateSecrets, true)
-		}
 	}
 
 	// 6. Keys with known prefixes (sk-, pk-, rk-, gh*_, xox*-, AKIA)
@@ -395,6 +391,12 @@ func applyBuiltinRules(text string) string {
 	// 20. URL query values
 	if h&(hintQuery|hintEq) == (hintQuery | hintEq) {
 		text = maskURLQueries(text)
+	}
+
+	// Secret fields the first pass cannot read. After all other rules, so that no value is
+	// cut before one of them has seen it whole.
+	if fieldSep && (strings.IndexByte(text, '\n') >= 0 || strings.IndexByte(text, ']') >= 0) && maybeSecretField(text) {
+		text = maskSecretFields(text, &lateSecrets, true)
 	}
 
 	// 21. Password arguments, last: the whole list goes, with what other rules left of it
@@ -760,6 +762,13 @@ func maskSecretFields(text string, fields *keyed, late bool) string {
 			continue
 		}
 
+		// A quoted string with its own separator is the next key, which other rules need.
+		if late && startsQuoted(rest) && isKey(text, end) {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
 		if startsQuoted(rest) {
 			if qEnd := scanQuotedString(text, end); qEnd >= 0 {
 				valEnd = qEnd
@@ -805,7 +814,17 @@ func maskSecretFields(text string, fields *keyed, late bool) string {
 
 // isPlaceholderKey reports that the key at text[i] is inside a placeholder of its own.
 func isPlaceholderKey(text string, i int) bool {
-	return i > 0 && text[i-1] == '[' && (i == 1 || !isWordByte(text[i-2])) && rePlaceholderExact.MatchString(text[i-1:])
+	return i > 0 && text[i-1] == '[' && (i == 1 || (text[i-2] != ']' && !isWordByte(text[i-2]))) && rePlaceholderExact.MatchString(text[i-1:])
+}
+
+// isKey reports a quoted string at text[start] that a separator follows.
+func isKey(text string, start int) bool {
+	end := scanQuotedString(text, start)
+	if end < 0 {
+		return false
+	}
+	after := strings.TrimLeft(text[end:], " \t\r\n")
+	return strings.HasPrefix(after, ":") || strings.HasPrefix(after, "=")
 }
 
 // startsQuoted reports a quote or an escaped quote at the start of s.
@@ -1563,12 +1582,13 @@ func maskURLQueries(text string) string {
 
 func maybePasswordCall(text string) bool {
 	return strings.Contains(text, "__construct(") || strings.Contains(text, "mysqli") ||
-		strings.Contains(text, "password_") || strings.Contains(text, "_getPDO(")
+		strings.Contains(text, "password_") || strings.Contains(text, "_getPDO(") ||
+		strings.Contains(text, "PDO::connect(")
 }
 
-// maskPasswordCalls replaces the argument list of a call up to the last ")" of its line, or
-// the rest of a line that was cut off. A trace escaped into one line has "\n#" between its
-// frames. Quotes are not followed: a trace does not escape those inside an argument.
+// maskPasswordCalls replaces the argument list of a call up to the ")" that closes it, or
+// the rest of the frame of a call that was cut off. Quotes are not followed: a trace does
+// not escape those inside an argument.
 func maskPasswordCalls(text string) string {
 	var b strings.Builder
 	cursor := 0
@@ -1577,25 +1597,37 @@ func maskPasswordCalls(text string) string {
 		if open < cursor || open >= len(text) || text[open] == ')' {
 			continue
 		}
-		args := text[open:]
-		if i := strings.IndexByte(args, '\n'); i >= 0 {
-			args = args[:i]
-		}
-		if i := strings.Index(args, `\n#`); i >= 0 {
-			args = args[:i]
-		}
-		if i := strings.LastIndexByte(args, ')'); i >= 0 {
-			args = args[:i]
-		} else {
-			args = strings.TrimRight(args, "\r")
+		end := passwordArgsEnd(text[open:])
+		if end == 0 {
+			continue
 		}
 		b.WriteString(text[cursor:open])
 		b.WriteString(Secret)
-		cursor = open + len(args)
+		cursor = open + end
 	}
 	if cursor == 0 {
 		return text
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// reFrameEnd is what ends a frame: a line, also one escaped as "\n#", and on one line the
+// next frame or the end of a JSON string.
+var reFrameEnd = regexp.MustCompile(`\n|\\n#|\) #\d|\)"[,}\]]`)
+
+// passwordArgsEnd is the length of the arguments at the start of s.
+func passwordArgsEnd(s string) int {
+	if loc := reFrameEnd.FindStringIndex(s); loc != nil {
+		if s[loc[0]] == ')' {
+			return loc[0]
+		}
+		s = s[:loc[0]]
+	}
+	// A ")" with more argument text behind it is part of a password that was cut off.
+	i := strings.LastIndexByte(s, ')')
+	if i >= 0 && (i+1 == len(s) || strings.IndexByte(" \t\r\"\\;.:<", s[i+1]) >= 0) {
+		return i
+	}
+	return len(strings.TrimRight(s, "\r"))
 }

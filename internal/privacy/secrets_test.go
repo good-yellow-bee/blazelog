@@ -19,17 +19,24 @@ func masks(t *testing.T, cases map[string]string) {
 func TestSecretsUnderBracketedAndSplitKeys(t *testing.T) {
 	t.Parallel()
 	masks(t, map[string]string{
-		`{"login[password]":"violet"}`:          `{"login[password]":[secret]}`,
-		`{\"login[password]\":\"violet\"}`:      `{\"login[password]\":[secret]}`,
-		`['login[password]' => 'violet']`:       `['login[password]' => [secret]]`,
-		`{"user[0][api_key]": "violet", "a":1}`: `{"user[0][api_key]": [secret], "a":1}`,
-		"{\"password\":\n  \"violet\"}":         "{\"password\":\n  [secret]}",
-		"'token':\r\n'violet'":                  "'token':\r\n[secret]",
-		"{\"password\"\n:\"violet\"}":           "{\"password\"\n:[secret]}",
-		`klient=[secret]':1`:                    `klient=[secret]':1`,
-		"password:\nviolet":                     "password:\nviolet",
-		"[session]: user logged in":             "[session]: user logged in",
-		`["session"]: "x"`:                      `["session"]: "x"`,
+		`{"login[password]":"violet"}`:               `{"login[password]":[secret]}`,
+		`{\"login[password]\":\"violet\"}`:           `{\"login[password]\":[secret]}`,
+		`['login[password]' => 'violet']`:            `['login[password]' => [secret]]`,
+		`{"user[0][api_key]": "violet", "a":1}`:      `{"user[0][api_key]": [secret], "a":1}`,
+		"{\"password\":\n  \"violet\"}":              "{\"password\":\n  [secret]}",
+		"'token':\r\n'violet'":                       "'token':\r\n[secret]",
+		"{\"password\"\n:\"violet\"}":                "{\"password\"\n:[secret]}",
+		`klient=[secret]':1`:                         `klient=[secret]':1`,
+		`{"registration[password][first]":"violet"}`: `{"registration[password][first]":[secret]}`,
+		`{"user[api_key][0]":"violet"}`:              `{"user[api_key][0]":[secret]}`,
+		"session:\n  \"first_name\": \"Zbyszko\"":    "session:\n  \"first_name\": [name]",
+		"Missing key:\n\"phone\": \"abc 12\"":        "Missing key:\n\"phone\": [phone]",
+		`login[token]": "lastname": "Wielki"`:        `login[token]": "lastname": [name]`,
+		`{"user[0][secret]": "violet"}`:              `{"user[0][secret]": [secret]}`,
+		`{"login[password][0]": "violet"}`:           `{"login[password][0]": [secret]}`,
+		"password:\nviolet":                          "password:\nviolet",
+		"[session]: user logged in":                  "[session]: user logged in",
+		`["session"]: "x"`:                           `["session"]: "x"`,
 	})
 }
 
@@ -49,9 +56,32 @@ func TestPasswordArgumentsInPHPTraces(t *testing.T) {
 		"#0 a.php(1): PDO->__construct('mysql:host=db', 'shop', 'viol":            "#0 a.php(1): PDO->__construct([secret]",
 		"#0 a.php(1): PDO->__construct('db', 'shop', 'viol\n#1 a.php(2): run()":   "#0 a.php(1): PDO->__construct([secret]\n#1 a.php(2): run()",
 		`{"trace":"#0 a.php(1): PDO->__construct('db', 'violet')\n#1 b(2): c()"}`: `{"trace":"#0 a.php(1): PDO->__construct([secret])\n#1 b(2): c()"}`,
+		"#0 a.php(1): mysqli->connect('db', 'shop', 'violet')":                    "#0 a.php(1): mysqli->connect([secret])",
+		"#0 a.php(1): PDO::connect('db', 'shop', 'violet')":                       "#0 a.php(1): PDO::connect([secret])",
+		// cut off, with a ")" in the password
+		"#0 a.php(1): PDO->__construct('db', 'shop', 'vio)letrest":             "#0 a.php(1): PDO->__construct([secret]",
+		"#0 a.php(1): password_verify('vio)let', '$2y$10$ab":                   "#0 a.php(1): password_verify([secret]",
+		"#0 a.php(1): mysqli_real_connect(Object(mysqli), 'db', 'shop', 'viol": "#0 a.php(1): mysqli_real_connect([secret]",
+		// what follows the call on the same line stays
+		"#0 a.php(1): PDO->__construct('violet') #1 b.php(2): run()":         "#0 a.php(1): PDO->__construct([secret]) #1 b.php(2): run()",
+		`{"trace":"#0 a(1): PDO->__construct('violet')","msg":"failed (x)"}`: `{"trace":"#0 a(1): PDO->__construct([secret])","msg":"failed (x)"}`,
 		// nothing to hide
+		"#0 a.php(1): PDO->__construct(\n":               "#0 a.php(1): PDO->__construct(\n",
 		"mysqli_connect(): (HY000/1045): Access denied":  "mysqli_connect(): (HY000/1045): Access denied",
 		"password_hash() expects at least 2 parameters":  "password_hash() expects at least 2 parameters",
 		"my_password_hash('x') and xmysqli_connect('y')": "my_password_hash('x') and xmysqli_connect('y')",
+	})
+}
+
+// An earlier pass must not cut a value that a later rule masks whole.
+func TestBracketedKeyKeepsWhatOtherRulesMask(t *testing.T) {
+	t.Parallel()
+	masks(t, map[string]string{
+		`x[token]": 4111 1111 1111 1111`:       `x[token]": [card]`,
+		`x[password]': Jan Kowalski`:           `x[password]': [name]`,
+		`x[key]' = 00-950 Warszawa`:            `x[key]' = [address]`,
+		`x[password]": ul. Długa 5`:            `x[password]": [address]`,
+		`x[session]": order #000000123`:        `x[session]": [secret] #[order]`,
+		"password:\n \"Jan\nKowalski jan@x.pl": "password:\n [secret]",
 	})
 }

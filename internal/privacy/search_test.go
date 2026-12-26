@@ -17,7 +17,7 @@ func checkSearches(t *testing.T, text string) {
 		}
 	}
 	for name, k := range map[string]*keyed{
-		"secret fields": &secretFields, "print_r secrets": &printRSecrets,
+		"secret fields": &secretFields, "late secrets": &lateSecrets, "print_r secrets": &printRSecrets,
 		"personal fields": &personalFields, "print_r personal fields": &printRPersonal,
 	} {
 		// The rules search again from where their last match ended, at any byte.
