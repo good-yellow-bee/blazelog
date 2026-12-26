@@ -342,10 +342,11 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 				return m[1] + `"` + with + `"`
 			})
 		}
+		message := entry.Message
 		entry.Raw, entry.Message = mask(entry.Raw), mask(entry.Message)
 		// A message taken from a key has lost the name that would mask it.
 		key := p.config.MessageField
-		if value, ok := entry.Fields[key].(string); ok && value == entry.Message && isSignIn(value) {
+		if value, ok := entry.Fields[key].(string); ok && value == message && isSignIn(value) {
 			if key == "remote_user" {
 				entry.Message = with
 			} else if ph := placeholderOf(key); ph != "" {

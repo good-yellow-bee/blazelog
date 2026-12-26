@@ -227,12 +227,16 @@ func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) bool {
 	return cut
 }
 
-// maskTrace masks the lines after the first one. A value that starts in the first line
-// is hidden in them only when the whole text is masked. Of the lines, only the last ones
-// that both ways mask alike are then kept.
+// maskTrace masks the lines of the trace. A value that starts before them is hidden in
+// them only when the whole text is masked: then only the last lines that both ways mask
+// alike are kept.
 func maskTrace(m *privacy.Masker, mask func(string) string, raw, maskedRaw, trace string) string {
 	masked := mask(trace)
 	head, tail, more := strings.Cut(raw, "\n")
+	// A parser can keep several lines before the trace.
+	if before, ok := strings.CutSuffix(raw, "\n"+trace); ok {
+		head, tail, more = before, trace, true
+	}
 	if !more {
 		return masked
 	}
@@ -248,11 +252,10 @@ func maskTrace(m *privacy.Masker, mask func(string) string, raw, maskedRaw, trac
 		return masked
 	}
 	// A parser that took something off the lines leaves nothing to compare.
-	_, rest, ok := strings.Cut(maskedRaw, "\n")
-	if !ok || trace != tail {
+	if trace != tail {
 		return privacy.Secret
 	}
-	a, b := strings.Split(rest, "\n"), strings.Split(masked, "\n")
+	a, b := strings.Split(maskedRaw, "\n"), strings.Split(masked, "\n")
 	same := 0
 	for same < min(len(a), len(b)) && a[len(a)-1-same] == b[len(b)-1-same] {
 		same++

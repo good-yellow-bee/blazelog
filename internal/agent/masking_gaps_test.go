@@ -114,6 +114,15 @@ func TestATraceKeepsOnlyWhatBothWaysMaskAlike(t *testing.T) {
 	}
 }
 
+func TestASecretStartedBeforeTheTraceStaysHiddenInIt(t *testing.T) {
+	p := parser.NewMagentoParser(&parser.Options{IncludeRaw: true})
+	got := masked(t, p, "[2026-01-02T15:04:05+00:00] main.ERROR: Request failed", `password="amber`,
+		`#0 /app/a.php(12): foo(quartz-owl")`)
+	if strings.Contains(got, "quartz-owl") {
+		t.Error(got)
+	}
+}
+
 func TestASecretStartedInTheFirstLineStaysHiddenInTheTrace(t *testing.T) {
 	wordpress := parser.NewWordPressParser(&parser.Options{IncludeRaw: true})
 	fpm := parser.NewPHPParser(&parser.Options{IncludeRaw: true})
