@@ -545,3 +545,152 @@ func TestDiskBuffer_Closed(t *testing.T) {
 		t.Errorf("second Close: %v", err)
 	}
 }
+
+func TestDiskBuffer_KeepNoteShrinksAndSurvivesReopen(t *testing.T) {
+	cfg := Config{Dir: t.TempDir()}
+	b := open(t, cfg)
+	big := make([][]byte, 20)
+	for i := range big {
+		big[i] = []byte(strings.Repeat("x", 2048))
+	}
+	if err := b.Write(big, []byte("pos-100")); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	beforeInfo, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.KeepNote([]byte("pos-100"))
+	batch, err := b.Next(100, 1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Entries) != 20 {
+		t.Fatalf("got %d entries, want 20", len(batch.Entries))
+	}
+	if err := b.Ack(batch); err != nil {
+		t.Fatal(err)
+	}
+	if b.Len() != 0 {
+		t.Fatalf("Len = %d, want 0", b.Len())
+	}
+	afterInfo, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Size() >= beforeInfo.Size()/2 || afterInfo.Size() > 256 {
+		t.Fatalf("buffer file did not shrink: before=%d after=%d", beforeInfo.Size(), afterInfo.Size())
+	}
+
+	b = reopen(t, b)
+	if b.Len() != 0 {
+		t.Fatalf("reopened Len = %d, want 0", b.Len())
+	}
+	if got := string(bytes.Join(b.Notes(), []byte(","))); got != "pos-100" {
+		t.Fatalf("reopened Notes = %q, want %q", got, "pos-100")
+	}
+
+	if err := b.ClearKeepNote(); err != nil {
+		t.Fatal(err)
+	}
+	resetInfo, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resetInfo.Size() != headerSize {
+		t.Fatalf("after ClearKeepNote size = %d, want %d", resetInfo.Size(), headerSize)
+	}
+	b = reopen(t, b)
+	if notes := b.Notes(); len(notes) != 0 {
+		t.Fatalf("reopened after ClearKeepNote got notes %q, want none", notes)
+	}
+}
+
+func TestDiskBuffer_KeepNoteSmallWriteAndPartialAck(t *testing.T) {
+	// Small single entry shorter than its note: final Ack must still persist ack and keep note.
+	b := open(t, Config{Dir: t.TempDir()})
+	note := []byte(strings.Repeat("n", 200))
+	if err := b.Write([][]byte{[]byte("tiny")}, note); err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	b.KeepNote(note)
+	batch, err := b.Next(10, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Ack(batch); err != nil {
+		t.Fatal(err)
+	}
+	b = reopen(t, b)
+	if b.Len() != 0 {
+		t.Fatalf("small write reopened Len = %d, want 0", b.Len())
+	}
+	if got := string(bytes.Join(b.Notes(), []byte(","))); got != string(note) {
+		t.Fatalf("small write reopened Notes len = %d, want %d", len(got), len(note))
+	}
+
+	// Two separate writes with distinct notes: partial ack of write 1 must keep both notes on reopen.
+	b2 := open(t, Config{Dir: t.TempDir()})
+	if err := b2.Write([][]byte{[]byte("entry-a")}, []byte("note-a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := b2.Write([][]byte{[]byte("entry-b")}, []byte("note-b")); err != nil {
+		t.Fatal(err)
+	}
+	b2.Release()
+	b2.KeepNote([]byte("note-a+b"))
+	batch1, err := b2.Next(1, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b2.Ack(batch1); err != nil {
+		t.Fatal(err)
+	}
+	b2 = reopen(t, b2)
+	if got := string(bytes.Join(b2.Notes(), []byte(","))); got != "note-a,note-b" {
+		t.Fatalf("partial ack reopened Notes = %q, want %q", got, "note-a,note-b")
+	}
+
+	// Small first write followed by a large second write: acknowledging both must shrink the file and leave zero entries.
+	b3 := open(t, Config{Dir: t.TempDir()})
+	if err := b3.Write([][]byte{[]byte("tiny")}, note); err != nil {
+		t.Fatal(err)
+	}
+	big := make([][]byte, 20)
+	for i := range big {
+		big[i] = []byte(strings.Repeat("y", 2048))
+	}
+	if err := b3.Write(big, []byte("note-big")); err != nil {
+		t.Fatal(err)
+	}
+	b3.Release()
+	beforeInfo, err := os.Stat(b3.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b3.KeepNote(note)
+	batch3, err := b3.Next(100, 1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b3.Ack(batch3); err != nil {
+		t.Fatal(err)
+	}
+	afterInfo, err := os.Stat(b3.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Size() >= beforeInfo.Size()/2 {
+		t.Fatalf("multi-write buffer did not shrink: before=%d after=%d", beforeInfo.Size(), afterInfo.Size())
+	}
+	b3 = reopen(t, b3)
+	if b3.Len() != 0 {
+		t.Fatalf("multi-write reopened Len = %d, want 0", b3.Len())
+	}
+	if got := string(bytes.Join(b3.Notes(), []byte(","))); got != string(note) {
+		t.Fatalf("multi-write reopened Notes len = %d, want %d", len(got), len(note))
+	}
+}

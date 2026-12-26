@@ -140,6 +140,59 @@ func TestDeletingLogsGoesThroughTheServer(t *testing.T) {
 	}
 }
 
+func TestDeletingLogsShowsTheSearchedText(t *testing.T) {
+	for text, trimmed := range map[string]bool{" jan@example.com ": true, "jan@example.com": false} {
+		calls := fakeServer(t)
+		answerPrompt(t, "y\n")
+		logsProjectName, logsProjectID, logsSearchText, logsForce = "shop", "", text, false
+		printed := stdoutOf(t, func() {
+			if err := logsEraseCmd.RunE(logsEraseCmd, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !strings.Contains(printed, `containing "jan@example.com" from project`) {
+			t.Errorf("%q: the question does not show the text: %q", text, printed)
+		}
+		if strings.Contains(printed, "Warning: spaces") != trimmed {
+			t.Errorf("%q: warned = %v: %q", text, !trimmed, printed)
+		}
+		if !slices.Contains(*calls, "erase p2 jan@example.com") {
+			t.Errorf("%q: server was asked for %q", text, *calls)
+		}
+	}
+}
+
+func TestForcedLogDeletionDoesNotPrintTheText(t *testing.T) {
+	fakeServer(t)
+	logsProjectName, logsProjectID, logsSearchText, logsForce = "shop", "", " jan@example.com ", true
+	printed := stdoutOf(t, func() {
+		if err := logsEraseCmd.RunE(logsEraseCmd, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Contains(printed, "jan@example.com") || !strings.Contains(printed, "Warning: spaces") {
+		t.Errorf("printed: %q", printed)
+	}
+}
+
+func stdoutOf(t *testing.T, run func()) string {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	old := os.Stdout
+	os.Stdout = f
+	defer func() { os.Stdout = old }()
+	run()
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func TestDeletingLogsReportsWhatTheServerSays(t *testing.T) {
 	fakeServer(t)
 	logsProjectName, logsProjectID, logsSearchText, logsForce = "missing", "", "x", true

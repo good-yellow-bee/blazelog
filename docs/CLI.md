@@ -56,7 +56,7 @@ blazelog project add-member --name shop-a --username alice --role operator
 blazelog project remove-member --name shop-a --username alice
 ```
 
-`--user-id` can replace `--username`. `add-member` for an existing member changes the role. What a user may do depends on the role of the account; the role in the project is only shown in the list of members.
+`--user-id` can replace `--username`. `add-member` for an existing member changes the role. What a user may do depends on the role of the account; the role in the project is only stored and listed, and the web panel does not show it.
 
 ## Agents
 

@@ -256,7 +256,7 @@ func TestTokenService_Lifecycle(t *testing.T) {
 	}
 
 	// Expired token cleanup
-	expiredSvc := NewTokenService(env.store, -time.Minute)
+	expiredSvc := NewTokenService(env.store, -25*time.Hour)
 	expiredTok, err := expiredSvc.CreateRefreshToken(ctx, u.ID)
 	if err != nil {
 		t.Fatalf("create expired token: %v", err)
