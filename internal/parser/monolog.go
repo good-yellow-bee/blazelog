@@ -515,7 +515,7 @@ func (p *monologParser) IsStartOfEntry(line string) bool {
 	return monologStart.MatchString(line) || isJSONRecord(line)
 }
 
-// isJSONRecord recognises a record of a formatter that writes the keys in another order.
+// isJSONRecord recognizes a record of a formatter that writes the keys in another order.
 func isJSONRecord(line string) bool {
 	if !strings.HasPrefix(line, "{") || !strings.Contains(line, `"level_name":`) || !strings.Contains(line, `"datetime":`) {
 		return false
