@@ -159,8 +159,8 @@ func (m *mockProjectRepository) GetByName(ctx context.Context, name string) (*mo
 	return nil, nil
 }
 func (m *mockProjectRepository) List(ctx context.Context) ([]*models.Project, error) { return nil, nil }
-func (m *mockProjectRepository) UpdateFields(context.Context, string, string, *string, time.Time) error {
-	return nil
+func (m *mockProjectRepository) UpdateFields(context.Context, string, string, *string, time.Time) (*models.Project, error) {
+	return nil, nil
 }
 
 func (m *mockProjectRepository) Update(ctx context.Context, project *models.Project) error {

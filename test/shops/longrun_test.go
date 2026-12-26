@@ -325,6 +325,10 @@ func TestUnrecordedVerdictFails(t *testing.T) {
 	if ok || err == nil || !strings.Contains(err.Error(), "state.json") {
 		t.Errorf("ok %v, error %v", ok, err)
 	}
+	report, err := os.ReadFile(filepath.Join(l.d.work, "report.md"))
+	if err != nil || strings.Contains(string(report), "PASSED") || !strings.Contains(string(report), "T16 FAILED") {
+		t.Errorf("%v: %s", err, report)
+	}
 }
 
 // A request that never reached the trigger caused nothing; a few of them do not fail the long run.

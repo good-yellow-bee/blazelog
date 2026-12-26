@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -83,5 +84,37 @@ func TestTokenRotationKeepsTheOldTokenWhenTheNewOneFails(t *testing.T) {
 	}
 	if _, err := NewTokenService(env.store, time.Hour).ValidateRefreshToken(ctx, plain); err != nil {
 		t.Errorf("old token: %v", err)
+	}
+}
+
+type brokenUsers struct{ storage.UserRepository }
+
+func (brokenUsers) GetByID(context.Context, string) (*models.User, error) {
+	return nil, errors.New("database is locked")
+}
+
+type brokenUserStorage struct{ storage.Storage }
+
+func (s brokenUserStorage) Users() storage.UserRepository { return brokenUsers{s.Storage.Users()} }
+
+func TestHandler_RefreshAnswers500OnDatabaseErrors(t *testing.T) {
+	for name, broken := range map[string]func(storage.Storage) storage.Storage{
+		"user lookup": func(s storage.Storage) storage.Storage { return brokenUserStorage{s} },
+		"token rotation": func(s storage.Storage) storage.Storage {
+			return &hookedStorage{Storage: s, hook: func() { s.Close() }}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newAuthTestEnv(t, 5)
+			user := env.seedUser(t, "broken", "ValidPassword123!", models.RoleViewer)
+			token, err := NewTokenService(env.store, time.Hour).CreateRefreshToken(context.Background(), user.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := NewHandler(broken(env.store), env.handler.jwtService, env.lockout, time.Hour)
+			if code := doRefresh(h, `{"refresh_token":"`+token+`"}`); code != http.StatusInternalServerError {
+				t.Errorf("status = %d, want 500", code)
+			}
+		})
 	}
 }
