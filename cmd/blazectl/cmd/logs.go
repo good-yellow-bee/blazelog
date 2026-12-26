@@ -76,11 +76,14 @@ Examples:
 			return fmt.Errorf("count matching logs: %w", err)
 		}
 
+		if text != logsSearchText {
+			fmt.Printf("Warning: spaces at the ends of --text are ignored, searching for %q.\n", text)
+		}
 		fmt.Printf("Found %d matching log entries in project '%s'.\n", preview.Matching, project.Name)
 		if preview.Matching == 0 {
 			return nil
 		}
-		prompt := fmt.Sprintf("Delete %d matching log entries from project '%s'? [y/N]: ", preview.Matching, project.Name)
+		prompt := fmt.Sprintf("Delete %d matching log entries containing %q from project '%s'? [y/N]: ", preview.Matching, text, project.Name)
 		if ok, err := confirmed(logsForce, prompt); !ok {
 			return err
 		}
