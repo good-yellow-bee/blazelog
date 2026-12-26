@@ -762,7 +762,7 @@ func maskSecretFields(text string, fields *keyed, late bool) string {
 			continue
 		}
 
-		// A quoted string with its own separator is the next key, which other rules need.
+		// A quoted string with its own separator is the next key, not a value.
 		if late && startsQuoted(rest) && isKey(text, end) {
 			b.WriteString(text[cursor:end])
 			cursor = end
@@ -820,7 +820,8 @@ func isPlaceholderKey(text string, i int) bool {
 // isKey reports a quoted string at text[start] that a separator follows.
 func isKey(text string, start int) bool {
 	end := scanQuotedString(text, start)
-	if end < 0 {
+	// A string escaped twice seems to end at a quote inside it.
+	if end < 0 || strings.HasSuffix(text[:end], `\\\"`) {
 		return false
 	}
 	after := strings.TrimLeft(text[end:], " \t\r\n")
@@ -1614,7 +1615,7 @@ func maskPasswordCalls(text string) string {
 
 // reFrameEnd is what ends a frame: a line, also one escaped as "\n#", and on one line the
 // next frame or the end of a JSON string.
-var reFrameEnd = regexp.MustCompile(`\n|\\n#|\) #\d|\)"[,}\]]`)
+var reFrameEnd = regexp.MustCompile(`\n|\\n#|\) #\d+ |\)"[,}\]]`)
 
 // passwordArgsEnd is the length of the arguments at the start of s.
 func passwordArgsEnd(s string) int {

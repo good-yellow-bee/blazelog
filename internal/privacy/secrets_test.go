@@ -34,6 +34,7 @@ func TestSecretsUnderBracketedAndSplitKeys(t *testing.T) {
 		`login[token]": "lastname": "Wielki"`:        `login[token]": "lastname": [name]`,
 		`{"user[0][secret]": "violet"}`:              `{"user[0][secret]": [secret]}`,
 		`{"login[password][0]": "violet"}`:           `{"login[password][0]": [secret]}`,
+		`{\"login[password]\":\"vio\\\":let\"}`:      `{\"login[password]\":[secret]:let\"}`,
 		"password:\nviolet":                          "password:\nviolet",
 		"[session]: user logged in":                  "[session]: user logged in",
 		`["session"]: "x"`:                           `["session"]: "x"`,
@@ -62,6 +63,7 @@ func TestPasswordArgumentsInPHPTraces(t *testing.T) {
 		"#0 a.php(1): PDO->__construct('db', 'shop', 'vio)letrest":             "#0 a.php(1): PDO->__construct([secret]",
 		"#0 a.php(1): password_verify('vio)let', '$2y$10$ab":                   "#0 a.php(1): password_verify([secret]",
 		"#0 a.php(1): mysqli_real_connect(Object(mysqli), 'db', 'shop', 'viol": "#0 a.php(1): mysqli_real_connect([secret]",
+		"#0 a.php(1): password_verify('violet) #1abc', '2y')":                  "#0 a.php(1): password_verify([secret])",
 		// what follows the call on the same line stays
 		"#0 a.php(1): PDO->__construct('violet') #1 b.php(2): run()":         "#0 a.php(1): PDO->__construct([secret]) #1 b.php(2): run()",
 		`{"trace":"#0 a(1): PDO->__construct('violet')","msg":"failed (x)"}`: `{"trace":"#0 a(1): PDO->__construct([secret])","msg":"failed (x)"}`,
