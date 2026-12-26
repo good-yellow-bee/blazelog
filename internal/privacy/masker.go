@@ -45,8 +45,8 @@ type compiledCustom struct {
 // A Masker is safe for concurrent use by multiple goroutines.
 type Masker struct {
 	custom []compiledCustom
-	// texts finds what the custom patterns put into a text; nil without them.
-	texts *regexp.Regexp
+	// texts are what the custom patterns put into a text.
+	texts []string
 }
 
 var builtinPlaceholders = []string{Email, IP, Token, Secret, Card, Name, Address, Phone, Order, Query}
@@ -69,8 +69,7 @@ func New(patterns []CustomPattern) (*Masker, error) {
 	if len(patterns) == 0 {
 		return defaultMasker, nil
 	}
-	compiled := make([]compiledCustom, 0, len(patterns))
-	var texts []string
+	m := &Masker{}
 	for i, p := range patterns {
 		if p.Pattern == "" {
 			return nil, fmt.Errorf("custom masking pattern[%d] (%s): pattern is required", i, p.Name)
@@ -83,16 +82,12 @@ func New(patterns []CustomPattern) (*Masker, error) {
 		if repl == "" {
 			repl = Secret
 		}
-		compiled = append(compiled, compiledCustom{re: re, replacement: repl})
+		m.custom = append(m.custom, compiledCustom{re: re, replacement: repl})
 		for _, text := range reReference.Split(repl, -1) {
 			if text != "" {
-				texts = append(texts, regexp.QuoteMeta(text))
+				m.texts = append(m.texts, text)
 			}
 		}
-	}
-	m := &Masker{custom: compiled}
-	if len(texts) > 0 {
-		m.texts = regexp.MustCompile(strings.Join(texts, "|"))
 	}
 	return m, nil
 }
@@ -164,6 +159,9 @@ type Span struct {
 // the original where it can begin.
 type piece struct{ from, to, first, last int }
 
+// maxSteps is how many places HideSpans looks at: a line can be made to have millions.
+const maxSteps = 100_000
+
 // HideSpans hides the spans of original in masked, which is original after masking. It only
 // replaces parts of masked, so whatever is hidden there stays hidden. Where masking changed
 // more than it can follow, for example by a custom pattern that swaps two parts, it hides
@@ -176,17 +174,17 @@ func (m *Masker) HideSpans(original, masked string, spans []Span) string {
 	if strings.IndexByte(original, 0) >= 0 {
 		original, spans = dropNUL(original, spans)
 	}
-	between := betweenPlaceholders(masked)
-	pieces, ok := placePieces(original, masked, between)
-	marked := ok // each placeholder in it stands for a value
-	if !ok && m.texts != nil {
-		pieces, ok = placePieces(original, masked, m.betweenTexts(masked, between))
-	}
-	if !ok {
-		return spans[0].With
+	pieces := betweenPlaceholders(masked, len(masked))
+	marked := placePieces(original, masked, pieces) // then each placeholder in it stands for a value
+	if !marked {
+		pieces = m.betweenTexts(masked, betweenPlaceholders(masked, beforeMark(masked)))
+		if m.canShow(original, spans) || !placePieces(original, masked, pieces) {
+			return spans[0].With
+		}
 	}
 
 	var hidden []Span
+	steps := 0
 	for _, p := range pieces {
 		text := masked[p.from:p.to]
 		next, _ := slices.BinarySearchFunc(spans, p.first, func(s Span, first int) int { return s.To - first - 1 })
@@ -197,10 +195,16 @@ func (m *Masker) HideSpans(original, masked string, spans []Span) string {
 			}
 			// Each place counts: which one it was cannot be told.
 			last := min(p.last, s.To-1)
+			if steps++; steps > maxSteps {
+				return spans[0].With
+			}
 			for at := max(p.first, s.From-len(text)+1); at <= last; at++ {
 				i := strings.Index(original[at:last+len(text)], text)
 				if i < 0 {
 					break
+				}
+				if steps++; steps > maxSteps {
+					return spans[0].With
 				}
 				at += i
 				start, stop := max(s.From-at, 0), min(s.To-at, len(text))
@@ -222,21 +226,40 @@ func (m *Masker) HideSpans(original, masked string, spans []Span) string {
 
 var reWord = regexp.MustCompile(`[\p{L}\p{N}]`)
 
-// betweenPlaceholders returns the parts of a masked text without its placeholders and the
-// mark on cut text.
-func betweenPlaceholders(masked string) []piece {
-	end := len(masked)
-	if strings.HasSuffix(masked, " bytes left out]") {
-		if mark := strings.LastIndex(masked, " [cut by blazelog: "); mark >= 0 {
-			end = mark
-			// The cut can go through a placeholder.
-			if open := strings.LastIndexByte(masked[:end], '['); open >= 0 && slices.ContainsFunc(builtinPlaceholders, func(p string) bool {
-				return strings.HasPrefix(p, masked[open:end])
-			}) {
-				end = open
+// beforeMark returns where the mark on cut text begins, or the placeholder that was cut
+// before it.
+func beforeMark(masked string) int {
+	mark := strings.LastIndex(masked, cutMark)
+	if mark < 0 {
+		return len(masked)
+	}
+	open := strings.LastIndexByte(masked[:mark], '[')
+	if open >= 0 && slices.ContainsFunc(builtinPlaceholders, func(p string) bool { return strings.HasPrefix(p, masked[open:mark]) }) {
+		return open
+	}
+	return mark
+}
+
+const cutMark = " [cut by blazelog: "
+
+// canShow tells whether a text of the custom patterns, or the mark on cut text, stands in the
+// original where a span is: there it would be taken for masked.
+func (m *Masker) canShow(original string, spans []Span) bool {
+	if mark := strings.LastIndex(original, cutMark); mark >= 0 && spans[len(spans)-1].To > mark {
+		return true
+	}
+	for _, s := range spans {
+		for _, text := range m.texts {
+			if strings.Contains(original[max(0, s.From-len(text)+1):min(len(original), s.To+len(text)-1)], text) {
+				return true
 			}
 		}
 	}
+	return false
+}
+
+// betweenPlaceholders returns the parts of a masked text without its placeholders, as far as end.
+func betweenPlaceholders(masked string, end int) []piece {
 	var pieces []piece
 	from := 0
 	for at := 0; at < end; at++ {
@@ -250,7 +273,8 @@ func betweenPlaceholders(masked string) []piece {
 				continue
 			}
 			to := at
-			// It can bring its own quotes, or take those of the value.
+			// It can bring its own quotes, or take those of the value. A rule that hides a
+			// placeholder leaves its bracket.
 			if to > from && masked[to-1] == '"' {
 				to--
 			}
@@ -258,7 +282,7 @@ func betweenPlaceholders(masked string) []piece {
 				pieces = append(pieces, piece{from: from, to: to})
 			}
 			at += len(p) - 1
-			if at+1 < end && masked[at+1] == '"' {
+			for at+1 < end && (masked[at+1] == '"' || masked[at+1] == ']') {
 				at++
 			}
 			from = at + 1
@@ -273,31 +297,37 @@ func betweenPlaceholders(masked string) []piece {
 
 // betweenTexts splits the pieces at what the custom patterns put between them.
 func (m *Masker) betweenTexts(masked string, pieces []piece) []piece {
-	var split []piece
-	for _, p := range pieces {
-		from := p.from
-		for _, loc := range m.texts.FindAllStringIndex(masked[p.from:p.to], -1) {
-			if from < p.from+loc[0] {
-				split = append(split, piece{from: from, to: p.from + loc[0]})
+	for _, text := range m.texts {
+		var split []piece
+		for _, p := range pieces {
+			for {
+				i := strings.Index(masked[p.from:p.to], text)
+				if i < 0 {
+					break
+				}
+				if i > 0 {
+					split = append(split, piece{from: p.from, to: p.from + i})
+				}
+				p.from += i + len(text)
 			}
-			from = p.from + loc[1]
+			if p.from < p.to {
+				split = append(split, p)
+			}
 		}
-		if from < p.to {
-			split = append(split, piece{from: from, to: p.to})
-		}
+		pieces = split
 	}
-	return split
+	return pieces
 }
 
 // placePieces finds where the pieces can stand in the original, or returns false if they
 // don't all stand there in this order.
-func placePieces(original, masked string, pieces []piece) ([]piece, bool) {
+func placePieces(original, masked string, pieces []piece) bool {
 	place := 0
 	for i := range pieces {
 		p := &pieces[i]
 		at := strings.Index(original[place:], masked[p.from:p.to])
 		if at < 0 {
-			return nil, false
+			return false
 		}
 		p.first = place + at
 		place = p.first + p.to - p.from
@@ -308,7 +338,7 @@ func placePieces(original, masked string, pieces []piece) ([]piece, bool) {
 		p.last = strings.LastIndex(original[:end], masked[p.from:p.to])
 		end = p.last
 	}
-	return pieces, true
+	return true
 }
 
 // dropNUL removes NUL bytes, as MaskText does.

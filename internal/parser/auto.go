@@ -50,7 +50,8 @@ func (p *autoParser) ParseWithContext(ctx context.Context, line string) (*models
 }
 
 // MaskSignIn asks the format that reads the line, then the others that match it, until one
-// finds the name. The values to hide are those of all of them.
+// finds the name. The values to hide are those of every format that matches the line, also
+// only before it was cut.
 func (p *autoParser) MaskSignIn(entry *models.LogEntry, text, whole string) *NamedValues {
 	line := entry.Raw
 	first, _, _ := strings.Cut(line, "\n")

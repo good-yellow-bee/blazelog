@@ -30,7 +30,7 @@ Masking is on by default and covers the message, the raw text, the URI, all fiel
 | `[address]` | Polish and English street addresses, Polish and UK postcodes, and address fields |
 | `[query]` | Values in the query part of a URL; the parameter names stay |
 
-In a format of your own, the value of a group with such a name is masked in the raw text and the message too, not only in its field.
+In a format of your own, the value of a group with such a name is masked in the raw text and the message too, not only in its field. If a masking pattern of your own moves or removes parts of the same text, so that the value can no longer be found in it, the whole text is masked.
 
 **What stays readable:** class names, file paths, line numbers, software versions, SQL error codes, times, the structure of stack traces, and request IDs written as `[request_id:<20 hex digits>]` at the start of a message. A surname alone, a rare first name or a short number such as `sort order 2` is not recognized as personal data.
 

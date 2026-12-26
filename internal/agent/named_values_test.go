@@ -50,9 +50,8 @@ var ownLines = []string{
 	"login password=violet for violet name",
 }
 
-// ownMasked returns the entry of text as the agent sends it: read by auto that knows
-// only these formats, or by the format itself if it is alone.
-func ownMasked(t testing.TB, text string, formats ...parser.CustomParserConfig) *models.LogEntry {
+// ownParser returns auto that knows only these formats, or the format itself if it is alone.
+func ownParser(t testing.TB, formats ...parser.CustomParserConfig) parser.Parser {
 	t.Helper()
 	registry := parser.DefaultRegistry
 	parser.DefaultRegistry = parser.NewRegistry()
@@ -65,7 +64,13 @@ func ownMasked(t testing.TB, text string, formats ...parser.CustomParserConfig) 
 		name = formats[0].Name
 	}
 	p, _ := parser.New(name, parser.DefaultParserOptions())
-	return maskedLines(t, newJoiner(p, privacy.Default()), strings.Split(text, "\n")...)
+	return p
+}
+
+// ownMasked returns the entry of text as the agent sends it.
+func ownMasked(t testing.TB, text string, formats ...parser.CustomParserConfig) *models.LogEntry {
+	t.Helper()
+	return maskedLines(t, newJoiner(ownParser(t, formats...), privacy.Default()), strings.Split(text, "\n")...)
 }
 
 func maskedLines(t testing.TB, j *joiner, lines ...string) *models.LogEntry {
@@ -119,8 +124,8 @@ func eachOwnCase(visit func(formats string, line int, cfgs []parser.CustomParser
 	}
 }
 
-// The file holds what stayed readable before the values of several formats were hidden
-// together; nothing else may. Cases are numbers of sets in Shown, one per line of ownLines.
+// The file holds the most that each text of an entry may show. Cases are numbers of sets in
+// Shown, one per line of ownLines.
 func TestOwnFormatsShowNothingThatWasHidden(t *testing.T) {
 	data, err := os.ReadFile("testdata/named_values.json")
 	if err != nil {
@@ -236,8 +241,64 @@ func TestValuesOfNamedGroupsAreHiddenInEveryText(t *testing.T) {
 				{Name: "json", JSONMode: true, MessageField: "msg"},
 				{Name: "pin", Pattern: `"pin":"(?P<password>[^"]+)"`},
 			},
-			`{"pin":"a\/b","ctx":["a/b"],"msg":"pin a\/b"}`, `{"pin":"[secret]","ctx":["a/b"],"msg":"pin a\/b"}`, "pin [secret]",
-			map[string]string{"pin": "[secret]", "ctx": "[[secret]]"},
+			`{"pin":"a\/b","n":1}`, `{"pin":"[secret]","n":1}`, "", map[string]string{"pin": "[secret]"},
+		},
+		"a message that JSON escapes": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true, MessageField: "msg"},
+				{Name: "pin", Pattern: `pin (?P<password>[^" ]+)`},
+			},
+			`{"msg":"pin a\/b \"ok\""}`, `{"msg":"pin [secret] \"ok\""}`, `pin [secret] "ok"`, nil,
+		},
+		"JSON values taken with their quotes and brackets": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "ship", Pattern: `"ship":(?P<shipping_address>.*\]),`},
+			},
+			`{"ship":["Jos\u00e9","violet","violet",{"no":4711}],"ok":true}`, `{"ship":[address],"ok":true}`, "",
+			map[string]string{"ship": "[[address] [address] [address] map[no:[address]]]", "ok": "true"},
+		},
+		"part of an escaped JSON text": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true, MessageField: "msg"},
+				{Name: "pin", Pattern: `pin \W*(?P<password>\w+)`},
+			},
+			`{"msg":"zażółć\/ in pin \u017cab in","u":"in"}`, `{"msg":"zażółć\/ in pin \[secret] in","u":"in"}`,
+			"zażółć/ in pin [secret] in", map[string]string{"u": "in"},
+		},
+		"a trace among the JSON keys": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `"stack_trace":"(?P<password>\w+)`},
+			},
+			`{"stack_trace":"violet"}`, `{"stack_trace":"[secret]"}`, "", map[string]string{"stack_trace": "[secret]"},
+		},
+		"keys masked to the same text": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `"(?P<password>violet)"`},
+			},
+			`{"a@example.com":["violet"],"b@example.com":["x","y"]}`, `{"[email]":["[secret]"],"[email]":["x","y"]}`, "", nil,
+		},
+		"a line that ends in the name": {
+			[]parser.CustomParserConfig{{JSONMode: true}},
+			`{"a":1,"remote_user":"jsmith`, `{"a":1,"remote_user":"[name]`, `{"a":1,"remote_user":"[name]`, nil,
+		},
+		"a name inside a value that the rules mask": {
+			[]parser.CustomParserConfig{{Pattern: `password=\w+:(?P<remote_user>\w+)`}},
+			"10:00 password=violet:jsmith opened", "10:00 password=[secret]] opened", "", nil,
+		},
+		"a line that looks cut": {
+			[]parser.CustomParserConfig{{Pattern: `who=(?P<password>\w+)`}},
+			"start [cut by blazelog: who=violet bytes left out]", "start [cut by blazelog: who=[secret] bytes left out]", "", nil,
+		},
+		"a field under a masked key": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `code (?P<password>\w+)`},
+			},
+			`{"jan@example.com":{"x":"code violet"}}`, `{"[email]":{"x":"code [secret]"}}`, "",
+			map[string]string{"[email]": "map[x:code [secret]]"},
 		},
 	} {
 		if test.formats[0].Name == "" {
@@ -276,13 +337,14 @@ func TestARepetitiveLineTakesLittleTimeAndMemory(t *testing.T) {
 		line string
 	}{
 		"one long value": {parser.CustomParserConfig{Pattern: `^(?P<password>.*)$`}, strings.Repeat("a@b.co x ", MaxEntryBytes/9)},
-		"many values":    {parser.CustomParserConfig{JSONMode: true}, "{\"a\x00\":[" + strings.Repeat(`{"remote_user":"jsmith"},`, 2500) + "1]}"},
+		"many values":    {parser.CustomParserConfig{JSONMode: true}, "{\"a\":[" + strings.Repeat(`{"remote_user":"jsmith"},`, 2500) + `"pin violet"]}`},
+		"many places":    {parser.CustomParserConfig{JSONMode: true}, `{"u":"pin a","msg":"\n` + strings.Repeat("a@b.co a ", 2000) + strings.Repeat(" a", 9000) + `"}`},
 	} {
 		test.cfg.Name = "own"
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		start := time.Now()
-		ownMasked(t, test.line, test.cfg)
+		ownMasked(t, test.line, test.cfg, parser.CustomParserConfig{Name: "pin", Pattern: `pin (?P<password>\w+)`})
 		took := time.Since(start)
 		runtime.ReadMemStats(&after)
 		if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 200 || took > 2*time.Second {
@@ -306,6 +368,8 @@ func TestANameCutAtTheEntryLimitIsHidden(t *testing.T) {
 			pad(" user=") + " user=jsmith end " + rest},
 		"optional name": {parser.CustomParserConfig{Pattern: `^x+(?: user=(?P<remote_user>\S+) end)?.*$`},
 			pad(" user=") + " user=jsmith end " + rest},
+		"end just after the cut": {parser.CustomParserConfig{Pattern: `^user=(?P<remote_user>\S+) x+ end`},
+			"user=jsmith " + strings.Repeat("x", MaxEntryBytes) + " end "},
 		"name far before the cut": {parser.CustomParserConfig{Pattern: `^user=(?P<remote_user>\S+) x+ end y+$`},
 			"user=jsmith " + pad("") + " end " + rest},
 	} {
@@ -315,19 +379,15 @@ func TestANameCutAtTheEntryLimitIsHidden(t *testing.T) {
 			if kind == "cut line" && name == "json" {
 				line.Text = test.line[:len(test.line)-2] + strings.Repeat("y", maxLineBytes-len(test.line)+2)
 			}
-			p, err := parser.NewCustomParser(&test.cfg, &parser.Options{IncludeRaw: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			j := newJoiner(p, privacy.Default())
-			done := append(j.add(&line), j.closeAll()...)
-			for _, text := range []string{done[0].entry.Raw, done[0].entry.Message} {
-				if strings.Contains(text, "jsm") {
-					t.Errorf("%s, %s: the name is left", name, kind)
+			for _, cfgs := range [][]parser.CustomParserConfig{{test.cfg}, {{Name: "other", Pattern: `^other$`}, test.cfg}} {
+				j := newJoiner(ownParser(t, cfgs...), privacy.Default())
+				entry := append(j.add(&line), j.closeAll()...)[0].entry
+				if strings.Contains(fmt.Sprint(entry.Raw, entry.Message, entry.Fields), "jsm") {
+					t.Errorf("%s, %s, %d formats: the name is left", name, kind, len(cfgs))
 				}
-			}
-			if raw := done[0].entry.Raw; !strings.HasSuffix(raw, cutMarkEnd) || len(raw) > MaxEntryBytes {
-				t.Errorf("%s, %s: %d bytes, ends with %q", name, kind, len(raw), raw[len(raw)-50:])
+				if !strings.HasSuffix(entry.Raw, cutMarkEnd) || len(entry.Raw) > MaxEntryBytes {
+					t.Errorf("%s, %s: %d bytes, ends with %q", name, kind, len(entry.Raw), entry.Raw[len(entry.Raw)-50:])
+				}
 			}
 		}
 	}

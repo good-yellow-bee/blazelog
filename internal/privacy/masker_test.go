@@ -735,19 +735,20 @@ func TestHideSpansFindsTheirPlaceInMaskedText(t *testing.T) {
 		text, hidden string // hidden is the part of text to hide
 		want         string
 	}{
-		"untouched text":               {Default(), "pin violet end", "violet", "pin [order] end"},
-		"masked already":               {Default(), "by jan@example.com end", "jan@example.com", "by [email] end"},
-		"part masked":                  {Default(), "by violet jan@example.com amber end", "violet jan@example.com amber", "by [email] end"},
-		"more masked":                  {Default(), `password="violet amber" end`, `"violet`, "password=[secret] end"},
-		"the same word elsewhere":      {Default(), "violet by violet", "violet", "[order] by violet"},
-		"either of two places":         {Default(), "to 192.0.2.1 violet 192.0.2.2 192.0.2.3 violet 192.0.2.4 violet", "192.0.2.1 violet", "to [ip] [ip] [ip] violet [ip] violet"},
-		"beside a custom one":          {custom, "shop12 pin violet", "violet", "(shop) pin [order]"},
-		"text a custom pattern kept":   {custom, "code violet, amber", "violet", "code-[order], amber"},
-		"text a custom pattern joined": {custom, "key violet, amber", "violet", "a[order]b, amber"},
-		"text a custom pattern moved":  {custom, "violet of amber, pw!@#", "pw!@#", "[order]"},
-		"text without its NUL bytes":   {Default(), "a\x00b viol\x00et end", "viol\x00et", "ab [order] end"},
-		"text cut again":               {Default(), "pin violet end [cut by blazelog: 5 bytes left out]", "violet", "pin [order] end [cut by blazelog: 5 bytes left out]"},
-		"nothing to hide":              {Default(), "violet", "", "violet"},
+		"untouched text":                           {Default(), "pin violet end", "violet", "pin [order] end"},
+		"masked already":                           {Default(), "by jan@example.com end", "jan@example.com", "by [email] end"},
+		"part masked":                              {Default(), "by violet jan@example.com amber end", "violet jan@example.com amber", "by [email] end"},
+		"more masked":                              {Default(), `password="violet amber" end`, `"violet`, "password=[secret] end"},
+		"the same word elsewhere":                  {Default(), "violet by violet", "violet", "[order] by violet"},
+		"either of two places":                     {Default(), "to 192.0.2.1 violet 192.0.2.2 192.0.2.3 violet 192.0.2.4 violet", "192.0.2.1 violet", "to [ip] [ip] [ip] violet [ip] violet"},
+		"beside a custom one":                      {custom, "shop12 pin violet", "violet", "(shop) pin [order]"},
+		"text a custom pattern kept":               {custom, "code violet, amber", "violet", "code-[order], amber"},
+		"text a custom pattern joined":             {custom, "key violet, amber", "violet", "a[order]b, amber"},
+		"text a custom pattern moved":              {custom, "violet of amber, pw!@#", "pw!@#", "[order]"},
+		"text a custom pattern may have put there": {custom, "key aaa", "aaa", "[order]"},
+		"text without its NUL bytes":               {Default(), "a\x00b viol\x00et end", "viol\x00et", "ab [order] end"},
+		"text cut again":                           {Default(), "pin violet end [cut by blazelog: 5 bytes left out]", "violet", "pin [order] end [cut by blazelog: 5 bytes left out]"},
+		"nothing to hide":                          {Default(), "violet", "", "violet"},
 	} {
 		at := strings.Index(test.text, test.hidden)
 		spans := []Span{{at, at + len(test.hidden), Order}}
