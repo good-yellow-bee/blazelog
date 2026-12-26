@@ -89,6 +89,8 @@ if [ "$1" = "--verify-existing" ]; then
         echo "FAIL: expected both ${EXPECTED_PROJECT} and ${NEW_PROJECT} after reopen" >&2
         exit 1
     fi
+    BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" \
+        "$BIN" project show --db "$DB" --name "$NEW_PROJECT" >/dev/null
     assert_no_plain_header "$DB"
     echo "OK: cross-platform read/write verified (${EXPECTED_PROJECT} + ${NEW_PROJECT})"
     exit 0

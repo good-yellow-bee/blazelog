@@ -147,7 +147,7 @@ jobs:
           if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
           bin="dist/blazelog-${GOOS}-${GOARCH}${ext}"
           chmod +x "$bin"
-          ./scripts/smoke-cli-crypto.sh --verify-existing "$bin" "peer-db/db-${PEER}.db" "proj-${PEER}-1" "proj-on-${GOOS}-${GOARCH}-from-${PEER}"
+          ./scripts/smoke-cli-crypto.sh --verify-existing "$bin" "peer-db/db-${PEER}.db" "proj-${PEER}-1" "xplat-${GOOS}"
 
   docker-push:
     name: Docker Push
