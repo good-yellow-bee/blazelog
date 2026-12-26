@@ -316,7 +316,7 @@ func TestStreamLogs_SendsLaterBatchOfTheSameSecond(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		began := time.Now()
-		table := storagetest.Entries{{ID: "00000000-0000-4000-8000-00000000000b", Timestamp: began}}
+		stored := storagetest.Entries{{ID: "00000000-0000-4000-8000-00000000000b", Timestamp: began}}
 		late := []*storage.LogRecord{
 			{ID: "00000000-0000-4000-8000-00000000000a", Timestamp: began},
 			{ID: "00000000-0000-4000-8000-00000000000c", Timestamp: began.Add(-20 * time.Second)}, // in reach of a 30 s flush interval
@@ -328,21 +328,21 @@ func TestStreamLogs_SendsLaterBatchOfTheSameSecond(t *testing.T) {
 			if filter.OrderBy != "timestamp" || filter.OrderDesc {
 				t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
 			}
-			if len(table) == 1 && time.Since(began) > 5*time.Second {
-				table = append(table, late...)
+			if len(stored) == 1 && time.Since(began) > 5*time.Second {
+				stored = append(stored, late...)
 			}
-			return table.Page(filter).Entries
+			return stored.Page(filter).Entries
 		}}
 		rec := httptest.NewRecorder()
 		serveStream(t, store, rec, logsRequest(ctx, "/logs/stream"))
 
-		for _, entry := range table {
+		for _, entry := range stored {
 			if got := strings.Count(rec.Body.String(), entry.ID); got != 1 {
 				t.Errorf("entry %s was sent %d times, want 1", entry.ID, got)
 			}
 		}
-		if len(table) != 3 {
-			t.Error("the second batch was never stored")
+		if len(stored) != 3 {
+			t.Error("the second batch never came")
 		}
 	})
 }
