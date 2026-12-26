@@ -222,10 +222,13 @@ func jsonReader(entry *models.LogEntry, first string, formats []match, hasJSON b
 // fromJSON adds the fields of a JSON line, each by its place in it.
 func (v *NamedValues) fromJSON(entry *models.LogEntry, places map[string]any) {
 	for name, inner := range places {
-		if field, ok := inner.(namedText); !ok {
-			v.setField(name, inner)
-		} else if entry.Fields[name] == field.text { // not the lines after the first
+		if name == "stack_trace" && strings.Contains(entry.Raw, "\n") {
+			continue // the field has the lines after the first
+		}
+		if field, ok := inner.(namedText); ok {
 			v.addField(name, field.text, field.spans)
+		} else if inner != nil {
+			v.setField(name, inner)
 		}
 	}
 }

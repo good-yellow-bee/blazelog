@@ -331,6 +331,26 @@ func TestValuesOfNamedGroupsAreHiddenInEveryText(t *testing.T) {
 	}
 }
 
+func TestATraceThatReplacesAJSONKeyIsMasked(t *testing.T) {
+	formats := []parser.CustomParserConfig{
+		{Name: "json", JSONMode: true, MessageField: "msg"},
+		{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+	}
+	const more = "\n\"remote_user\":\"jsmith"
+	for name, test := range map[string]struct{ line, raw, trace string }{
+		"text":        {"\u00a0{\"stack_trace\":\"ordinary\",\"msg\":\"pin violet\"}" + more, "\u00a0{\"stack_trace\":\"ordinary\",\"msg\":\"pin [secret]\"}\n\"remote_user\":\"[name]", `"remote_user":"[name]`},
+		"list":        {`{"stack_trace":["pin violet"],"msg":"x"}` + more, "{\"stack_trace\":[\"pin [secret]\"],\"msg\":\"x\"}\n\"remote_user\":\"[name]", `"remote_user":"[name]`},
+		"number":      {`{"stack_trace":7,"msg":"pin violet"}` + more, "{\"stack_trace\":7,\"msg\":\"pin [secret]\"}\n\"remote_user\":\"[name]", `"remote_user":"[name]`},
+		"single line": {`{"stack_trace":"at pin violet","msg":"x"}`, `{"stack_trace":"at pin [secret]","msg":"x"}`, "at pin [secret]"},
+		"single list": {`{"stack_trace":["pin violet","y"],"msg":"x"}`, `{"stack_trace":["pin [secret]","y"],"msg":"x"}`, "[pin [secret] y]"},
+	} {
+		entry := ownMasked(t, test.line, formats...)
+		if trace := fmt.Sprint(entry.Fields["stack_trace"]); entry.Raw != test.raw || trace != test.trace {
+			t.Errorf("%s: raw %q, trace %q", name, entry.Raw, trace)
+		}
+	}
+}
+
 func TestValuesAreHiddenInWhatABuiltInParserReads(t *testing.T) {
 	registry := parser.DefaultRegistry
 	parser.DefaultRegistry = parser.NewRegistry()
