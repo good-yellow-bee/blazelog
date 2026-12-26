@@ -72,24 +72,26 @@ func (r *sqliteProjectRepo) GetByName(ctx context.Context, name string) (*models
 	return project, nil
 }
 
-func (r *sqliteProjectRepo) UpdateFields(ctx context.Context, id, name string, description *string, updatedAt time.Time) error {
+func (r *sqliteProjectRepo) UpdateFields(ctx context.Context, id, name string, description *string, updatedAt time.Time) (*models.Project, error) {
 	query := `
 		UPDATE projects SET name = COALESCE(NULLIF(?, ''), name),
 			description = COALESCE(?, description), updated_at = ?
 		WHERE id = ?
+		RETURNING id, name, COALESCE(description, ''), created_at, updated_at
 	`
-	result, err := r.db.ExecContext(ctx, query, name, description, updatedAt, id)
+	project := &models.Project{}
+	err := r.db.QueryRowContext(ctx, query, name, description, updatedAt, id).Scan(
+		&project.ID, &project.Name, &project.Description,
+		&project.CreatedAt, &project.UpdatedAt,
+	)
+	if err == sql.ErrNoRows {
+		//nolint:nilnil
+		return nil, nil
+	}
 	if err != nil {
-		return fmt.Errorf("update project: %w", err)
+		return nil, fmt.Errorf("update project: %w", err)
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("update project: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("project not found: %s", id)
-	}
-	return nil
+	return project, nil
 }
 
 func (r *sqliteProjectRepo) Update(ctx context.Context, project *models.Project) error {

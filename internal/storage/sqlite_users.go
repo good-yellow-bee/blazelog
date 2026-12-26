@@ -91,24 +91,29 @@ func (r *sqliteUserRepo) GetByEmail(ctx context.Context, email string) (*models.
 	return user, nil
 }
 
-func (r *sqliteUserRepo) Update(ctx context.Context, user *models.User) error {
+func (r *sqliteUserRepo) Update(ctx context.Context, user *models.User) (*models.User, error) {
 	query := `
 		UPDATE users SET username = ?, email = COALESCE(NULLIF(?, ''), email),
 			role = COALESCE(NULLIF(?, ''), role), updated_at = ?
 		WHERE id = ?
+		RETURNING id, username, email, password_hash, role, token_version, created_at, updated_at
 	`
-	result, err := r.db.ExecContext(ctx, query,
+	stored := &models.User{}
+	err := r.db.QueryRowContext(ctx, query,
 		user.Username, user.Email, user.Role, user.UpdatedAt,
 		user.ID,
+	).Scan(
+		&stored.ID, &stored.Username, &stored.Email, &stored.PasswordHash, &stored.Role,
+		&stored.TokenVersion, &stored.CreatedAt, &stored.UpdatedAt,
 	)
+	if err == sql.ErrNoRows {
+		//nolint:nilnil
+		return nil, nil
+	}
 	if err != nil {
-		return fmt.Errorf("update user: %w", err)
+		return nil, fmt.Errorf("update user: %w", err)
 	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return fmt.Errorf("user not found: %s", user.ID)
-	}
-	return nil
+	return stored, nil
 }
 
 func (r *sqliteUserRepo) UpdatePassword(ctx context.Context, id, passwordHash string) error {
