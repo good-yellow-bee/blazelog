@@ -36,6 +36,8 @@ var (
 	rotatedDate    = regexp.MustCompile(`^[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
 )
 
+type fileKey struct{ device, inode uint64 }
+
 // reader reads all files of a MultiTailer. Everything runs in one goroutine.
 type reader struct {
 	mt   *MultiTailer
@@ -43,6 +45,8 @@ type reader struct {
 	ctx  context.Context
 
 	streams   []*stream // in reading order: older files of a path come first
+	byInode   map[fileKey]*stream
+	unindexed int // streams in r.streams without a fileKey
 	replaced  []*replacedContent
 	rotations []rotation
 	notFound  map[position.FileID]bool // saved contents the last prune did not find
@@ -88,6 +92,7 @@ type hiddenFile struct {
 
 // open finds the files and where to start in each.
 func (r *reader) open(fromEnd bool) error {
+	r.byInode = make(map[fileKey]*stream)
 	r.unsure = make(map[string]unfinished)
 	r.nextGen = make(map[position.FileID]int)
 	r.seen = make(map[string]time.Time)
@@ -182,7 +187,7 @@ func (r *reader) begin(files []file, fromEnd bool) {
 		if fromEnd {
 			s.lastData = info.ModTime()
 		}
-		r.streams = append(r.streams, s)
+		r.addStream(s)
 	}
 }
 
@@ -218,7 +223,7 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 	for i := range saved {
 		p := &saved[i]
 		if s := bound[i]; s != nil {
-			r.streams = append(r.streams, s)
+			r.addStream(s)
 			found = append(found, p.File)
 			continue
 		}
@@ -523,6 +528,7 @@ func (r *reader) discover() {
 			}
 			if s.f == nil && !r.follow(s) {
 				r.flush(s) // a failed read leaves text behind
+				r.unindexStream(s)
 				continue
 			}
 		}
@@ -698,7 +704,7 @@ var errLater = errors.New("cannot be told yet")
 func (r *reader) place(s *stream) error {
 	r.blind = false
 	if old := r.continued(s); old != nil {
-		r.streams = append([]*stream{old}, r.streams...)
+		r.insertStream(0, old)
 		return nil
 	}
 	if r.returned(s) {
@@ -746,7 +752,7 @@ func (r *reader) place(s *stream) error {
 			i = j
 		}
 	}
-	r.streams = slices.Insert(r.streams, i, s)
+	r.insertStream(i, s)
 	return nil
 }
 
@@ -757,7 +763,7 @@ func (r *reader) returned(s *stream) bool {
 	for _, o := range r.streams {
 		if o.orphan && o.path == s.path && o.read > int64(len(o.head)) && r.holds(s.f, o) && r.onDisk(o) == nil && !r.blind {
 			o.close()
-			o.moveTo(s)
+			r.moveStream(o, s)
 			return true
 		}
 	}
@@ -769,7 +775,7 @@ func (r *reader) returned(s *stream) bool {
 		}
 		if (s.at == p.Path || isRotated(r.target(p.Path), s.at)) && (p.Offset > int64(p.File.HeadLen) || sameInode(s, p)) && r.hasContent(s.f, p) && s.skipTo(p.Offset) == nil {
 			s.path, s.id, s.hasID = p.Path, p.File, true
-			r.streams = append(r.streams, s)
+			r.addStream(s)
 			r.replaced = slices.DeleteFunc(r.replaced, func(c *replacedContent) bool { return c.mark.File == p.File })
 			if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), p.File); err != nil {
 				r.report("positions", err)
@@ -1079,16 +1085,21 @@ func (r *reader) replace(s *stream) bool {
 	s.close()
 	r.streams = slices.DeleteFunc(r.streams, func(other *stream) bool {
 		if other == s {
-			return c == nil
+			if c == nil {
+				r.unindexStream(other)
+				return true
+			}
+			return false
 		}
 		if c == nil || !os.SameFile(other.info, c.info) {
 			return false
 		}
 		other.close()
+		r.unindexStream(other)
 		return true
 	})
 	if c != nil {
-		s.moveTo(c) // the copy holds what was not read before the file was emptied
+		r.moveStream(s, c) // the copy holds what was not read before the file was emptied
 	}
 	return true
 }
@@ -1183,7 +1194,55 @@ func (r *reader) countGeneration(id position.FileID) {
 	r.nextGen[id] = max(r.nextGen[id], next)
 }
 
+func (r *reader) addStream(s *stream) {
+	r.streams = append(r.streams, s)
+	r.indexStream(s)
+}
+
+func (r *reader) insertStream(i int, s *stream) {
+	r.streams = slices.Insert(r.streams, i, s)
+	r.indexStream(s)
+}
+
+func (r *reader) moveStream(s, c *stream) {
+	r.unindexStream(s)
+	s.moveTo(c)
+	r.indexStream(s)
+}
+
+func (r *reader) indexStream(s *stream) {
+	if device, inode, err := position.InodeOf(s.info); err == nil {
+		if r.byInode == nil {
+			r.byInode = make(map[fileKey]*stream)
+		}
+		r.byInode[fileKey{device, inode}] = s
+		return
+	}
+	r.unindexed++
+}
+
+func (r *reader) unindexStream(s *stream) {
+	if device, inode, err := position.InodeOf(s.info); err == nil {
+		key := fileKey{device, inode}
+		if r.byInode[key] == s {
+			delete(r.byInode, key)
+		}
+		return
+	}
+	if r.unindexed > 0 {
+		r.unindexed--
+	}
+}
+
 func (r *reader) streamOf(info os.FileInfo) *stream {
+	if device, inode, err := position.InodeOf(info); err == nil {
+		if s := r.byInode[fileKey{device, inode}]; s != nil && os.SameFile(s.info, info) {
+			return s
+		}
+		if r.unindexed == 0 {
+			return nil
+		}
+	}
 	for _, s := range r.streams {
 		if os.SameFile(s.info, info) {
 			return s

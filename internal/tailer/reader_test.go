@@ -1412,3 +1412,36 @@ func TestIsRotated(t *testing.T) {
 		t.Error("compressed names not recognized")
 	}
 }
+
+func BenchmarkReaderDiscover(b *testing.B) {
+	for _, n := range []int{1, 100, 1000} {
+		b.Run(fmt.Sprintf("files=%d", n), func(b *testing.B) {
+			dir := b.TempDir()
+			for i := range n {
+				path := filepath.Join(dir, fmt.Sprintf("f%04d.log", i))
+				if err := os.WriteFile(path, []byte("line\n"), 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			opts := DefaultOptions()
+			opts.Follow = true
+			mt, err := NewMultiTailer([]string{filepath.Join(dir, "*.log")}, opts)
+			if err != nil {
+				b.Fatal(err)
+			}
+			r := &reader{
+				mt:       mt,
+				opts:     opts,
+				reported: make(map[string]string),
+			}
+			if err := r.open(true); err != nil {
+				b.Fatal(err)
+			}
+			defer r.close()
+			b.ResetTimer()
+			for range b.N {
+				r.discover()
+			}
+		})
+	}
+}
