@@ -1170,6 +1170,9 @@ func TestStream_SendsEachEntryOnce(t *testing.T) {
 		"id-2": {{ID: "id-3", Timestamp: ts}},
 	}
 	mockRepo.queryFunc = func(filter *storage.LogFilter) []*storage.LogRecord {
+		if !filter.SkipTotal {
+			t.Error("stream requested a total")
+		}
 		if filter.OrderBy != "timestamp" || filter.OrderDesc {
 			t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
 		}

@@ -712,7 +712,9 @@ func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQ
 		return nil, fmt.Errorf("query: %w", filterError(filter, err))
 	}
 
-	// Compute Total for accurate pagination
+	if filter.SkipTotal {
+		return &LogQueryResult{Entries: entries, HasMore: hasMore}, nil
+	}
 	var total int64
 	if hasMore || (offset > 0 && len(entries) == 0) {
 		// Always get actual count for accurate pagination
@@ -990,6 +992,10 @@ func (r *clickhouseLogRepo) GetHTTPStats(ctx context.Context, filter *Aggregatio
 		return nil, fmt.Errorf("get http stats: %w", err)
 	}
 
+	if filter.SkipTopURIs {
+		return result, nil
+	}
+
 	// Get top URIs
 	uriQuery := `
 		SELECT uri, count() AS cnt
@@ -1128,13 +1134,17 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 	result := &ContextResult{}
 
 	// Get target log
-	target, err := r.GetByID(ctx, filter.TargetID)
-	if err != nil {
-		return nil, fmt.Errorf("get target: %w", err)
-	}
+	target := filter.Target
 	if target == nil {
-		//nolint:nilnil
-		return nil, nil
+		var err error
+		target, err = r.GetByID(ctx, filter.TargetID)
+		if err != nil {
+			return nil, fmt.Errorf("get target: %w", err)
+		}
+		if target == nil {
+			//nolint:nilnil
+			return nil, nil
+		}
 	}
 	result.Target = target
 

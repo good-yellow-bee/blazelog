@@ -751,6 +751,7 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		MessageContains: q.Get("q"),
 		SearchMode:      searchMode,
 		Limit:           100,
+		SkipTotal:       true,
 		OrderBy:         "timestamp",
 		OrderDesc:       false, // ASC for streaming
 	}
@@ -971,6 +972,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 
 	// Fetch context
 	result, err := h.logStorage.Logs().GetContext(queryCtx, &storage.ContextFilter{
+		Target:       anchor,
 		TargetID:     id,
 		ProjectID:    anchor.ProjectID,
 		AgentID:      anchor.AgentID,

@@ -66,6 +66,9 @@ func TestStreamLogs_SendsEachEntryOnce(t *testing.T) {
 	defer cancel()
 
 	store := &queryLogStorage{query: func(filter *storage.LogFilter) []*storage.LogRecord {
+		if !filter.SkipTotal {
+			t.Error("stream requested a total")
+		}
 		if filter.OrderBy != "timestamp" || filter.OrderDesc {
 			t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
 		}
@@ -142,7 +145,11 @@ func TestListAndExport_UseTheSameFilters(t *testing.T) {
 	for _, q := range []url.Values{query, expression} {
 		var got []storage.LogFilter
 		store := &queryLogStorage{query: func(filter *storage.LogFilter) []*storage.LogRecord {
+			if filter.SkipTotal != (len(got) == 1) {
+				t.Error("only export should skip totals")
+			}
 			f := *filter
+			f.SkipTotal = false
 			f.StartTime, f.EndTime, f.Limit = time.Time{}, time.Time{}, 0
 			got = append(got, f)
 			return nil

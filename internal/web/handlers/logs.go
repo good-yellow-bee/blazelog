@@ -286,6 +286,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := h.logStorage.Logs().GetContext(ctx, &storage.ContextFilter{
+		Target:       anchor,
 		TargetID:     id,
 		ProjectID:    anchor.ProjectID,
 		AgentID:      anchor.AgentID,
@@ -454,6 +455,7 @@ func (h *Handler) ExportLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	filter.Limit = limit
+	filter.SkipTotal = true
 
 	// Apply project access filtering
 	if h.storage != nil {
@@ -621,6 +623,7 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 	projectID := q.Get("project_id")
 	baseFilter := &storage.LogFilter{
 		Limit:     100,
+		SkipTotal: true,
 		OrderBy:   "timestamp",
 		OrderDesc: false, // ASC for streaming
 	}
