@@ -60,7 +60,7 @@ func (l *longRun) interrupt(reason string) {
 	l.end.Lock()
 	defer l.end.Unlock()
 	if l.decided || l.interrupted() {
-		log.Printf("the run has its outcome already, not interrupted: %s", reason)
+		log.Printf("the run has its outcome already, ignored: %s", reason)
 		return
 	}
 	log.Printf("interrupted: %s", reason)
