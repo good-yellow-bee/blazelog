@@ -63,6 +63,14 @@ func generateCert(caDir, name, outputDir string, validDays int, hosts []string, 
 		KeyUsage:  x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 	}
 
+	// A certificate is of no use after its CA ends.
+	if template.NotAfter.After(caCert.NotAfter) {
+		template.NotAfter = caCert.NotAfter
+	}
+	if !template.NotAfter.After(template.NotBefore) {
+		return fmt.Errorf("CA certificate expired on %s", caCert.NotAfter.Format(time.DateOnly))
+	}
+
 	// Set extended key usage based on cert type
 	if isServer {
 		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}

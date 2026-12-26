@@ -95,9 +95,16 @@ func ParseDateFlagEndOfDay(s string) (time.Time, error) {
 		return t, nil
 	}
 
-	// Try date-only format - return end of day
-	if t, err := time.ParseInLocation("2006-01-02", s, time.Local); err == nil {
-		return t.Add(24*time.Hour - time.Nanosecond), nil
+	// Try date-only format - return end of day. The date is read in UTC: a local
+	// midnight that the clocks skip would parse as the day before.
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		year, month, day := t.Date()
+		// Where the clocks skip or repeat midnight, one of the two misses the last hour.
+		end := time.Date(year, month, day+1, 0, 0, 0, 0, time.Local).Add(-time.Nanosecond)
+		if last := time.Date(year, month, day, 23, 59, 59, 999999999, time.Local); end.Day() != day || last.After(end) {
+			end = last
+		}
+		return end, nil
 	}
 
 	return time.Time{}, fmt.Errorf("invalid date format: %q (expected YYYY-MM-DD or RFC3339)", s)
