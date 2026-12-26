@@ -1445,3 +1445,77 @@ func BenchmarkReaderDiscover(b *testing.B) {
 		})
 	}
 }
+
+func TestNewWildcardFileCreatedAndRotatedWhileOff(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("old.log.1", 90, 95)
+	d.add("a.log", 1, 1)
+	d.restart("*.log", true, 1, 0)
+
+	d.add("b.log", 2, 3)
+	d.rename("b.log", "b.log.1")
+	d.restart("*.log", true, 2, 3)
+	d.restart("*.log", true, 1, 0)
+}
+
+func TestCandidatesSkipsUnrelatedSiblings(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.add("app.log", 1, 5)
+	for i := range 10 {
+		name := fmt.Sprintf("unrelated-%d.txt", i)
+		d.add(name, 1, 2)
+		d.deny(name, 0)
+	}
+
+	r := d.reader("app.log")
+	r.collect(1, 5)
+	saved := []position.Position{r.streams[0].mark()}
+	saved[0].Path = d.file("app.log")
+	saved[0].File = r.streams[0].id
+	matched, _ := r.match()
+
+	cands, hidden := r.candidates(saved, matched)
+	defer closeAll(cands)
+	if len(cands) != 1 {
+		t.Fatalf("got %d candidates, want 1", len(cands))
+	}
+	if len(hidden) != 0 {
+		t.Fatalf("got %d hidden unrelated files, want 0", len(hidden))
+	}
+}
+
+func TestFirstStartBeginningDuringCopytruncateReadsOnce(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log.2", 100, 105)
+	d.add("app.log", 1, 10)
+	d.copy("app.log", "app.log.1")
+	r := d.reader("app.log*")
+
+	r.pass()
+	got := make(map[int]int)
+	for _, text := range r.texts() {
+		var n int
+		if _, err := fmt.Sscanf(text, "line %d", &n); err != nil {
+			t.Fatalf("unexpected line %q: %v", text, err)
+		}
+		got[n]++
+	}
+	for n := 1; n <= 10; n++ {
+		if got[n] != 1 {
+			t.Errorf("line %d seen %d times, want 1", n, got[n])
+		}
+	}
+	for n := 100; n <= 105; n++ {
+		if got[n] != 1 {
+			t.Errorf("control archive line %d seen %d times, want 1", n, got[n])
+		}
+	}
+
+	d.must(os.Truncate(d.file("app.log"), 0))
+	d.add("app.log", 11, 11)
+	r.collect(11, 11)
+}

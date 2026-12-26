@@ -31,9 +31,11 @@ const (
 var errNoFile = errors.New("no such file yet, waiting for it")
 
 var (
-	compressedName = regexp.MustCompile(`\.(gz|bz2|xz|zst|lz4|zip|Z)$`)
-	rotatedSuffix  = regexp.MustCompile(`^[._-](\d[\d.:T_-]*|old|bak)$`)
-	rotatedDate    = regexp.MustCompile(`^[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
+	compressedName   = regexp.MustCompile(`\.(gz|bz2|xz|zst|lz4|zip|Z)$`)
+	rotatedSuffix    = regexp.MustCompile(`^[._-](\d[\d.:T_-]*|old|bak)$`)
+	rotatedDate      = regexp.MustCompile(`^[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
+	rotatedSuffixEnd = regexp.MustCompile(`[._-](\d[\d.:T_-]*|old|bak)$`)
+	rotatedDateEnd   = regexp.MustCompile(`[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
 )
 
 type fileKey struct{ device, inode uint64 }
@@ -135,6 +137,22 @@ func (r *reader) open(fromEnd bool) error {
 	for _, pattern := range missing {
 		start = append(start, position.Position{Path: pattern, Seen: r.since})
 	}
+	if !r.mt.literal {
+		have := make(map[string]bool, len(start))
+		for i := range start {
+			have[start[i].Path] = true
+		}
+		for base, modTime := range r.wildcardArchives() {
+			if have[base] {
+				continue
+			}
+			seen := r.since
+			if !modTime.Before(seen) {
+				seen = modTime.Add(time.Nanosecond)
+			}
+			start = append(start, position.Position{Path: base, Seen: seen})
+		}
+	}
 	return r.opts.Positions.Begin(r.opts.Source, r.mt.key(), start)
 }
 
@@ -189,6 +207,35 @@ func (r *reader) begin(files []file, fromEnd bool) {
 		}
 		r.addStream(s)
 	}
+	if !fromEnd {
+		r.markInitialCopies()
+	}
+}
+
+// markInitialCopies marks rotated archives that duplicate a live file at first start.
+func (r *reader) markInitialCopies() {
+	for _, s := range r.streams {
+		if s.f == nil || s.info.Size() == 0 {
+			continue
+		}
+		for _, o := range r.streams {
+			if o == s || o.f == nil || o.isCopy() || !isRotated(r.target(o.path), s.at) || s.info.Size() > o.info.Size() {
+				continue
+			}
+			if !sameStart(o.f, s.f) || !r.sameEnd(s, o) {
+				continue
+			}
+			head := make([]byte, min(s.info.Size(), headMax))
+			if n, _ := s.f.ReadAt(head, 0); n > 0 {
+				s.copied = position.Position{
+					Path: o.path,
+					File: position.FileID{Head: hashHead(head[:n]), HeadLen: n},
+				}
+				s.seenSize = s.info.Size()
+				break
+			}
+		}
+	}
 }
 
 // resume finds the files read before a restart, wherever they are now.
@@ -242,6 +289,13 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 	for path, p := range newest {
 		r.seen[path] = p.Seen
 		r.watchRotation(path)
+	}
+	if !r.mt.literal {
+		for base := range r.wildcardArchives() {
+			if _, known := newest[base]; !known {
+				r.watchRotation(base)
+			}
+		}
 	}
 	if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), found...); err != nil {
 		r.report("positions", err)
@@ -300,8 +354,35 @@ func (r *reader) candidates(saved []position.Position, matched []file) (candidat
 		}
 	}
 
+	savedInodes := make(map[fileKey]bool, len(saved))
+	for i := range saved {
+		if saved[i].File.Inode != 0 {
+			savedInodes[fileKey{saved[i].File.Device, saved[i].File.Inode}] = true
+		}
+	}
+	couldMatch := func(found file) bool {
+		device, inode, err := position.InodeOf(found.info)
+		if err != nil {
+			return true
+		}
+		if savedInodes[fileKey{device, inode}] {
+			return true
+		}
+		for i := range saved {
+			p := &saved[i]
+			target := r.target(p.Path)
+			if found.at == p.Path || found.at == target || isRotated(target, found.at) {
+				return true
+			}
+		}
+		return false
+	}
+
 	seen := make(map[position.FileID]bool)
 	for _, found := range files {
+		if !couldMatch(found) {
+			continue
+		}
 		f, info, err := openFile(found.at)
 		if err != nil {
 			if !absent(err) {
@@ -1358,4 +1439,54 @@ func isRotated(path, name string) bool {
 	}
 	rest, ok = strings.CutSuffix(rest, ext)
 	return ok && rotatedDate.MatchString(rest)
+}
+
+// rotatedBase reconstructs the original file path of an uncompressed rotated archive.
+func rotatedBase(path string) (string, bool) {
+	if compressedName.MatchString(path) {
+		return "", false
+	}
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	if loc := rotatedSuffixEnd.FindStringIndex(name); loc != nil && loc[0] > 0 {
+		cand := filepath.Join(dir, name[:loc[0]])
+		if isRotated(cand, path) {
+			return cand, true
+		}
+	}
+	if ext := filepath.Ext(name); ext != "" {
+		stem := strings.TrimSuffix(name, ext)
+		if loc := rotatedDateEnd.FindStringIndex(stem); loc != nil && loc[0] > 0 {
+			cand := filepath.Join(dir, stem[:loc[0]]+ext)
+			if isRotated(cand, path) {
+				return cand, true
+			}
+		}
+	}
+	return "", false
+}
+
+// wildcardArchives finds uncompressed rotated archives whose reconstructed base path
+// matches a wildcard pattern, returning the newest ModTime seen per base path.
+func (r *reader) wildcardArchives() map[string]time.Time {
+	archives := make(map[string]time.Time)
+	for _, pattern := range r.mt.patterns {
+		if !hasMeta(pattern) {
+			continue
+		}
+		for _, dir := range r.glob(filepath.Dir(pattern)) {
+			for _, found := range r.listFiles(dir, func(name string) bool { return !compressedName.MatchString(name) }) {
+				base, ok := rotatedBase(found.at)
+				if !ok {
+					continue
+				}
+				if matched, _ := filepath.Match(pattern, base); !matched {
+					continue
+				}
+				if mod := found.info.ModTime(); mod.After(archives[base]) {
+					archives[base] = mod
+				}
+			}
+		}
+	}
+	return archives
 }
