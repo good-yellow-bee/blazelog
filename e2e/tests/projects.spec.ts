@@ -153,7 +153,7 @@ test.describe('Projects Settings', () => {
       const dialog = modalByTitle(page, 'Edit Project');
       await api(request, 'PUT', `/projects/${project.id}`, { description: 'theirs' });
       await dialog.locator('input').first().fill(`${name} renamed`);
-      await dialog.locator('button[type="submit"]').click();
+      await dialog.getByRole('button', { name: 'Save' }).click();
       await expect(dialog).not.toBeVisible();
       expect((await api(request, 'GET', `/projects/${project.id}`)).description).toBe('theirs');
     } finally {
