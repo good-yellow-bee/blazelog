@@ -299,7 +299,7 @@ func TestStreamWriteDeadline(t *testing.T) {
 				cancel()
 				<-r.Context().Done()
 			}
-		})).ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+		})).ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
 		cancel()
 		if stop && (rec.deadline.IsZero() || time.Until(rec.deadline) > time.Second) || !stop && !rec.deadline.IsZero() {
 			t.Errorf("stop %t, deadline %v", stop, rec.deadline)

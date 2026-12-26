@@ -29,6 +29,7 @@ type mockLogRepository struct {
 	countError    error
 	statsError    error
 	lastFilter    *storage.LogFilter
+	readErrors    []error
 	more          bool
 	queryFunc     func(*storage.LogFilter) []*storage.LogRecord
 	lastAggFilter *storage.AggregationFilter
@@ -40,6 +41,11 @@ func (m *mockLogRepository) InsertBatch(ctx context.Context, entries []*storage.
 }
 
 func (m *mockLogRepository) Query(ctx context.Context, filter *storage.LogFilter) (*storage.LogQueryResult, error) {
+	if len(m.readErrors) > 0 {
+		err := m.readErrors[0]
+		m.readErrors = m.readErrors[1:]
+		return &storage.LogQueryResult{}, err
+	}
 	m.lastFilter = filter
 	if m.queryError != nil {
 		return nil, m.queryError
@@ -1288,13 +1294,15 @@ func TestStreamPageLimit(t *testing.T) {
 
 func TestStreamReadFailures(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 		defer cancel()
 		store, repo := newMockLogStorage()
-		repo.queryError = errors.New("read failed")
+		err := errors.New("read failed")
+		repo.readErrors = []error{err, err, nil, err, err, err}
+		start := time.Now()
 		rec := httptest.NewRecorder()
 		NewHandlerWithStorageAndConfig(store, nil, HandlerConfig{StreamPollInterval: time.Second}).Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
-		if ctx.Err() != nil || !strings.Contains(rec.Body.String(), "event: close") {
+		if time.Since(start) != 6*time.Second || !strings.Contains(rec.Body.String(), "event: close") || !strings.Contains(rec.Body.String(), "storage_unreachable") {
 			t.Fatalf("stream did not close: %s", rec.Body)
 		}
 	})
@@ -1305,7 +1313,7 @@ func TestZeroRange(t *testing.T) {
 	h := NewHandler(store)
 	for _, serve := range []http.HandlerFunc{h.Query, h.Stats} {
 		rec := httptest.NewRecorder()
-		serve(rec, httptest.NewRequest("GET", "/?start=0001-01-01T00:00:00Z&end=0001-01-01T00:00:00Z", nil))
+		serve(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/?start=0001-01-01T00:00:00Z&end=0001-01-01T00:00:00Z", nil))
 		if rec.Code != 400 {
 			t.Errorf("status %d", rec.Code)
 		}

@@ -19,14 +19,20 @@ import (
 type queryLogStorage struct {
 	mockLogStorage
 	mockLogRepo
-	more  bool
-	query func(*storage.LogFilter) []*storage.LogRecord
-	err   error
+	readErrors []error
+	more       bool
+	query      func(*storage.LogFilter) []*storage.LogRecord
+	err        error
 }
 
 func (m *queryLogStorage) Logs() storage.LogRepository { return m }
 
 func (m *queryLogStorage) Query(_ context.Context, filter *storage.LogFilter) (*storage.LogQueryResult, error) {
+	if len(m.readErrors) > 0 {
+		err := m.readErrors[0]
+		m.readErrors = m.readErrors[1:]
+		return &storage.LogQueryResult{}, err
+	}
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -241,10 +247,11 @@ func TestStreamLogsSessionEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := 0
-			store := &queryLogStorage{query: func(*storage.LogFilter) []*storage.LogRecord {
+			store := &queryLogStorage{more: ttl == time.Hour, query: func(*storage.LogFilter) []*storage.LogRecord {
 				calls++
 				if ttl == time.Hour {
 					sessions.Delete(sess.ID)
+					return []*storage.LogRecord{{ID: "first", Timestamp: time.Now()}}
 				}
 				return nil
 			}}
@@ -283,12 +290,14 @@ func TestStreamPageLimit(t *testing.T) {
 
 func TestStreamReadFailures(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 		defer cancel()
-		store := &queryLogStorage{err: errors.New("read failed")}
+		err := errors.New("read failed")
+		store := &queryLogStorage{readErrors: []error{err, err, nil, err, err, err}, query: func(*storage.LogFilter) []*storage.LogRecord { return nil }}
+		start := time.Now()
 		rec := httptest.NewRecorder()
 		serveStream(t, store, rec, logsRequest(ctx, "/logs/stream"))
-		if ctx.Err() != nil || !strings.Contains(rec.Body.String(), "event: close") {
+		if time.Since(start) != 6*time.Second || !strings.Contains(rec.Body.String(), "event: close") || !strings.Contains(rec.Body.String(), logStorageUnreachable) {
 			t.Fatalf("stream did not close: %s", rec.Body)
 		}
 	})
