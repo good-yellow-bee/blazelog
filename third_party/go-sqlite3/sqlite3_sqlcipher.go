@@ -101,9 +101,8 @@ static int _sqlcipher_read_file_header(const char *path, void *buf, int nBuf, in
 		}
 		if (toRead > 0) {
 			rc = pFile->pMethods->xRead(pFile, buf, toRead, 0);
-			if (rc == SQLITE_OK || rc == SQLITE_IOERR_SHORT_READ) {
+			if (rc == SQLITE_OK) {
 				*nRead = toRead;
-				rc = SQLITE_OK;
 			}
 		}
 	}
@@ -112,11 +111,120 @@ static int _sqlcipher_read_file_header(const char *path, void *buf, int nBuf, in
 	sqlite3_free_filename(zName);
 	return rc;
 }
+
+typedef struct {
+	sqlite3_file *pFile;
+	sqlite3_filename zName;
+	sqlite3_int64 fileSize;
+} _sqlcipher_vfs_reader;
+
+static int _sqlcipher_vfs_reader_open(const char *path, _sqlcipher_vfs_reader **out) {
+	*out = NULL;
+	int rc = sqlite3_initialize();
+	if (rc != SQLITE_OK) {
+		return rc;
+	}
+	sqlite3_vfs *vfs = sqlite3_vfs_find(NULL);
+	if (vfs == NULL) {
+		return SQLITE_ERROR;
+	}
+	int maxPath = vfs->mxPathname;
+	if (maxPath < 512) {
+		maxPath = 512;
+	}
+	char *fullPath = (char *)calloc(1, (size_t)maxPath + 1);
+	if (fullPath == NULL) {
+		return SQLITE_NOMEM;
+	}
+	rc = vfs->xFullPathname(vfs, path, maxPath, fullPath);
+	if (rc != SQLITE_OK && rc != SQLITE_OK_SYMLINK) {
+		free(fullPath);
+		return rc;
+	}
+	sqlite3_filename zName = sqlite3_create_filename(fullPath, "", "", 0, NULL);
+	free(fullPath);
+	if (zName == NULL) {
+		return SQLITE_NOMEM;
+	}
+	sqlite3_file *pFile = (sqlite3_file *)calloc(1, (size_t)vfs->szOsFile);
+	if (pFile == NULL) {
+		sqlite3_free_filename(zName);
+		return SQLITE_NOMEM;
+	}
+	int flags = SQLITE_OPEN_MAIN_DB | SQLITE_OPEN_READONLY;
+	int outFlags = 0;
+	rc = vfs->xOpen(vfs, zName, pFile, flags, &outFlags);
+	if (rc != SQLITE_OK) {
+		if (pFile->pMethods != NULL) {
+			pFile->pMethods->xClose(pFile);
+		}
+		free(pFile);
+		sqlite3_free_filename(zName);
+		return rc;
+	}
+	sqlite3_int64 fileSize = 0;
+	rc = pFile->pMethods->xFileSize(pFile, &fileSize);
+	if (rc != SQLITE_OK) {
+		pFile->pMethods->xClose(pFile);
+		free(pFile);
+		sqlite3_free_filename(zName);
+		return rc;
+	}
+	_sqlcipher_vfs_reader *r = (_sqlcipher_vfs_reader *)calloc(1, sizeof(_sqlcipher_vfs_reader));
+	if (r == NULL) {
+		pFile->pMethods->xClose(pFile);
+		free(pFile);
+		sqlite3_free_filename(zName);
+		return SQLITE_NOMEM;
+	}
+	r->pFile = pFile;
+	r->zName = zName;
+	r->fileSize = fileSize;
+	*out = r;
+	return SQLITE_OK;
+}
+
+static int _sqlcipher_vfs_reader_read(_sqlcipher_vfs_reader *r, void *buf, int nBuf, sqlite3_int64 offset, int *nRead) {
+	*nRead = 0;
+	if (r == NULL || r->pFile == NULL || offset < 0) {
+		return SQLITE_MISUSE;
+	}
+	if (offset >= r->fileSize || nBuf <= 0) {
+		return SQLITE_OK;
+	}
+	sqlite3_int64 remaining = r->fileSize - offset;
+	int toRead = nBuf;
+	if (remaining < (sqlite3_int64)toRead) {
+		toRead = (int)remaining;
+	}
+	int rc = r->pFile->pMethods->xRead(r->pFile, buf, toRead, offset);
+	if (rc == SQLITE_OK) {
+		*nRead = toRead;
+	}
+	return rc;
+}
+
+static void _sqlcipher_vfs_reader_close(_sqlcipher_vfs_reader *r) {
+	if (r == NULL) {
+		return;
+	}
+	if (r->pFile != NULL) {
+		if (r->pFile->pMethods != NULL) {
+			r->pFile->pMethods->xClose(r->pFile);
+		}
+		free(r->pFile);
+	}
+	if (r->zName != NULL) {
+		sqlite3_free_filename(r->zName);
+	}
+	free(r);
+}
 */
 import "C"
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"unsafe"
 )
@@ -201,4 +309,69 @@ func ReadFileHeader(path string, maxBytes int) ([]byte, error) {
 		return nil, fmt.Errorf("sqlcipher: read file header (rc=%d)", int(rv))
 	}
 	return buf[:int(nRead)], nil
+}
+
+// VFSReader reads a database file sequentially through SQLite's locking-aware VFS
+// so closing it does not drop POSIX advisory locks held by other SQLite connections
+// in the same process.
+type VFSReader struct {
+	r      *C._sqlcipher_vfs_reader
+	offset int64
+}
+
+// OpenVFSReader opens path read-only through SQLite's default VFS.
+func OpenVFSReader(path string) (*VFSReader, error) {
+	cpath := C.CString(path)
+	defer C.free(unsafe.Pointer(cpath))
+	var r *C._sqlcipher_vfs_reader
+	rv := C._sqlcipher_vfs_reader_open(cpath, &r)
+	if rv != C.SQLITE_OK {
+		return nil, fmt.Errorf("sqlcipher: open vfs reader (rc=%d)", int(rv))
+	}
+	return &VFSReader{r: r}, nil
+}
+
+// Size returns the file size observed when opening the reader.
+func (v *VFSReader) Size() int64 {
+	if v == nil || v.r == nil {
+		return 0
+	}
+	return int64(v.r.fileSize)
+}
+
+// Read implements io.Reader over the VFS file handle.
+func (v *VFSReader) Read(p []byte) (int, error) {
+	if v == nil || v.r == nil {
+		return 0, errors.New("sqlcipher: vfs reader is closed")
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if v.offset >= int64(v.r.fileSize) {
+		return 0, io.EOF
+	}
+	chunk := len(p)
+	if chunk > math.MaxInt32 {
+		chunk = math.MaxInt32
+	}
+	var nRead C.int
+	rv := C._sqlcipher_vfs_reader_read(v.r, unsafe.Pointer(&p[0]), C.int(chunk), C.sqlite3_int64(v.offset), &nRead)
+	if rv != C.SQLITE_OK {
+		return 0, fmt.Errorf("sqlcipher: vfs read (rc=%d)", int(rv))
+	}
+	if nRead == 0 {
+		return 0, io.EOF
+	}
+	v.offset += int64(nRead)
+	return int(nRead), nil
+}
+
+// Close closes the underlying VFS file handle.
+func (v *VFSReader) Close() error {
+	if v == nil || v.r == nil {
+		return nil
+	}
+	C._sqlcipher_vfs_reader_close(v.r)
+	v.r = nil
+	return nil
 }

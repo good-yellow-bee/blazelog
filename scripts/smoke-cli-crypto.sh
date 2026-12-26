@@ -16,6 +16,8 @@ if [ "$#" -lt 2 ]; then
 fi
 
 RIGHT_KEY="${BLAZELOG_SMOKE_DB_KEY:-synthetic-ci-cross-platform-db-key-32bytes!}"
+INITIAL_KEY="synthetic-ci-initial-db-key-32bytes-0001!"
+BACKUP_KEY="synthetic-ci-backup-key-32bytes-00000001!"
 WRONG_KEY="synthetic-ci-wrong-db-key-32bytes-00000000!"
 MASTER_KEY="synthetic-ci-master-key-32bytes-0000000000!"
 
@@ -72,6 +74,8 @@ if [ "$1" = "--verify-existing" ]; then
     assert_no_plain_header "$DB"
     assert_refuses_bad_keys "$BIN" "$DB"
 
+    BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" "$BIN" db verify --db "$DB"
+
     out="$(BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" "$BIN" project list --db "$DB")"
     echo "$out"
     if ! printf '%s\n' "$out" | grep -Fq "$EXPECTED_PROJECT"; then
@@ -91,6 +95,7 @@ if [ "$1" = "--verify-existing" ]; then
     fi
     BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" \
         "$BIN" project show --db "$DB" --name "$NEW_PROJECT" >/dev/null
+    BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" "$BIN" db verify --db "$DB"
     assert_no_plain_header "$DB"
     echo "OK: cross-platform read/write verified (${EXPECTED_PROJECT} + ${NEW_PROJECT})"
     exit 0
@@ -102,7 +107,8 @@ OUT_DB="${3:-}"
 
 WORK_DIR="$(mktemp -d "${TMP_BASE}/blz-smoke.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
-DB="${WORK_DIR}/test.db"
+mkdir -p "${WORK_DIR}/db"
+DB="${WORK_DIR}/db/test.db"
 
 # Refuse missing database without creating a file
 if BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" "$BIN" project list --db "$DB" >/dev/null 2>&1; then
@@ -165,6 +171,49 @@ fi
 
 assert_no_plain_header "$DB"
 assert_refuses_bad_keys "$BIN" "$DB"
+BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" "$BIN" db verify --db "$DB"
+
+case "$LABEL" in
+    windows*)
+        # Offline conversion is unsupported on Windows and must refuse clearly without altering files.
+        WIN_CONV_DIR="${WORK_DIR}/win-convert-check"
+        mkdir -p "$WIN_CONV_DIR"
+        cp "$DB" "${WIN_CONV_DIR}/sample.db"
+        before_sum="$(sha256sum "${WIN_CONV_DIR}/sample.db" | awk '{print $1}')"
+        win_err="$(BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_BACKUP_KEY="$BACKUP_KEY" \
+            "$BIN" db convert --db "${WIN_CONV_DIR}/sample.db" --backup-dir "${WORK_DIR}/win-bkp" 2>&1)" && {
+            echo "FAIL: db convert unexpectedly succeeded on Windows" >&2
+            exit 1
+        }
+        if ! printf '%s\n' "$win_err" | grep -iq "unsupported"; then
+            echo "FAIL: Windows db convert did not return an unsupported-OS message: ${win_err}" >&2
+            exit 1
+        fi
+        after_sum="$(sha256sum "${WIN_CONV_DIR}/sample.db" | awk '{print $1}')"
+        if [ "$before_sum" != "$after_sum" ]; then
+            echo "FAIL: Windows db convert refusal modified target file" >&2
+            exit 1
+        fi
+        echo "OK: Windows offline conversion refused clearly without modifying files"
+        ;;
+    *)
+        # Verify offline key rotation on Unix (RIGHT_KEY -> INITIAL_KEY -> RIGHT_KEY) so the saved
+        # cross-platform artifact is also produced by the offline export/swap pipeline.
+        ROT_BKP1="${WORK_DIR}/rot-bkp-1"
+        ROT_BKP2="${WORK_DIR}/rot-bkp-2"
+        ROT_WORK="${WORK_DIR}/rot-work"
+        BLAZELOG_OLD_DB_KEY="$RIGHT_KEY" BLAZELOG_DB_KEY="$INITIAL_KEY" BLAZELOG_BACKUP_KEY="$BACKUP_KEY" \
+            "$BIN" db rotate-key --db "$DB" --backup-dir "$ROT_BKP1" --work-dir "$ROT_WORK" --old-key-id v1 --key-id v2
+        if BLAZELOG_DB_KEY="$RIGHT_KEY" "$BIN" project list --db "$DB" >/dev/null 2>&1; then
+            echo "FAIL: old key still opened rotated database" >&2
+            exit 1
+        fi
+        BLAZELOG_OLD_DB_KEY="$INITIAL_KEY" BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_BACKUP_KEY="$BACKUP_KEY" \
+            "$BIN" db rotate-key --db "$DB" --backup-dir "$ROT_BKP2" --work-dir "$ROT_WORK" --old-key-id v2 --key-id v3
+        BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" "$BIN" db verify --db "$DB"
+        echo "OK: offline key rotation round-trip verified on ${LABEL}"
+        ;;
+esac
 
 if [ -n "$OUT_DB" ]; then
     if [ -s "${DB}-wal" ]; then

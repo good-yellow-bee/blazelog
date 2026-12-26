@@ -3,8 +3,10 @@ package storage
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -40,14 +42,18 @@ var requiredCoreTables = []string{
 
 // Sentinel errors returned when opening or initializing the SQLite database.
 var (
-	ErrDatabaseKeyRequired     = errors.New("database key is required")
-	ErrDatabaseNotFound        = errors.New("database file not found")
-	ErrDatabaseEmpty           = errors.New("database file is empty")
-	ErrDatabaseOrphanedSidecar = errors.New("orphaned database sidecar file found")
-	ErrDatabasePlaintext       = errors.New("unencrypted SQLite database detected")
-	ErrDatabaseUnrecognized    = errors.New("unrecognized or incompatible database file")
-	ErrDatabaseAlreadyExists   = errors.New("database file already exists")
-	ErrDatabaseEngineInvalid   = errors.New("required SQLCipher 4 engine is unavailable")
+	ErrDatabaseKeyRequired             = errors.New("database key is required")
+	ErrDatabaseNotFound                = errors.New("database file not found")
+	ErrDatabaseEmpty                   = errors.New("database file is empty")
+	ErrDatabaseOrphanedSidecar         = errors.New("orphaned database sidecar file found")
+	ErrDatabasePlaintext               = errors.New("unencrypted SQLite database detected")
+	ErrDatabaseUnrecognized            = errors.New("unrecognized or incompatible database file")
+	ErrDatabaseAlreadyExists           = errors.New("database file already exists")
+	ErrDatabaseEngineInvalid           = errors.New("required SQLCipher 4 engine is unavailable")
+	ErrDatabaseOperationInProgress     = errors.New("database maintenance operation is in progress")
+	ErrDatabaseInsufficientSpace       = errors.New("insufficient free disk space")
+	ErrDatabaseConversionUnsupportedOS = errors.New("offline database conversion is unsupported on this operating system")
+	ErrDatabaseAlreadyEncrypted        = errors.New("database is already encrypted")
 )
 
 // SQLiteStorage implements Storage using an encrypted SQLCipher 4 SQLite database.
@@ -57,6 +63,7 @@ type SQLiteStorage struct {
 	dbKey     []byte
 	db        *sql.DB
 	connector *sqlCipherConnector
+	lock      *fileLock
 
 	users        *sqliteUserRepo
 	projects     *sqliteProjectRepo
@@ -185,13 +192,16 @@ func newSQLCipherConnector(dsn string, dbPath string, dbKey []byte, requireSchem
 			if err := conn.Key(key); err != nil {
 				return sanitizeKeyError(fmt.Errorf("apply database key: %w", err), key)
 			}
-			for _, pragma := range []string{
+			pragmas := []string{
 				"PRAGMA cipher_compatibility = 4",
 				"PRAGMA cipher_memory_security = ON",
 				"PRAGMA temp_store = MEMORY",
 				"PRAGMA busy_timeout = 5000",
-				"PRAGMA query_only = ON",
-			} {
+			}
+			if readOnly {
+				pragmas = append(pragmas, "PRAGMA query_only = ON")
+			}
+			for _, pragma := range pragmas {
 				if _, err := conn.Exec(pragma, nil); err != nil {
 					return sanitizeKeyError(fmt.Errorf("execute %s: %w", pragma, err), key)
 				}
@@ -402,6 +412,10 @@ var databaseSentinelErrors = []error{
 	ErrDatabaseUnrecognized,
 	ErrDatabaseAlreadyExists,
 	ErrDatabaseEngineInvalid,
+	ErrDatabaseOperationInProgress,
+	ErrDatabaseInsufficientSpace,
+	ErrDatabaseConversionUnsupportedOS,
+	ErrDatabaseAlreadyEncrypted,
 }
 
 type redactedKeyError struct {
@@ -425,14 +439,15 @@ func sanitizeKeyError(err error, keys ...[]byte) error {
 		return nil
 	}
 	msg := err.Error()
+	msgBytes := []byte(msg)
 	redacted := false
 	for _, k := range keys {
 		if len(k) == 0 {
 			continue
 		}
-		ks := string(k)
-		if strings.Contains(msg, ks) {
-			msg = strings.ReplaceAll(msg, ks, "[REDACTED]")
+		if bytes.Contains(msgBytes, k) {
+			msg = strings.ReplaceAll(msg, string(k), "[REDACTED]")
+			msgBytes = []byte(msg)
 			redacted = true
 		}
 	}
@@ -446,6 +461,29 @@ func sanitizeKeyError(err error, keys ...[]byte) error {
 		}
 	}
 	return &redactedKeyError{msg: msg, matched: matched}
+}
+
+const (
+	recoveryCopyMarginBytes = 16 * 1024 * 1024
+	recoveryCopyMaxAttempts = 3
+)
+
+func tempBaseDir() string {
+	if custom := strings.TrimSpace(os.Getenv("BLAZELOG_TEMP_DIR")); custom != "" {
+		return custom
+	}
+	return os.TempDir()
+}
+
+func checkOpMarkerAbsent(absPath string) error {
+	markerPath := opStateMarkerPath(absPath)
+	if _, err := os.Lstat(markerPath); err == nil {
+		return fmt.Errorf("%w: unfinished offline operation marker %s exists (run 'blazelog db resume --db %s' or 'blazelog db abort --db %s')",
+			ErrDatabaseOperationInProgress, markerPath, absPath, absPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: cannot verify operation marker %s: %w", ErrDatabaseOperationInProgress, markerPath, err)
+	}
+	return nil
 }
 
 func (s *SQLiteStorage) validateReadOnly(absPath string) error {
@@ -463,6 +501,316 @@ func (s *SQLiteStorage) validateReadOnly(absPath string) error {
 	connector.zeroKey()
 	if err != nil {
 		return sanitizeKeyError(fmt.Errorf("open database: %w", err), s.dbKey)
+	}
+	return nil
+}
+
+type copyFileStat struct {
+	exists  bool
+	size    int64
+	modTime time.Time
+	sha256  string
+}
+
+func statRegularOptional(path string) (os.FileInfo, bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("%w: %s is not a regular file", ErrDatabaseUnrecognized, path)
+	}
+	return info, true, nil
+}
+
+func copyFileViaVFSWithHash(srcPath, dstPath string) (string, int64, error) {
+	r, err := sqlite3.OpenVFSReader(srcPath)
+	if err != nil {
+		return "", 0, err
+	}
+	defer r.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(dst, h), r)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		return "", 0, copyErr
+	}
+	if closeErr != nil {
+		return "", 0, closeErr
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func hashFileViaVFS(path string) (string, int64, error) {
+	r, err := sqlite3.OpenVFSReader(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer r.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, r)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func copyRegularFileWithHash(srcPath, dstPath string) (string, int64, error) {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return "", 0, err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(dst, h), src)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		return "", 0, copyErr
+	}
+	if closeErr != nil {
+		return "", 0, closeErr
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func hashRegularFile(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// copyDBSetForReadOnlyCheck copies {db, -wal, -journal} (never -shm, to preserve POSIX fcntl
+// locks in the same process) into a private 0700 temp directory, verifying free space and
+// before/after hash stability across up to recoveryCopyMaxAttempts retries.
+func copyDBSetForReadOnlyCheck(absPath string) (copyDBPath string, cleanup func(), err error) {
+	baseTmp := tempBaseDir()
+	if err := os.MkdirAll(baseTmp, 0o700); err != nil {
+		return "", nil, fmt.Errorf("prepare temp directory %s: %w", baseTmp, err)
+	}
+
+	var lastConcurrentErr error
+	for attempt := 0; attempt < recoveryCopyMaxAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt*50) * time.Millisecond)
+		}
+
+		copyTargets := []struct {
+			src    string
+			suffix string
+			useVFS bool
+		}{
+			{absPath, "", true},
+			{absPath + "-wal", "-wal", false},
+			{absPath + "-journal", "-journal", false},
+		}
+
+		beforeStats := make([]copyFileStat, len(copyTargets))
+		var totalNeeded uint64 = recoveryCopyMarginBytes
+		for i, ct := range copyTargets {
+			info, exists, serr := statRegularOptional(ct.src)
+			if serr != nil {
+				return "", nil, serr
+			}
+			if !exists {
+				continue
+			}
+			beforeStats[i] = copyFileStat{exists: true, size: info.Size(), modTime: info.ModTime()}
+			if info.Size() > 0 {
+				totalNeeded += uint64(info.Size())
+			}
+		}
+		if !beforeStats[0].exists {
+			return "", nil, fmt.Errorf("%w: %s", ErrDatabaseNotFound, absPath)
+		}
+
+		space, serr := availableSpace(baseTmp)
+		if serr != nil {
+			return "", nil, fmt.Errorf("check free space in %s: %w", baseTmp, serr)
+		}
+		if space.AvailBytes < totalNeeded {
+			return "", nil, fmt.Errorf("%w: need %d bytes in %s to validate database recovery copy, only %d bytes available (set BLAZELOG_TEMP_DIR to a filesystem with enough space)",
+				ErrDatabaseInsufficientSpace, totalNeeded, baseTmp, space.AvailBytes)
+		}
+
+		tmpDir, merr := os.MkdirTemp(baseTmp, "blazelog-verify-*")
+		if merr != nil {
+			return "", nil, fmt.Errorf("create private verification directory: %w", merr)
+		}
+		if cerr := os.Chmod(tmpDir, 0o700); cerr != nil {
+			_ = os.RemoveAll(tmpDir)
+			return "", nil, fmt.Errorf("restrict private verification directory: %w", cerr)
+		}
+
+		dstDB := filepath.Join(tmpDir, filepath.Base(absPath))
+		changed := false
+		var copyErr error
+
+		for i, ct := range copyTargets {
+			if !beforeStats[i].exists {
+				continue
+			}
+			dst := dstDB + ct.suffix
+			var copiedHash string
+			if ct.useVFS {
+				copiedHash, _, copyErr = copyFileViaVFSWithHash(ct.src, dst)
+			} else {
+				copiedHash, _, copyErr = copyRegularFileWithHash(ct.src, dst)
+			}
+			if copyErr != nil {
+				if errors.Is(copyErr, os.ErrNotExist) && i > 0 {
+					changed = true
+					copyErr = nil
+					break
+				}
+				break
+			}
+			beforeStats[i].sha256 = copiedHash
+		}
+		if copyErr != nil {
+			_ = os.RemoveAll(tmpDir)
+			return "", nil, fmt.Errorf("copy database set for verification: %w", copyErr)
+		}
+
+		if !changed {
+			for i, ct := range copyTargets {
+				info, exists, serr := statRegularOptional(ct.src)
+				if serr != nil {
+					_ = os.RemoveAll(tmpDir)
+					return "", nil, serr
+				}
+				if exists != beforeStats[i].exists {
+					changed = true
+					break
+				}
+				if !exists {
+					continue
+				}
+				if info.Size() != beforeStats[i].size || !info.ModTime().Equal(beforeStats[i].modTime) {
+					changed = true
+					break
+				}
+				var afterHash string
+				var herr error
+				if ct.useVFS {
+					afterHash, _, herr = hashFileViaVFS(ct.src)
+				} else {
+					afterHash, _, herr = hashRegularFile(ct.src)
+				}
+				if herr != nil || afterHash != beforeStats[i].sha256 {
+					changed = true
+					break
+				}
+			}
+		}
+
+		if changed {
+			_ = os.RemoveAll(tmpDir)
+			lastConcurrentErr = fmt.Errorf("database %s changed concurrently during recovery validation; retry once active writes settle", absPath)
+			continue
+		}
+
+		return dstDB, func() { _ = os.RemoveAll(tmpDir) }, nil
+	}
+	return "", nil, lastConcurrentErr
+}
+
+func (s *SQLiteStorage) validateWithPrivateCopy(absPath string) error {
+	copyDBPath, cleanup, err := copyDBSetForReadOnlyCheck(absPath)
+	if err != nil {
+		return sanitizeKeyError(err, s.dbKey)
+	}
+	defer cleanup()
+	return sanitizeKeyError(validateRecoveredCopy(copyDBPath, s.dbKey), s.dbKey)
+}
+
+// validateRecoveredCopy opens a private copy of a database in rw mode under dbKey so SQLite
+// can recover any hot -journal or uncheckpointed -wal, verifies the SQLCipher 4 engine,
+// BlazeLog core tables, and PRAGMA integrity_check = ok.
+func validateRecoveredCopy(copyDBPath string, dbKey []byte) error {
+	dsn, err := buildSQLiteURI(copyDBPath, "rw")
+	if err != nil {
+		return err
+	}
+	connector := &sqlCipherConnector{
+		dsn:     dsn,
+		keyCopy: bytes.Clone(dbKey),
+	}
+	connector.drv = &sqlite3.SQLiteDriver{
+		KeyHook: func(conn *sqlite3.SQLiteConn) error {
+			key, err := connector.keyBytes()
+			if err != nil {
+				return err
+			}
+			defer clear(key)
+			if err := conn.Key(key); err != nil {
+				return sanitizeKeyError(fmt.Errorf("apply database key: %w", err), key)
+			}
+			for _, pragma := range []string{
+				"PRAGMA cipher_compatibility = 4",
+				"PRAGMA cipher_memory_security = ON",
+				"PRAGMA temp_store = MEMORY",
+				"PRAGMA busy_timeout = 5000",
+			} {
+				if _, err := conn.Exec(pragma, nil); err != nil {
+					return sanitizeKeyError(fmt.Errorf("execute %s: %w", pragma, err), key)
+				}
+			}
+			probe := probeCipherEngine(conn)
+			if err := validateEngineProbe(&probe); err != nil {
+				return err
+			}
+			// Reading sqlite_schema triggers hot-journal / WAL recovery on the private copy.
+			tables, err := queryStringSet(conn, "SELECT name FROM sqlite_schema WHERE type = 'table'")
+			if err != nil {
+				return sanitizeKeyError(fmt.Errorf("verify database key and format: %w", err), key)
+			}
+			for _, tbl := range requiredCoreTables {
+				if !tables[tbl] {
+					return fmt.Errorf("%w: missing expected table %q", ErrDatabaseUnrecognized, tbl)
+				}
+			}
+			return nil
+		},
+	}
+
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	defer func() {
+		_ = db.Close()
+		connector.zeroKey()
+	}()
+
+	ctx := context.Background()
+	if err := db.PingContext(ctx); err != nil {
+		return sanitizeKeyError(fmt.Errorf("open database: %w", err), dbKey)
+	}
+	var ic string
+	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&ic); err != nil {
+		return sanitizeKeyError(fmt.Errorf("verify database integrity: %w", err), dbKey)
+	}
+	if ic != "ok" {
+		return fmt.Errorf("database integrity check failed after recovery: %s", ic)
 	}
 	return nil
 }
@@ -496,9 +844,29 @@ func (s *SQLiteStorage) openInternal(absPath string, dsn string, requireSchema b
 	return nil
 }
 
+// openAsLockOwner opens the database while the caller already holds the exclusive maintenance lock
+// and active operation marker (used in Step 9 of offline conversion/rotation/resume).
+func (s *SQLiteStorage) openAsLockOwner(absPath string) error {
+	if s.db != nil {
+		return errors.New("database is already open")
+	}
+	if len(s.dbKey) == 0 {
+		return ErrDatabaseKeyRequired
+	}
+	dsn, err := buildSQLiteURI(absPath, "rw")
+	if err != nil {
+		return err
+	}
+	if err := inspectExistingDB(absPath); err != nil {
+		return err
+	}
+	return s.openInternal(absPath, dsn, true)
+}
+
 // Open opens an existing encrypted SQLite database. It never creates a new file and
 // leaves existing files unchanged on any refusal (missing, empty, orphaned WAL, plain
-// SQLite, unknown format, wrong or missing key, or missing SQLCipher 4 engine).
+// SQLite, unknown format, unfinished maintenance operation, wrong or missing key, or
+// missing SQLCipher 4 engine).
 func (s *SQLiteStorage) Open() error {
 	if s.db != nil {
 		return errors.New("database is already open")
@@ -510,6 +878,17 @@ func (s *SQLiteStorage) Open() error {
 	if err != nil {
 		return err
 	}
+	if err := checkOpMarkerAbsent(absPath); err != nil {
+		return err
+	}
+	// Non-creating lock probe: immediately refuse if an offline operation already holds LOCK_EX.
+	lockPath := dbLockPath(absPath)
+	if probeLock, lerr := acquireDBLock(lockPath, false, false, -1, -1); lerr != nil {
+		return lerr
+	} else if probeLock != nil {
+		_ = probeLock.Close()
+	}
+
 	dsn, err := buildSQLiteURI(absPath, "rw")
 	if err != nil {
 		return err
@@ -517,14 +896,66 @@ func (s *SQLiteStorage) Open() error {
 	if err := inspectExistingDB(absPath); err != nil {
 		return err
 	}
-	// If a rollback journal exists on disk, validate on a strictly read-only connection first
-	// so SQLite's pager never plays back a hot journal onto a rejected or foreign database.
-	if _, jerr := os.Lstat(absPath + "-journal"); jerr == nil {
+	identBefore, err := fileIdentity(absPath)
+	if err != nil {
+		return fmt.Errorf("stat database %s: %w", absPath, err)
+	}
+
+	// Validate key, engine, and BlazeLog schema BEFORE creating .dblock or opening rw,
+	// so any refusal leaves the directory byte-for-byte unchanged.
+	_, hasJournal, err := statRegularOptional(absPath + "-journal")
+	if err != nil {
+		return err
+	}
+	_, hasWAL, err := statRegularOptional(absPath + "-wal")
+	if err != nil {
+		return err
+	}
+	if hasJournal {
+		if err := s.validateWithPrivateCopy(absPath); err != nil {
+			return err
+		}
+	} else if hasWAL {
+		if err := s.validateReadOnly(absPath); err != nil {
+			// Any failure with -wal present (including partially checkpointed page 1 or
+			// schema residing only in -wal) falls back to recovery validation on a private copy.
+			if copyErr := s.validateWithPrivateCopy(absPath); copyErr != nil {
+				return copyErr
+			}
+		}
+	} else {
 		if err := s.validateReadOnly(absPath); err != nil {
 			return err
 		}
 	}
-	return s.openInternal(absPath, dsn, true)
+
+	lock, err := acquireDBLock(lockPath, false, true, identBefore.UID, identBefore.GID)
+	if err != nil {
+		return err
+	}
+
+	// Re-check marker and file identity after acquiring LOCK_SH to close any race window
+	// with a concurrently started offline conversion/rotation.
+	if err := checkOpMarkerAbsent(absPath); err != nil {
+		_ = lock.Close()
+		return err
+	}
+	identAfter, err := fileIdentity(absPath)
+	if err != nil {
+		_ = lock.Close()
+		return fmt.Errorf("re-stat database %s: %w", absPath, err)
+	}
+	if identAfter.Dev != identBefore.Dev || identAfter.Ino != identBefore.Ino {
+		_ = lock.Close()
+		return fmt.Errorf("%w: database %s was replaced concurrently during open; retry", ErrDatabaseOperationInProgress, absPath)
+	}
+
+	if err := s.openInternal(absPath, dsn, true); err != nil {
+		_ = lock.Close()
+		return err
+	}
+	s.lock = lock
+	return nil
 }
 
 // Init explicitly initializes a new encrypted SQLite database into an empty location,
@@ -538,6 +969,9 @@ func (s *SQLiteStorage) Init() error {
 	}
 	absPath, err := resolveDBPath(s.path)
 	if err != nil {
+		return err
+	}
+	if err := checkOpMarkerAbsent(absPath); err != nil {
 		return err
 	}
 	dsn, err := buildSQLiteURI(absPath, "rw")
@@ -620,6 +1054,12 @@ func (s *SQLiteStorage) closeDB() error {
 	if s.connector != nil {
 		s.connector.zeroKey()
 		s.connector = nil
+	}
+	if s.lock != nil {
+		if lerr := s.lock.Close(); err == nil {
+			err = lerr
+		}
+		s.lock = nil
 	}
 	return err
 }
