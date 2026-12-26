@@ -74,6 +74,10 @@ const (
 	drainTimeout = 6 * time.Second
 )
 
+// maxRecoveryNoteBytes bounds each consolidated recovery note kept in the disk buffer.
+// Replaced in tests to exercise multi-note splitting without allocating 64 MiB.
+var maxRecoveryNoteBytes = buffer.MaxRecordSize
+
 // New creates a new agent with the given configuration.
 func New(cfg *Config) (*Agent, error) {
 	// Apply defaults
@@ -126,18 +130,21 @@ func New(cfg *Config) (*Agent, error) {
 	// A crash can come between writing entries and saving their read positions.
 	// Per lane: the last note of one can be older than the last of another.
 	laneEnds := make([][]position.Position, len(lanes))
+	laneEarliestNote := make([]int, len(lanes))
 	var restoreErr error
 	for i, l := range lanes {
-		var ends []position.Position
-		for _, note := range l.buffer.Notes() {
+		rawNotes := l.buffer.Notes()
+		noteEnds := make([][]position.Position, len(rawNotes))
+		for j, note := range rawNotes {
 			noted, err := decodeEnds(note)
 			if err != nil {
 				return fail(fmt.Errorf("restore read positions: %w", err))
 			}
-			ends = append(ends, noted...)
+			noteEnds[j] = noted
 		}
-		ends = lastEnds(ends)
+		ends, earliest := lastEndsFromNotes(noteEnds)
 		laneEnds[i] = ends
+		laneEarliestNote[i] = earliest
 		if err := positions.Commit(ends...); err != nil && restoreErr == nil {
 			restoreErr = err
 		}
@@ -148,11 +155,21 @@ func New(cfg *Config) (*Agent, error) {
 			if len(laneEnds[i]) == 0 {
 				continue
 			}
-			note, err := encodeEnds(laneEnds[i])
+			if laneEarliestNote[i] > 0 {
+				l.buffer.AdvanceFirstNote(laneEarliestNote[i])
+			}
+			notes, err := encodeEndsBounded(laneEnds[i], maxRecoveryNoteBytes)
 			if err != nil {
 				return fail(fmt.Errorf("encode restored read positions: %w", err))
 			}
-			l.buffer.KeepNote(note)
+			if err := l.buffer.KeepNotes(notes); err != nil {
+				return fail(fmt.Errorf("keep restored read positions: %w", err))
+			}
+			if l.buffer.Len() == 0 {
+				if err := l.buffer.Shrink(); err != nil {
+					log.Printf("[agent] warning: cannot shrink drained buffer of %s: %v", l, err)
+				}
+			}
 		}
 	} else {
 		for _, l := range lanes {
@@ -344,6 +361,13 @@ func (a *Agent) waitPositionsSaved(ctx context.Context) bool {
 	defer ticker.Stop()
 	var logged time.Time
 	for {
+		for _, l := range a.lanes {
+			if l.buffer.Len() == 0 {
+				if err := l.buffer.Shrink(); err != nil && time.Since(logged) >= repeatLogAfter {
+					log.Printf("[agent] warning: cannot shrink drained buffer of %s: %v", l, err)
+				}
+			}
+		}
 		if err := a.positions.Commit(); err == nil {
 			for _, l := range a.lanes {
 				if err := l.buffer.ClearKeepNote(); err != nil {
