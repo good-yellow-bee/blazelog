@@ -1520,6 +1520,18 @@ func TestFirstStartBeginningDuringCopytruncateReadsOnce(t *testing.T) {
 	r.collect(11, 11)
 }
 
+func TestFirstStartBeginningTruncatedBeforeFirstPassPreservesArchive(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 10)
+	d.copy("app.log", "app.log.1")
+	r := d.reader("app.log*")
+
+	// Truncate the live file after open() but before the first pass().
+	d.must(os.Truncate(d.file("app.log"), 0))
+	r.collect(1, 10)
+}
+
 func TestWildcardSymlinkOutsideDirWarnsOnce(t *testing.T) {
 	t.Parallel()
 	d := newLogDir(t)

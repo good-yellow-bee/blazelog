@@ -216,12 +216,24 @@ func (r *reader) begin(files []file, fromEnd bool) {
 
 // markInitialCopies marks rotated archives that duplicate a live file at first start.
 func (r *reader) markInitialCopies() {
+	dirs := make(map[*stream]string)
+	dirOf := func(st *stream, p string) string {
+		if d, ok := dirs[st]; ok {
+			return d
+		}
+		d := canonicalDir(filepath.Dir(r.target(p)))
+		dirs[st] = d
+		return d
+	}
 	for _, s := range r.streams {
 		if s.f == nil || s.info.Size() == 0 {
 			continue
 		}
 		for _, o := range r.streams {
-			if o == s || o.f == nil || o.isCopy() || canonicalDir(filepath.Dir(r.target(s.at))) != canonicalDir(filepath.Dir(r.target(o.path))) || !isRotated(r.target(o.path), s.at) || s.info.Size() > o.info.Size() {
+			if o == s || o.f == nil || o.isCopy() || !isRotated(r.target(o.path), s.at) || s.info.Size() > o.info.Size() {
+				continue
+			}
+			if dirOf(s, s.at) != dirOf(o, o.path) {
 				continue
 			}
 			if !sameStart(o.f, s.f) || !r.sameEnd(s, o) || !samePrefix(s.f, o.f, s.info.Size()) {
@@ -229,6 +241,9 @@ func (r *reader) markInitialCopies() {
 			}
 			head := make([]byte, min(s.info.Size(), headMax))
 			if n, _ := s.f.ReadAt(head, 0); n > 0 {
+				if !o.headDone {
+					o.addHead(head[:n])
+				}
 				s.copied = position.Position{
 					Path: o.path,
 					File: position.FileID{Head: hashHead(head[:n]), HeadLen: n},
