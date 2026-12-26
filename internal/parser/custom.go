@@ -317,8 +317,13 @@ func (p *CustomParser) parseJSON(line string) (*models.LogEntry, error) {
 	return entry, nil
 }
 
-// reJSONSignIn finds the key with its value, a text or a numeric login.
-var reJSONSignIn = regexp.MustCompile(`("remote_user"\s*:\s*)(?:"((?:[^"\\]|\\.)*)"|(-?\d[\d.eE+-]*))`)
+// CutMark is how the mark on cut text begins.
+const CutMark = " [cut by blazelog: "
+
+// reJSONSignIn finds the key with its value, a text or a numeric login. A cut text can
+// end inside the value.
+var reJSONSignIn = regexp.MustCompile(`("remote_user"\s*:\s*)(?:"((?:[^"\\]|\\.)*?)("|\\?` +
+	regexp.QuoteMeta(CutMark) + `|\\?$)|(-?\d[\d.eE+-]*))`)
 
 // SignInMasker is a parser that knows where a line of the user's own format holds the sign-in name.
 type SignInMasker interface {
@@ -336,10 +341,14 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 		mask := func(text string) string {
 			return reJSONSignIn.ReplaceAllStringFunc(text, func(pair string) string {
 				m := reJSONSignIn.FindStringSubmatch(pair)
-				if !isSignIn(m[2]) && m[3] == "" {
+				if !isSignIn(m[2]) && m[4] == "" {
 					return pair
 				}
-				return m[1] + `"` + with + `"`
+				end := `"`
+				if strings.HasSuffix(m[3], CutMark) {
+					end += CutMark
+				}
+				return m[1] + `"` + with + end
 			})
 		}
 		message := entry.Message
@@ -361,20 +370,29 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 		return
 	}
 
-	first, _, _ := strings.Cut(line, "\n")
+	body, mark := entry.Raw, ""
+	if i := strings.LastIndex(body, CutMark); i >= 0 {
+		body, mark = body[:i], body[i:]
+	}
+	first, _, _ := strings.Cut(body, "\n")
 	loc := p.regex.FindStringSubmatchIndex(first)
 	if len(loc) == 0 {
-		return
+		// A cut line may no longer fit the pattern: the places are those in the whole line.
+		first, _, _ = strings.Cut(line, "\n")
+		if loc = p.regex.FindStringSubmatchIndex(first); len(loc) == 0 {
+			return
+		}
 	}
 	spans := p.hiddenSpans(first, loc, with)
 	if len(spans) == 0 {
 		return
 	}
-	entry.Raw = replaceSpans(entry.Raw, 0, len(entry.Raw), spans)
 	// The message of a rejected line is the whole first line.
-	if entry.Message == first {
-		entry.Message = replaceSpans(line, 0, len(first), spans)
+	if rawFirst, _, _ := strings.Cut(entry.Raw, "\n"); entry.Message == rawFirst {
+		message, _, _ := strings.Cut(body, "\n")
+		entry.Message = replaceSpans(message, 0, len(message), spans) + strings.TrimPrefix(rawFirst, message)
 	}
+	entry.Raw = replaceSpans(body, 0, len(body), spans) + mark
 	// Other groups can hold a value too: a message around it, for example.
 	for name, i := range p.groupNames {
 		from, to := loc[2*i], loc[2*i+1]

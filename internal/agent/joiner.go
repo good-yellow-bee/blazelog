@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -133,6 +135,7 @@ func (j *joiner) closeAll() []joined {
 func (j *joiner) entry(open *openEntry) joined {
 	text := strings.TrimRight(strings.Join(open.lines, "\n"), "\n")
 	left := open.cut
+	uncut := text
 	if j.masker != nil && (left > 0 || len(text) > MaxEntryBytes) {
 		kept := j.masker.SafeCut(text, MaxEntryBytes-cutMarkBytes)
 		left += int64(len(text) - len(kept))
@@ -168,7 +171,7 @@ func (j *joiner) entry(open *openEntry) joined {
 		var before map[string]string
 		if ok {
 			before = textsOf(entry)
-			own.MaskSignIn(entry, raw, privacy.Name)
+			own.MaskSignIn(entry, uncut, privacy.Name)
 			dropUnchanged(before, textsOf(entry))
 			// With raw changed, the trace may no longer be seen to continue a value of it.
 			if _, hasTrace := entry.Fields["stack_trace"].(string); hasTrace && before["raw"] != "" {
@@ -314,8 +317,9 @@ var placeholders = strings.NewReplacer(privacy.Email, " ", privacy.IP, " ", priv
 // showsOnly reports whether each word of text, placeholders aside, is in allowed at
 // least as often. The mark on cut text is not compared.
 func showsOnly(text, allowed string) bool {
-	if strings.HasSuffix(text, cutMarkEnd) {
-		if i := strings.LastIndex(text, " [cut by blazelog: "); i >= 0 {
+	cut := strings.HasSuffix(text, cutMarkEnd)
+	if cut {
+		if i := strings.LastIndex(text, parser.CutMark); i >= 0 {
 			text = text[:i]
 		}
 	}
@@ -323,8 +327,18 @@ func showsOnly(text, allowed string) bool {
 	for _, word := range strings.FieldsFunc(allowed, notInWord) {
 		left[word]++
 	}
-	for _, word := range strings.FieldsFunc(placeholders.Replace(text), notInWord) {
+	// The cut can end inside a placeholder, or inside a word.
+	if i := strings.LastIndexByte(text, '['); cut && i >= 0 && !strings.Contains(text[i:], "]") {
+		text = text[:i]
+	}
+	words := strings.FieldsFunc(placeholders.Replace(text), notInWord)
+	for n, word := range words {
 		if left[word] == 0 {
+			if cut && n == len(words)-1 && slices.ContainsFunc(slices.Collect(maps.Keys(left)), func(whole string) bool {
+				return strings.HasPrefix(whole, word)
+			}) {
+				continue
+			}
 			return false
 		}
 		left[word]--
@@ -359,5 +373,5 @@ func limitText(text string, left int64) (string, bool) {
 const cutMarkEnd = " bytes left out]"
 
 func cutMark(left int64) string {
-	return fmt.Sprintf(" [cut by blazelog: %d"+cutMarkEnd, left)
+	return fmt.Sprintf(parser.CutMark+"%d"+cutMarkEnd, left)
 }
