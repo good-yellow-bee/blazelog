@@ -380,8 +380,7 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 		spans = p.hiddenSpans(first, loc, with)
 	}
 	// A cut line may no longer show the pattern what it holds.
-	group, signIn := p.groupNames["remote_user"]
-	if line != entry.Raw && (len(spans) == 0 || signIn && loc[2*group] < 0) && p.maskCut(entry, line, with) {
+	if len(spans) == 0 && line != entry.Raw && p.maskCut(entry, line, with) {
 		return
 	}
 	if len(spans) == 0 {

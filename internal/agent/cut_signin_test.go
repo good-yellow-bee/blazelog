@@ -34,6 +34,7 @@ func TestAMarkWrittenInTheLineIsNotTheAgentsOwn(t *testing.T) {
 func TestShowsOnlyOfACutText(t *testing.T) {
 	for text, want := range map[string]bool{
 		"alice [na":     true,
+		"alice sec":     false,
 		"alice bo":      true,
 		"alice alice":   false,
 		"alice [quartz": false,
