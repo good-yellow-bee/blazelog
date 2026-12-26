@@ -16,6 +16,48 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestSearchQuerySettings_Integration(t *testing.T) {
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, filter := range []*LogFilter{
+		{MessageContains: "sampletoken"},
+		{MessageContains: "samplesubstring", SearchMode: SearchModeSubstring},
+		{FilterSQL: "message = ?", FilterArgs: []any{"sampleexpression"}},
+	} {
+		if _, err := s.Logs().Query(t.Context(), filter); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Logs().Count(t.Context(), filter); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Logs().Query(t.Context(), &LogFilter{Source: "ordinarypage"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Logs().Count(t.Context(), &LogFilter{Source: "ordinarycount"}); err != nil {
+		t.Fatal(err)
+	}
+	bad := &LogFilter{FilterSQL: "missing_column = ?", FilterArgs: []any{"sampleinvalid"}}
+	if _, err := s.Logs().Query(t.Context(), bad); err == nil {
+		t.Fatal("expected invalid expression to fail")
+	}
+	mustExec(t, s, "SYSTEM FLUSH LOGS")
+	for _, term := range []string{"sampletoken", "samplesubstring", "sampleexpression", "sampleinvalid", "ordinarypage", "ordinarycount"} {
+		var count uint64
+		err := s.db.QueryRowContext(t.Context(), `SELECT count() FROM system.query_log
+			WHERE current_database = currentDatabase() AND position(concat(query, exception), concat(?, ?)) > 0`,
+			term[:4], term[4:]).Scan(&count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (count > 0) != strings.HasPrefix(term, "ordinary") {
+			t.Errorf("%s: unexpected query log count %d", term, count)
+		}
+	}
+}
+
 func TestRetentionChange_Integration(t *testing.T) {
 	s := openEmptyDatabase(t)
 	for _, days := range []int{7, 99, 7} {

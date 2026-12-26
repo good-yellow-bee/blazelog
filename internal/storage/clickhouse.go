@@ -534,6 +534,10 @@ const (
 
 // read runs a read query within the memory limits and calls scan for each row.
 func (r *clickhouseLogRepo) read(ctx context.Context, query string, args []interface{}, scan func(*sql.Rows) error) error {
+	return r.readWithPolicy(ctx, query, args, false, scan)
+}
+
+func (r *clickhouseLogRepo) readWithPolicy(ctx context.Context, query string, args []interface{}, omitQueryLog bool, scan func(*sql.Rows) error) error {
 	select {
 	case r.readSlots <- struct{}{}:
 		defer func() { <-r.readSlots }()
@@ -543,12 +547,16 @@ func (r *clickhouseLogRepo) read(ctx context.Context, query string, args []inter
 
 	ctx, cancel := context.WithTimeout(ctx, maxReadTime)
 	defer cancel()
-	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+	settings := clickhouse.Settings{
 		"max_memory_usage":                   maxReadMemory,
 		"max_bytes_before_external_sort":     readSpillThreshold,
 		"max_bytes_before_external_group_by": readSpillThreshold,
 		"max_query_size":                     maxReadQuerySize,
-	}))
+	}
+	if omitQueryLog {
+		settings["log_queries"] = 0
+	}
+	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(settings))
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return readError(err)
@@ -591,8 +599,9 @@ func filterError(filter *LogFilter, err error) error {
 
 // clause is a PREWHERE or WHERE clause: conditions joined with AND, and their arguments.
 type clause struct {
-	conditions []string
-	args       []interface{}
+	conditions   []string
+	args         []interface{}
+	omitQueryLog bool
 }
 
 func (c *clause) add(condition string, args ...interface{}) {
@@ -632,7 +641,7 @@ func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where claus
 
 	var keys []recordKey
 	var tuples []string
-	err := r.read(ctx, query, slices.Concat(prewhere.args, where.args), func(rows *sql.Rows) error {
+	err := r.readWithPolicy(ctx, query, slices.Concat(prewhere.args, where.args), where.omitQueryLog, func(rows *sql.Rows) error {
 		var ts time.Time
 		var id string
 		if err := rows.Scan(&ts, &id); err != nil {
@@ -729,7 +738,7 @@ func (r *clickhouseLogRepo) Count(ctx context.Context, filter *LogFilter) (int64
 	query := "SELECT count() FROM logs" + prewhere.sql("PREWHERE") + where.sql("WHERE")
 
 	var count int64
-	err = r.read(ctx, query, slices.Concat(prewhere.args, where.args), func(rows *sql.Rows) error {
+	err = r.readWithPolicy(ctx, query, slices.Concat(prewhere.args, where.args), where.omitQueryLog, func(rows *sql.Rows) error {
 		return rows.Scan(&count)
 	})
 	if err != nil {
@@ -780,6 +789,7 @@ func (r *clickhouseLogRepo) buildConditions(filter *LogFilter) (prewhere, where 
 	}
 
 	// DSL filter takes precedence if set
+	where.omitQueryLog = filter.FilterSQL != "" || filter.MessageContains != ""
 	if filter.FilterSQL != "" {
 		where.add("("+filter.FilterSQL+")", filter.FilterArgs...)
 	} else {
