@@ -91,11 +91,13 @@ type DiskBuffer struct {
 
 	compactAt int64 // position from which compacting may be tried
 
-	count   int // entries not acknowledged
-	bad     map[int64]bool
-	damaged int
-	notes   [][]byte
-	closed  bool
+	count        int // entries not acknowledged
+	bad          map[int64]bool
+	damaged      int
+	notes        [][]byte
+	firstNotePos int64  // logical position of the first non-empty note record
+	keepNote     []byte // note preserved on disk until positions are saved
+	closed       bool
 }
 
 // NewDiskBuffer opens the buffer in cfg.Dir, or creates it. Records damaged by a
@@ -224,6 +226,9 @@ func (b *DiskBuffer) scan() error {
 			switch {
 			case len(bad) == 0:
 				b.notes = append(b.notes, rec.data)
+				if len(rec.data) > 0 && b.firstNotePos == 0 {
+					b.firstNotePos = pos - rec.size
+				}
 			case rec.data != nil:
 				wrong := binary.BigEndian.AppendUint32(nil, ^crc32.ChecksumIEEE(rec.data))
 				_, err := b.file.WriteAt(wrong, pos-rec.size+4-b.base)
@@ -253,7 +258,7 @@ func (b *DiskBuffer) scan() error {
 	}
 
 	b.ready = b.end
-	if b.count == 0 {
+	if b.count == 0 && len(b.notes) == 0 {
 		return b.reset() // only damaged records, if any
 	}
 	return nil
@@ -320,6 +325,7 @@ func (b *DiskBuffer) reset() error {
 	b.base = max(b.end, headerSize) - headerSize
 	first := b.base + headerSize
 	b.acked, b.next, b.ready, b.end = first, first, first, first
+	b.firstNotePos = 0
 	b.bad = make(map[int64]bool)
 	return nil
 }
@@ -486,6 +492,9 @@ func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64) (int64,
 		return 0, fmt.Errorf("write buffer: %w", err)
 	}
 	b.end += int64(len(records))
+	if len(note) > 0 && b.firstNotePos == 0 {
+		b.firstNotePos = b.end - int64(recordHeaderSize+len(note))
+	}
 	b.count += len(entries)
 	return int64(len(records)), nil
 }
@@ -541,7 +550,7 @@ func (b *DiskBuffer) Next(maxEntries, maxBytes int) (Batch, error) {
 		batch.count++
 	}
 	b.next = batch.end
-	if b.count == 0 && b.next > b.acked {
+	if b.count == 0 && b.next > b.acked && len(b.keepNote) == 0 {
 		// Damaged records are never acknowledged, but must not take up room for good.
 		return batch, b.reset()
 	}
@@ -583,6 +592,19 @@ func (b *DiskBuffer) Ack(batch Batch) error {
 	b.acked = batch.end
 	b.count -= batch.count
 
+	if len(b.keepNote) > 0 {
+		if b.count == 0 {
+			return b.shrinkToNote()
+		}
+		headerPos := b.acked
+		if b.firstNotePos > 0 && headerPos > b.firstNotePos {
+			headerPos = b.firstNotePos
+		}
+		if _, err := b.file.WriteAt(header(headerPos-b.base), 0); err != nil {
+			return fmt.Errorf("save acknowledged position: %w", err)
+		}
+		return nil
+	}
 	if b.count == 0 {
 		return b.reset()
 	}
@@ -618,6 +640,84 @@ func (b *DiskBuffer) Notes() [][]byte {
 	notes := b.notes
 	b.notes = nil
 	return notes
+}
+
+// KeepNote asks the buffer to keep note on disk when all entries are acknowledged,
+// instead of truncating to an empty header, until ClearKeepNote is called.
+func (b *DiskBuffer) KeepNote(note []byte) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.keepNote = append([]byte(nil), note...)
+}
+
+// ClearKeepNote drops any note kept by KeepNote and resets the file if no entries remain.
+func (b *DiskBuffer) ClearKeepNote() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.keepNote = nil
+	if b.closed {
+		return nil
+	}
+	if b.count == 0 && b.end-b.base > headerSize {
+		return b.reset()
+	}
+	return nil
+}
+
+// shrinkToNote replaces the drained buffer file in place with a single kept note,
+// freeing the space of acknowledged entries without creating a temporary file.
+func (b *DiskBuffer) shrinkToNote() error {
+	noteRec := appendRecord(nil, b.keepNote, noteFlag)
+	keptEnd := headerSize + int64(len(noteRec))
+	if b.acked == b.base+headerSize && b.end-b.base == keptEnd {
+		return nil
+	}
+	if b.firstNotePos == 0 {
+		return nil
+	}
+	noteOff := b.firstNotePos - b.base
+	if noteOff < headerSize || noteOff >= b.end-b.base {
+		return nil
+	}
+	if noteOff >= keptEnd+4 {
+		if _, err := b.file.WriteAt(header(noteOff), 0); err != nil {
+			return fmt.Errorf("save acknowledged position: %w", err)
+		}
+		if err := b.file.Sync(); err != nil {
+			return fmt.Errorf("sync acknowledged position: %w", err)
+		}
+	} else if b.end-b.base <= keptEnd+4 {
+		if _, err := b.file.WriteAt(header(noteOff), 0); err != nil {
+			return fmt.Errorf("save acknowledged position: %w", err)
+		}
+		return b.file.Sync()
+	}
+	staged := append(append([]byte(nil), noteRec...), 0, 0, 0, 0)
+	if _, err := b.file.WriteAt(staged, headerSize); err != nil {
+		return fmt.Errorf("write kept note: %w", err)
+	}
+	if err := b.file.Sync(); err != nil {
+		return fmt.Errorf("sync kept note: %w", err)
+	}
+	if _, err := b.file.WriteAt(header(headerSize), 0); err != nil {
+		return fmt.Errorf("switch header to kept note: %w", err)
+	}
+	if err := b.file.Sync(); err != nil {
+		return fmt.Errorf("sync header for kept note: %w", err)
+	}
+	if err := b.file.Truncate(keptEnd); err != nil {
+		return fmt.Errorf("shrink buffer to kept note: %w", err)
+	}
+	if err := b.file.Sync(); err != nil {
+		return fmt.Errorf("sync shrunk buffer: %w", err)
+	}
+	b.base = max(b.end, headerSize) - headerSize
+	first := b.base + headerSize
+	b.acked, b.end = first, first+int64(len(noteRec))
+	b.firstNotePos = first
+	b.next, b.ready = b.end, b.end
+	b.bad = make(map[int64]bool)
+	return nil
 }
 
 // Len returns the number of entries not acknowledged.
