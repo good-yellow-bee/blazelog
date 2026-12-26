@@ -190,6 +190,12 @@ func TestStartsEntryDependsOnOpenEntry(t *testing.T) {
 			if got := StartsEntry(mustNew(t, typ, nil).(MultiLineParser), tt.first, tt.line); got != tt.starts {
 				t.Errorf("%s, %s: starts = %v", typ, tt.name, got)
 			}
+			if tt.first == "" {
+				continue
+			}
+			if got := StartsAfter(mustNew(t, typ, nil).(MultiLineParser), tt.first)(tt.line); got != tt.starts {
+				t.Errorf("%s, %s: StartsAfter = %v", typ, tt.name, got)
+			}
 		}
 	}
 }

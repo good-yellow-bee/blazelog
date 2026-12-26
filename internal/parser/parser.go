@@ -74,8 +74,8 @@ func StartsEntry(p MultiLineParser, first, line string) bool {
 	return starts
 }
 
-// StartsAfter is StartsEntry for the lines that follow one open entry: what depends on
-// its first line alone is worked out once.
+// StartsAfter is StartsEntry for the lines that follow one open entry; auto picks the
+// entry's parser once.
 func StartsAfter(p MultiLineParser, first string) func(line string) bool {
 	auto, ok := p.(*autoParser)
 	if !ok {
