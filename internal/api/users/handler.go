@@ -535,7 +535,7 @@ func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read again when the user changed between the read and the write.
+	// Read again when the password or the role changed before the write.
 	var user *models.User
 	for replaced := false; !replaced; {
 		user, err = h.storage.Users().GetByID(ctx, userID)

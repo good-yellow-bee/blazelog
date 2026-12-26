@@ -167,8 +167,8 @@ func TestShowUsers_RequiresAdmin(t *testing.T) {
 func TestShowUsers_PageHasNoSessionID(t *testing.T) {
 	h := NewHandler(nil, nil, nil, "csrf")
 	sess := &session.Session{ID: "secret-session-id", UserID: "account-id", Username: "root", Role: "admin"}
-	req := httptest.NewRequest("GET", "/settings/users", nil)
-	req = req.WithContext(context.WithValue(req.Context(), SessionContextKey, sess))
+	ctx := context.WithValue(context.Background(), SessionContextKey, sess)
+	req := httptest.NewRequestWithContext(ctx, "GET", "/settings/users", nil)
 
 	rec := httptest.NewRecorder()
 	h.ShowUsers(rec, req)
