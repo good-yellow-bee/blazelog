@@ -95,7 +95,12 @@ func TestAnalyzeFailsOnUnreadableDirectoryUnderWildcard(t *testing.T) {
 		t.Skip("this user can read any directory")
 	}
 	for _, name := range []string{"access.log", "*.log"} {
-		_, stderr, err := runStderr(t, "analyze", filepath.Join(root, "*", name), "-o", "plain")
+		// The wildcard may also stand further up than the closed directory.
+		_, stderr, err := runStderr(t, "analyze", filepath.Join(filepath.Dir(root), "*", "*", name), "-o", "plain")
+		if err == nil || !strings.Contains(stderr, closed) {
+			t.Errorf("two levels up, %s: err = %v, stderr = %q", name, err, stderr)
+		}
+		_, stderr, err = runStderr(t, "analyze", filepath.Join(root, "*", name), "-o", "plain")
 		if err == nil || !strings.Contains(stderr, closed) {
 			t.Errorf("%s: err = %v, stderr = %q", name, err, stderr)
 		}

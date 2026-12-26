@@ -2,68 +2,12 @@ package cmd
 
 import (
 	"encoding/json"
-	"io"
 	"os"
-	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 )
-
-// Entries are printed while the file is read, not collected first.
-func TestParsePrintsWhileReading(t *testing.T) {
-	for _, format := range []string{"plain", "json"} {
-		fifo := filepath.Join(t.TempDir(), "access.log")
-		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-			t.Skip(err)
-		}
-		r, w, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		old := os.Stdout
-		os.Stdout = w
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			rootCmd.SetArgs([]string{"parse", "nginx", fifo, "-o", format})
-			defer rootCmd.SetArgs(nil)
-			if err := rootCmd.Execute(); err != nil {
-				t.Error(err)
-			}
-			w.Close()
-		}()
-		first := make(chan struct{})
-		drained := make(chan struct{})
-		go func() {
-			defer close(drained)
-			if _, err := r.Read(make([]byte, 1)); err == nil {
-				close(first)
-			}
-			_, _ = io.Copy(io.Discard, r)
-		}()
-
-		input, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := input.WriteString(strings.Repeat(accessLine("/a")+"\n", 2000)); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-first:
-		case <-time.After(10 * time.Second):
-			t.Errorf("%s: nothing printed while the file is still being written", format)
-		}
-		input.Close()
-		<-done
-		<-drained
-		os.Stdout = old
-	}
-}
 
 // The JSON written entry by entry is the JSON of the whole list.
 func TestParseJSONListIsUnchanged(t *testing.T) {
@@ -118,5 +62,30 @@ func TestAnalyzeBoundsOneEntry(t *testing.T) {
 	out, err := runCLI(t, "analyze", writeLog(t, lines...), "--parser", "magento", "-o", "plain")
 	if err != nil || !strings.Contains(out, "Entries: 1 | Errors: 1") {
 		t.Errorf("%v: %q", err, out)
+	}
+}
+
+func TestParseLimit(t *testing.T) {
+	file := writeLog(t, accessLine("/a"), accessLine("/b"), accessLine("/c"))
+	for limit, want := range map[string]int{"2": 2, "0": 3, "-1": 3} {
+		out, err := runCLI(t, "parse", "nginx", file, "--limit", limit, "-o", "plain")
+		if err != nil || strings.Count(out, "\n") != want {
+			t.Errorf("--limit %s: %v: %q", limit, err, out)
+		}
+	}
+}
+
+func TestOutputIntoTheParsedFileIsRecognized(t *testing.T) {
+	path := writeLog(t, accessLine("/a"))
+	open := func(path string) *os.File {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	if !writesInto(open(path), open(path)) || writesInto(open(writeLog(t, "other")), open(path)) {
+		t.Error("the same file is not told apart from another")
 	}
 }

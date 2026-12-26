@@ -424,7 +424,7 @@ func unreadableDirs(pattern string) []string {
 	if !strings.ContainsAny(dir, "*?[") {
 		return nil
 	}
-	var unreadable []string
+	unreadable := unreadableDirs(dir) // a wildcard further up
 	dirs, _ := filepath.Glob(dir)
 	for _, d := range dirs {
 		if info, err := os.Stat(d); err != nil || !info.IsDir() {

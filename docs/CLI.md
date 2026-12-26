@@ -109,7 +109,7 @@ blazelog parse auto /var/log/nginx/access.log
 blazelog parse magento /var/www/magento/var/log/system.log --limit 10 -o json
 ```
 
-`parse <format> <file>` reads one file and refuses more. Lines up to 16 MB are read, by `analyze` too. Formats: `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, or `auto` to detect it from the first line.
+`parse <format> <file>` reads one file and refuses more. Lines up to 16 MB are read, by `analyze` too, and as much of one multi-line entry: `parse` leaves out the rest, warns and sets the field `truncated`. `parse` refuses to write into the file it reads. Formats: `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, or `auto` to detect it from the first line.
 
 | Flag | Meaning |
 |------|---------|

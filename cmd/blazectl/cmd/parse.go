@@ -72,6 +72,13 @@ func runParse(cmd *cobra.Command, args []string) {
 	}
 	defer file.Close()
 
+	// Entries are printed while the file is read: written into it, they would be
+	// read again, without end.
+	if writesInto(os.Stdout, file) {
+		PrintError("the output goes into the file being parsed", true)
+		return
+	}
+
 	// Get parser for the log type (handle auto-detection)
 	var p parser.Parser
 	var ok bool
@@ -131,7 +138,7 @@ func runParse(cmd *cobra.Command, args []string) {
 		entry.LineNumber = line
 		entry.FilePath = filePath
 		printer.print(entry)
-		return parseLimit == 0 || printer.count < parseLimit
+		return parseLimit <= 0 || printer.count < parseLimit
 	}
 
 	if isMultiLine {
@@ -220,6 +227,13 @@ func runParse(cmd *cobra.Command, args []string) {
 	}
 }
 
+// writesInto reports whether out is the regular file in.
+func writesInto(out, in *os.File) bool {
+	outInfo, outErr := out.Stat()
+	inInfo, inErr := in.Stat()
+	return outErr == nil && inErr == nil && inInfo.Mode().IsRegular() && os.SameFile(outInfo, inInfo)
+}
+
 // entryPrinter prints entries as they are parsed, so that they do not have to be
 // held in memory. Only the table keeps its rows, with the messages cut short.
 type entryPrinter struct {
@@ -251,7 +265,8 @@ func (p *entryPrinter) print(entry *models.LogEntry) {
 func (p *entryPrinter) printJSON(entry *models.LogEntry) {
 	data, err := json.MarshalIndent(entry, "  ", "  ")
 	if err != nil {
-		p.out.Flush()
+		p.count-- // close the list of those written
+		p.finish()
 		PrintError(fmt.Sprintf("failed to marshal JSON: %v", err), true)
 		return
 	}
