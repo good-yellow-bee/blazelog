@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/storage"
+	"github.com/good-yellow-bee/blazelog/internal/storage/storagetest"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
 )
 
@@ -64,36 +65,6 @@ func TestLogs_QueryErrorIsReported(t *testing.T) {
 			if rec.Code != tt.want {
 				t.Errorf("%s with %q: status = %d, want %d", name, tt.err, rec.Code, tt.want)
 			}
-		}
-	}
-}
-
-func TestStreamLogs_SendsEachEntryOnce(t *testing.T) {
-	ts := time.Now().Add(-time.Minute)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	store := &queryLogStorage{query: func(filter *storage.LogFilter) []*storage.LogRecord {
-		if !filter.SkipTotal {
-			t.Error("stream requested a total")
-		}
-		if filter.OrderBy != "timestamp" || filter.OrderDesc {
-			t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
-		}
-		if filter.After.ID == "id-2" {
-			cancel()
-			return nil
-		}
-		return []*storage.LogRecord{{ID: "id-1", Timestamp: ts}, {ID: "id-2", Timestamp: ts}}
-	}}
-	h := NewHandler(nil, store, nil, "csrf")
-
-	rec := httptest.NewRecorder()
-	serveStream(t, h.logStorage, rec, logsRequest(ctx, "/logs/stream"))
-
-	for _, id := range []string{"id-1", "id-2"} {
-		if got := strings.Count(rec.Body.String(), id); got != 1 {
-			t.Errorf("entry %s was sent %d times, want 1", id, got)
 		}
 	}
 }
@@ -338,4 +309,37 @@ func TestZeroRange(t *testing.T) {
 	if _, err := parseLogFilter(url.Values{"start": {"2025-01-01T00:00:00Z"}, "end": {"0001-01-01T00:00:00Z"}}); err == nil {
 		t.Error("accepted zero end")
 	}
+}
+
+func TestStreamLogs_SendsLaterBatchOfTheSameSecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		began := time.Now()
+		table := storagetest.Entries{{ID: "00000000-0000-4000-8000-00000000000b", Timestamp: began}}
+		late := &storage.LogRecord{ID: "00000000-0000-4000-8000-00000000000a", Timestamp: began}
+		store := &queryLogStorage{query: func(filter *storage.LogFilter) []*storage.LogRecord {
+			if !filter.SkipTotal {
+				t.Error("stream requested a total")
+			}
+			if filter.OrderBy != "timestamp" || filter.OrderDesc {
+				t.Errorf("order = %s desc=%v, want oldest first", filter.OrderBy, filter.OrderDesc)
+			}
+			if len(table) == 1 && time.Since(began) > 5*time.Second {
+				table = append(table, late)
+			}
+			return table.Page(filter).Entries
+		}}
+		rec := httptest.NewRecorder()
+		serveStream(t, store, rec, logsRequest(ctx, "/logs/stream"))
+
+		for _, entry := range table {
+			if got := strings.Count(rec.Body.String(), entry.ID); got != 1 {
+				t.Errorf("entry %s was sent %d times, want 1", entry.ID, got)
+			}
+		}
+		if len(table) != 2 {
+			t.Error("the second batch was never stored")
+		}
+	})
 }

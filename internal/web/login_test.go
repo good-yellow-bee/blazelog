@@ -50,7 +50,7 @@ func newLoginServer(t *testing.T, secure bool, threshold int, duration time.Dura
 	sessions := session.NewStore(time.Hour)
 	t.Cleanup(sessions.Close)
 	return loginServer{
-		server:   NewServerWithSessions(store, nil, "csrf-secret-32-bytes-long-test!!", nil, sessions, secure, threshold, duration),
+		server:   NewServerWithSessions(store, nil, "csrf-secret-32-bytes-long-test!!", nil, sessions, secure, threshold, duration, 0),
 		sessions: sessions,
 	}
 }

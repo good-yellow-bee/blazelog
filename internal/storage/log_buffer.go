@@ -96,7 +96,7 @@ func NewLogBuffer(repo LogRepository, config *LogBufferConfig) *LogBuffer {
 		config.BatchSize = maxInsertRows
 	}
 	if config.FlushInterval == 0 {
-		config.FlushInterval = 5 * time.Second
+		config.FlushInterval = defaultFlushInterval
 	}
 	if config.MaxSize == 0 {
 		config.MaxSize = 100000

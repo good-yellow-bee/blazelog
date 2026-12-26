@@ -201,6 +201,8 @@ api -N "$URL/api/v1/logs/stream?level=error"
 
 Server-sent events. It begins 5 minutes back, or at `start`, and takes the parameters of the search except `end`, `file_path`, `filter`, pages and order.
 
+Each entry comes once, but not always in the order of time: sort by `timestamp` if that matters. The stream looks back as far as `clickhouse.flush_interval` plus 5 seconds, and at most 5,000 entries. An entry that is stored later than that, as from an agent that was offline, may be missing here; the search has it.
+
 | Event | Data |
 |-------|------|
 | `log` | An entry as in the search |

@@ -642,26 +642,21 @@ func (c *clause) sql(keyword string) string {
 	return " " + keyword + " " + strings.Join(c.conditions, " AND ")
 }
 
-// recordKey identifies a log row and places it on a page.
-type recordKey struct {
-	millis int64
-	id     string
-}
-
 // queryPage returns one page of full log rows, and whether more follow.
+// Rows in skip are left out and take no place on the page.
 // It sorts only the keys and then loads the rows of the page, because sorting full rows takes far more memory.
 // These are two queries: a subquery may see newer rows than the query around it, which would shorten the page.
-func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where clause, order string, limit, offset int) ([]*LogRecord, bool, error) {
+func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where clause, order string, limit, offset int, skip map[LogKey]struct{}) ([]*LogRecord, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, maxReadTime)
 	defer cancel()
-	return r.readPage(ctx, prewhere, where, order, limit, offset, true)
+	return r.readPage(ctx, prewhere, where, order, limit, offset, skip, true)
 }
 
-func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause, order string, limit, offset int, retry bool) ([]*LogRecord, bool, error) {
+func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause, order string, limit, offset int, skip map[LogKey]struct{}, retry bool) ([]*LogRecord, bool, error) {
 	query := fmt.Sprintf("SELECT timestamp, id FROM logs%s%s ORDER BY %s LIMIT %d OFFSET %d",
-		prewhere.sql("PREWHERE"), where.sql("WHERE"), order, limit+1, max(offset, 0))
+		prewhere.sql("PREWHERE"), where.sql("WHERE"), order, limit+1+len(skip), max(offset, 0))
 
-	var keys []recordKey
+	var keys []LogKey
 	var tuples []string
 	err := r.readWithPolicy(ctx, query, slices.Concat(prewhere.args, where.args), where.omitQueryLog, func(rows *sql.Rows) error {
 		var ts time.Time
@@ -669,7 +664,11 @@ func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause
 		if err := rows.Scan(&ts, &id); err != nil {
 			return err
 		}
-		keys = append(keys, recordKey{ts.UnixMilli(), id})
+		key := LogKey{ts.UnixMilli(), id}
+		if _, ok := skip[key]; ok {
+			return nil
+		}
+		keys = append(keys, key)
 		tuples = append(tuples, fmt.Sprintf("('%s','%s')", ts.UTC().Format("2006-01-02 15:04:05.000"), id))
 		return nil
 	})
@@ -693,9 +692,9 @@ func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause
 	if err != nil {
 		return nil, false, fmt.Errorf("load rows: %w", err)
 	}
-	byKey := make(map[recordKey]*LogRecord, len(records))
+	byKey := make(map[LogKey]*LogRecord, len(records))
 	for _, record := range records {
-		byKey[recordKey{record.Timestamp.UnixMilli(), record.ID}] = record
+		byKey[LogKey{record.Timestamp.UnixMilli(), record.ID}] = record
 	}
 	entries := make([]*LogRecord, 0, len(keys))
 	for _, key := range keys {
@@ -703,7 +702,7 @@ func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause
 			entries = append(entries, record)
 		} else if retry {
 			// A deletion between the two reads can make a full page look like the last one.
-			return r.readPage(ctx, prewhere, where, order, limit, offset, false)
+			return r.readPage(ctx, prewhere, where, order, limit, offset, skip, false)
 		}
 	}
 	return entries, hasMore, nil
@@ -728,7 +727,7 @@ func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQ
 	if err != nil {
 		return nil, err
 	}
-	entries, hasMore, err := r.queryPage(ctx, prewhere, where, orderOf(filter), limit, offset)
+	entries, hasMore, err := r.queryPage(ctx, prewhere, where, orderOf(filter), limit, offset, filter.Skip)
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", filterError(filter, err))
 	}
@@ -1187,7 +1186,7 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 		prewhere.add("project_id = ?", filter.ProjectID)
 		where.add("agent_id = ?", filter.AgentID)
 		where.add("(timestamp, id) "+comparison+" "+positionParam, positionArgs(cursor)...)
-		return r.queryPage(ctx, prewhere, where, order, limit, 0)
+		return r.queryPage(ctx, prewhere, where, order, limit, 0, nil)
 	}
 
 	// Query BEFORE logs (older than anchor)
