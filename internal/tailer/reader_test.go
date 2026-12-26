@@ -1783,3 +1783,43 @@ func TestWildcardRestartWithManyHistoricalArchivesScansDirectoryOnce(t *testing.
 		t.Fatalf("missedFiles = %+v, want only fresh.log.1", missed)
 	}
 }
+
+func TestLateCopyAfterQuietPartial(t *testing.T) {
+	d := newLogDir(t)
+	d.append("app.log", "unfinished")
+	r := d.reader("app.log*")
+	r.opts.QuietAfter = time.Nanosecond
+	r.opts.PartialAfter = time.Nanosecond
+	r.pass()
+	s := r.streams[0]
+	s.lastData = time.Now().Add(-time.Hour)
+	r.quiet(s)
+	if got := r.texts(); !slices.Equal(got, []string{"unfinished", "quiet"}) {
+		t.Fatalf("before flush: %q", got)
+	}
+	d.must(os.Truncate(d.path, 0))
+	r.pass()
+	if len(r.replaced) != 1 {
+		t.Fatal("missing replacement")
+	}
+	r.replaced[0].since = time.Now().Add(-rotationAfter - time.Second)
+	r.opts.copyAfter = time.Hour
+	r.pass()
+	select {
+	case event := <-r.mt.lines:
+		if !event.Quiet || !event.Retired || event.Position.File != s.id {
+			t.Fatalf("final event: %+v", event)
+		}
+	default:
+		t.Fatal("no final event")
+	}
+	d.append("app.log.1", "unfinished rest\nnext\n")
+	r.pass()
+	if len(r.mt.lines) < 2 {
+		t.Fatalf("copy: %q", r.texts())
+	}
+	first, next := <-r.mt.lines, <-r.mt.lines
+	if first.Text != " rest" || !first.Continued || next.Text != "next" || next.Continued {
+		t.Fatalf("copy: %+v, %+v", first, next)
+	}
+}
