@@ -40,7 +40,7 @@ curl -sS --cacert certs/ca/ca.crt "$URL/api/v1/auth/refresh" \
   -H "Content-Type: application/json" -d '{"refresh_token": "Q_Zp0CPF4m..."}'
 ```
 
-`POST /api/v1/auth/logout` with the same body and the access token revokes the refresh token and answers 204.
+`POST /api/v1/auth/logout` with the same body and the access token revokes the refresh token and answers 204. It answers 500 when the token could not be revoked: it still works, so try again. A refresh answers 500, not 401, when the database fails: keep the token.
 
 What an account may see and change depends on its [role and projects](../SECURITY.md#roles).
 
