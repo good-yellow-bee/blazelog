@@ -413,7 +413,7 @@ func applyBuiltinRules(text string) string {
 
 	// Secret fields the first pass cannot read. After all other rules, so that no value is
 	// cut before one of them has seen it whole.
-	if fieldSep && (strings.IndexByte(text, '\n') >= 0 || strings.IndexByte(text, ']') >= 0) && maybeSecretField(text) {
+	if fieldSep && mayMatchLateSecret(text) && maybeSecretField(text) {
 		text = maskSecretFields(text, &lateSecrets, true)
 	}
 
@@ -683,6 +683,17 @@ func maskPrintRSecrets(text string) string {
 }
 
 // --- Rule 5b: Generic secret fields ---
+
+// mayMatchLateSecret reports what every match of lateSecrets holds: a line break, or a
+// bracket before a quote. A marker alone has neither, and the search is not cheap.
+func mayMatchLateSecret(text string) bool {
+	for _, part := range []string{"\n", `]"`, `]'`, `]\"`, `]\'`} {
+		if strings.Contains(text, part) {
+			return true
+		}
+	}
+	return false
+}
 
 // late is the pass for lateSecrets: none of its matches is a label like "[session]:", and
 // a value on another line is taken only if quoted.
