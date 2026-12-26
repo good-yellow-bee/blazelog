@@ -225,42 +225,54 @@ Examples:
 		}
 		defer store.Close()
 
-		ctx := context.Background()
-		project, err := resolveProject(ctx, store.Projects(), projectName, projectID)
+		var description *string
+		if cmd.Flags().Changed("description") {
+			description = &projectDesc
+		}
+		project, err := updateProject(context.Background(), store.Projects(), projectNewName, description)
 		if err != nil {
 			return err
 		}
-
-		// Check if any update is requested
-		if projectNewName == "" && !cmd.Flags().Changed("description") {
-			return fmt.Errorf("specify --new-name or --description to update")
-		}
-
-		if projectNewName != "" {
-			// Check uniqueness of new name
-			existing, err := store.Projects().GetByName(ctx, strings.TrimSpace(projectNewName))
-			if err != nil {
-				return fmt.Errorf("check existing project: %w", err)
-			}
-			if existing != nil && existing.ID != project.ID {
-				return fmt.Errorf("project name already exists: %s", projectNewName)
-			}
-			project.Name = strings.TrimSpace(projectNewName)
-		}
-
-		if cmd.Flags().Changed("description") {
-			project.Description = strings.TrimSpace(projectDesc)
-		}
-
-		project.UpdatedAt = time.Now()
-
-		if err := store.Projects().Update(ctx, project); err != nil {
-			return fmt.Errorf("update project: %w", err)
-		}
-
 		fmt.Printf("Project updated: %s\n", project.Name)
 		return nil
 	},
+}
+
+func updateProject(ctx context.Context, repo storage.ProjectRepository, newName string, description *string) (*models.Project, error) {
+	project, err := resolveProject(ctx, repo, projectName, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if newName == "" && description == nil {
+		return nil, fmt.Errorf("specify --new-name or --description to update")
+	}
+
+	if newName != "" {
+		newName = strings.TrimSpace(newName)
+		if newName == "" {
+			return nil, fmt.Errorf("the new name is empty")
+		}
+		// Check uniqueness of new name
+		existing, err := repo.GetByName(ctx, newName)
+		if err != nil {
+			return nil, fmt.Errorf("check existing project: %w", err)
+		}
+		if existing != nil && existing.ID != project.ID {
+			return nil, fmt.Errorf("project name already exists: %s", newName)
+		}
+	}
+	if description != nil {
+		trimmed := strings.TrimSpace(*description)
+		description = &trimmed
+	}
+	updated, err := repo.UpdateFields(ctx, project.ID, newName, description, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return nil, fmt.Errorf("project not found: %s", project.Name)
+	}
+	return updated, nil
 }
 
 // projectDeleteCmd deletes a project and its stored logs

@@ -88,13 +88,22 @@ func (l *longRun) decide(state, summary string) (decided bool, err error) {
 		return false, nil
 	}
 	l.decided = true
-	if err := l.appendTo("report.md", "\n"+summary); err != nil {
-		return true, fmt.Errorf("add the summary: %w", err)
+	path := filepath.Join(l.d.work, "report.md")
+	before, err := os.Stat(path)
+	if err != nil {
+		return true, err
 	}
-	if err := l.state.update(func(s *runState) { s.State = state }); err != nil {
-		return true, fmt.Errorf("record the verdict: %w", err)
+	if err = l.appendTo("report.md", "\n"+summary); err != nil {
+		err = fmt.Errorf("add the summary: %w", err)
+	} else if err = l.state.update(func(s *runState) { s.State = state }); err != nil {
+		err = fmt.Errorf("record the verdict: %w", err)
 	}
-	return true, nil
+	if err != nil {
+		// Without the recorded verdict the report must not claim one.
+		err = errors.Join(err, os.Truncate(path, before.Size()))
+		l.append("report.md", fmt.Sprintf("\n- T16 FAILED: %v\n", err))
+	}
+	return true, err
 }
 
 func (l *longRun) interrupted() bool {

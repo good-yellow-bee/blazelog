@@ -241,7 +241,25 @@ func maybeHonorific(s string) bool {
 }
 
 func maybeRoleWord(s string) bool {
-	return containsAnyExact(s, "customer", "client", "klient", "recipient", "odbiorca", "buyer", "kupujący")
+	// reRoleName requires whitespace and a capital after the role. Leave non-ASCII initials to the regexp.
+	for _, role := range []string{"customer", "client", "klient", "klienta", "klientka", "klientki", "recipient", "odbiorca", "buyer", "kupujący"} {
+		rest := s
+		for {
+			_, after, found := strings.Cut(rest, role)
+			if !found {
+				break
+			}
+			i := 0
+			for i < len(after) && isSpaceByte(after[i]) {
+				i++
+			}
+			if i > 0 && i < len(after) && (isUpper(after[i]) || after[i] >= utf8.RuneSelf) {
+				return true
+			}
+			rest = after
+		}
+	}
+	return false
 }
 
 func maybeIPv6(s string) bool {
