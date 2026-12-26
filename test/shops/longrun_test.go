@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -217,6 +218,116 @@ func TestInterruptedVerdict(t *testing.T) {
 			!strings.Contains(text, "read 2") {
 			t.Errorf("%s: %s", name, text)
 		}
+	}
+}
+
+// passedRun is a long run about to give its verdict.
+func passedRun(work string) *longRun {
+	r := result{Case: longCase, Source: "debug", Result: ledger.Result{Caused: 2, Written: 2, Read: 2}}
+	return &longRun{d: &driver{work: work, results: []*result{&r}}, stop: make(chan struct{}),
+		state: &stateFile{path: filepath.Join(work, "state.json"), state: runState{State: stateRunning}}}
+}
+
+func TestInterruptionAfterVerdictChangesNothing(t *testing.T) {
+	l := passedRun(t.TempDir())
+	if ok, err := l.verdict("shop 1"); !ok || err != nil {
+		t.Fatalf("ok %v, error %v", ok, err)
+	}
+	l.interrupt("late signal")
+	if s := l.state.get(); s.State != statePassed || s.Reason != "" || l.interrupted() {
+		t.Errorf("state %s (%s), interrupted %v", s.State, s.Reason, l.interrupted())
+	}
+}
+
+// whileReportsAreWritten runs act between report.md and report.json, then returns the verdict.
+func whileReportsAreWritten(t *testing.T, l *longRun, act func()) (ok bool, err error) {
+	t.Helper()
+	// Writing report.json blocks until the pipe is read.
+	pipe := filepath.Join(l.d.work, "report.json")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skip(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ok, err = l.verdict("shop 1")
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(l.d.work, "report.md")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no report")
+		}
+	}
+	act()
+	if _, err := os.ReadFile(pipe); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	return ok, err
+}
+
+func TestInterruptionWhileReportsAreWritten(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "one")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l := passedRun(work)
+	ok, err := whileReportsAreWritten(t, l, func() { l.interrupt("stopped by signal") })
+	if ok || !errors.Is(err, errInterrupted) {
+		t.Errorf("ok %v, error %v", ok, err)
+	}
+	if l.fail("a later error") {
+		t.Error("an interrupted run was recorded as failed")
+	}
+	report, err := os.ReadFile(filepath.Join(work, "report.md"))
+	if err != nil || !strings.Contains(string(report), "T16 INTERRUPTED") || strings.Contains(string(report), "PASSED") {
+		t.Errorf("%v: %s", err, report)
+	}
+	var status strings.Builder
+	if err := printStatus(&status, root); err != nil || !strings.Contains(status.String(), stateInterrupted) {
+		t.Errorf("%v: %s", err, status.String())
+	}
+	if _, err := os.Lstat(filepath.Join(work, "report.json")); err == nil {
+		t.Error("report.json is left behind")
+	}
+}
+
+func TestUnwrittenSummaryFails(t *testing.T) {
+	l := passedRun(t.TempDir())
+	report := filepath.Join(l.d.work, "report.md")
+	ok, err := whileReportsAreWritten(t, l, func() {
+		if err := os.Chmod(report, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if f, err := os.OpenFile(report, os.O_APPEND|os.O_WRONLY, 0); err == nil {
+			f.Close()
+			t.Log("this user can write any file")
+		}
+	})
+	if os.Geteuid() != 0 && (ok || err == nil || !strings.Contains(err.Error(), "report.md")) {
+		t.Errorf("ok %v, error %v", ok, err)
+	}
+	if s := l.state.get(); os.Geteuid() != 0 && s.State == statePassed {
+		t.Error("a pass was recorded without its summary")
+	}
+}
+
+func TestUnrecordedVerdictFails(t *testing.T) {
+	l := passedRun(t.TempDir())
+	// state.json cannot be replaced.
+	if err := os.Mkdir(l.state.path+".new", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := l.verdict("shop 1")
+	if ok || err == nil || !strings.Contains(err.Error(), "state.json") {
+		t.Errorf("ok %v, error %v", ok, err)
+	}
+	report, err := os.ReadFile(filepath.Join(l.d.work, "report.md"))
+	if err != nil || strings.Contains(string(report), "PASSED") || !strings.Contains(string(report), "T16 FAILED") {
+		t.Errorf("%v: %s", err, report)
 	}
 }
 

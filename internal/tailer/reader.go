@@ -28,13 +28,20 @@ const (
 	listPause     = 10 * time.Millisecond
 )
 
-var errNoFile = errors.New("no such file yet, waiting for it")
+var (
+	errNoFile   = errors.New("no such file yet, waiting for it")
+	readDirFunc = os.ReadDir
+)
 
 var (
-	compressedName = regexp.MustCompile(`\.(gz|bz2|xz|zst|lz4|zip|Z)$`)
-	rotatedSuffix  = regexp.MustCompile(`^[._-](\d[\d.:T_-]*|old|bak)$`)
-	rotatedDate    = regexp.MustCompile(`^[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
+	compressedName   = regexp.MustCompile(`\.(gz|bz2|xz|zst|lz4|zip|Z)$`)
+	rotatedSuffix    = regexp.MustCompile(`^[._-](\d[\d.:T_-]*|old|bak)$`)
+	rotatedDate      = regexp.MustCompile(`^[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
+	rotatedSuffixEnd = regexp.MustCompile(`[._-](\d[\d.:T_-]*|old|bak)$`)
+	rotatedDateEnd   = regexp.MustCompile(`[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
 )
+
+type fileKey struct{ device, inode uint64 }
 
 // reader reads all files of a MultiTailer. Everything runs in one goroutine.
 type reader struct {
@@ -43,21 +50,30 @@ type reader struct {
 	ctx  context.Context
 
 	streams   []*stream // in reading order: older files of a path come first
+	byInode   map[fileKey]*stream
+	unindexed int // streams in r.streams without a fileKey
 	replaced  []*replacedContent
 	rotations []rotation
 	notFound  map[position.FileID]bool // saved contents the last prune did not find
 	unsure    map[string]unfinished    // possible copies still being written, by path
 	nextGen   map[position.FileID]int  // by file without its generation
 
-	seen     map[string]time.Time         // Position.Seen by path
-	skip     map[string]position.Position // what files not readable at the first start held then, by path
-	blind    bool                         // something could not be looked at, so nothing counts as gone or new
-	since    time.Time                    // stands in for paths not in seen: files changed before are not ours
-	links    map[string]string            // where paths that are symbolic links lead
-	reported map[string]string            // current problem by path
-	missing  map[string]time.Time         // patterns without a file, since when
-	outbox   []Line                       // reports to send
-	buf      []byte
+	seen            map[string]time.Time         // Position.Seen by path
+	skip            map[string]position.Position // what files not readable at the first start held then, by path
+	blind           bool                         // something could not be looked at, so nothing counts as gone or new
+	since           time.Time                    // stands in for paths not in seen: files changed before are not ours
+	archiveSince    time.Time                    // source-level cutoff for wildcard archives whose base was never seen
+	wildcardUntil   time.Time                    // how long restart wildcard archive discovery stays active
+	wildcardActive  bool                         // whether restart wildcard archive discovery is currently active
+	wildcardScanned bool                         // whether restart wildcard archive discovery ran at least once
+	wildcardRetry   map[string][]string          // wildcard dirs that could not be read during restart scan, by dir -> patterns
+	wildcardRetryP  []string                     // wildcard patterns whose parent glob could not be read
+	links           map[string]string            // where paths that are symbolic links lead
+	warnedLinks     map[string]bool              // wildcard matches already warned for escaping their directory
+	reported        map[string]string            // current problem by path
+	missing         map[string]time.Time         // patterns without a file, since when
+	outbox          []Line                       // reports to send
+	buf             []byte
 }
 
 // rotation is a path whose file changed: more than one file may have come and gone.
@@ -88,11 +104,13 @@ type hiddenFile struct {
 
 // open finds the files and where to start in each.
 func (r *reader) open(fromEnd bool) error {
+	r.byInode = make(map[fileKey]*stream)
 	r.unsure = make(map[string]unfinished)
 	r.nextGen = make(map[position.FileID]int)
 	r.seen = make(map[string]time.Time)
 	r.missing = make(map[string]time.Time)
 	r.links = make(map[string]string)
+	r.warnedLinks = make(map[string]bool)
 	r.skip = make(map[string]position.Position)
 
 	for _, pattern := range r.mt.patterns {
@@ -129,6 +147,23 @@ func (r *reader) open(fromEnd bool) error {
 	}
 	for _, pattern := range missing {
 		start = append(start, position.Position{Path: pattern, Seen: r.since})
+	}
+	if !r.mt.literal {
+		cutoff, futureNotes := r.wildcardCutoff(r.since)
+		r.archiveSince = cutoff
+		if len(futureNotes) > 0 {
+			have := make(map[string]bool, len(start))
+			for i := range start {
+				have[start[i].Path] = true
+			}
+			for i := range futureNotes {
+				if !have[futureNotes[i].Path] {
+					start = append(start, futureNotes[i])
+					have[futureNotes[i].Path] = true
+				}
+			}
+		}
+		return r.opts.Positions.BeginWithArchiveSince(r.opts.Source, r.mt.key(), start, r.archiveSince)
 	}
 	return r.opts.Positions.Begin(r.opts.Source, r.mt.key(), start)
 }
@@ -182,18 +217,87 @@ func (r *reader) begin(files []file, fromEnd bool) {
 		if fromEnd {
 			s.lastData = info.ModTime()
 		}
-		r.streams = append(r.streams, s)
+		r.addStream(s)
 	}
+	if !fromEnd {
+		r.markInitialCopies()
+	}
+}
+
+// markInitialCopies marks rotated archives that duplicate a live file at first start.
+func (r *reader) markInitialCopies() {
+	dirs := make(map[*stream]string)
+	dirOf := func(st *stream, p string) string {
+		if d, ok := dirs[st]; ok {
+			return d
+		}
+		d := canonicalDir(filepath.Dir(r.target(p)))
+		dirs[st] = d
+		return d
+	}
+	for _, s := range r.streams {
+		if s.f == nil || s.info.Size() == 0 {
+			continue
+		}
+		for _, o := range r.streams {
+			if o == s || o.f == nil || o.isCopy() || !isRotated(r.target(o.path), s.at) || s.info.Size() > o.info.Size() {
+				continue
+			}
+			if dirOf(s, s.at) != dirOf(o, o.path) {
+				continue
+			}
+			if !sameStart(o.f, s.f) || !r.sameEnd(s, o) || !samePrefix(s.f, o.f, s.info.Size()) {
+				continue
+			}
+			head := make([]byte, min(s.info.Size(), headMax))
+			if n, _ := s.f.ReadAt(head, 0); n > 0 {
+				if !o.headDone && len(o.head) < n {
+					o.addHead(head[len(o.head):n])
+				}
+				o.hadCopy = true
+				s.copied = position.Position{
+					Path: o.path,
+					File: position.FileID{Head: hashHead(head[:n]), HeadLen: n},
+				}
+				s.seenSize = s.info.Size()
+				break
+			}
+		}
+	}
+}
+
+// samePrefix reports whether the first size bytes of a and b are identical.
+func samePrefix(a, b *os.File, size int64) bool {
+	const bufSize = 32 * 1024
+	bufA, bufB := make([]byte, bufSize), make([]byte, bufSize)
+	for off := int64(0); off < size; {
+		n := int(min(int64(bufSize), size-off))
+		if _, err := a.ReadAt(bufA[:n], off); err != nil {
+			return false
+		}
+		if _, err := b.ReadAt(bufB[:n], off); err != nil {
+			return false
+		}
+		if !bytes.Equal(bufA[:n], bufB[:n]) {
+			return false
+		}
+		off += int64(n)
+	}
+	return true
 }
 
 // resume finds the files read before a restart, wherever they are now.
 func (r *reader) resume(saved []position.Position, matched []file) error {
 	sort.SliceStable(saved, func(i, j int) bool { return saved[i].Seen.Before(saved[j].Seen) })
 	newest := make(map[string]*position.Position)
+	now := time.Now()
 	for i := range saved {
 		p := &saved[i]
 		r.countGeneration(p.File)
-		newest[p.Path], r.since = p, p.Seen
+		newest[p.Path] = p
+		if p.File.HeadLen > 0 || !p.Seen.After(now) || r.since.IsZero() {
+			r.since = p.Seen
+		}
 		if p.File.HeadLen == 0 && p.Offset > 0 {
 			r.skip[p.Path] = *p
 		}
@@ -218,7 +322,7 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 	for i := range saved {
 		p := &saved[i]
 		if s := bound[i]; s != nil {
-			r.streams = append(r.streams, s)
+			r.addStream(s)
 			found = append(found, p.File)
 			continue
 		}
@@ -238,10 +342,34 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 		r.seen[path] = p.Seen
 		r.watchRotation(path)
 	}
-	if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), found...); err != nil {
-		return err
+	if !r.mt.literal {
+		if archiveSince := r.opts.Positions.ArchiveSince(r.opts.Source, r.mt.key()); !archiveSince.IsZero() {
+			r.archiveSince = archiveSince
+			r.wildcardUntil = time.Now().Add(rotationAfter)
+			r.wildcardActive = true
+			r.wildcardScanned = false
+		} else {
+			// Legacy positions have no source-level archive baseline; persist one
+			// now without importing pre-existing archives from before the first start.
+			cutoff, futureNotes := r.wildcardCutoff(time.Now())
+			r.archiveSince = cutoff
+			for i := range futureNotes {
+				if _, known := r.seen[futureNotes[i].Path]; !known {
+					r.seen[futureNotes[i].Path] = futureNotes[i].Seen
+				}
+			}
+			if err := r.opts.Positions.SetArchiveSince(r.opts.Source, r.mt.key(), r.archiveSince, futureNotes...); err != nil {
+				r.report("positions", err)
+			}
+		}
 	}
-	return r.opts.Positions.Forget(r.opts.Source, r.mt.key(), gone...)
+	if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), found...); err != nil {
+		r.report("positions", err)
+	}
+	if err := r.opts.Positions.Forget(r.opts.Source, r.mt.key(), gone...); err != nil {
+		r.report("positions", err)
+	}
+	return nil
 }
 
 // bind finds the files that hold the contents of saved positions.
@@ -292,8 +420,35 @@ func (r *reader) candidates(saved []position.Position, matched []file) (candidat
 		}
 	}
 
+	savedInodes := make(map[fileKey]bool, len(saved))
+	for i := range saved {
+		if saved[i].File.Inode != 0 {
+			savedInodes[fileKey{saved[i].File.Device, saved[i].File.Inode}] = true
+		}
+	}
+	couldMatch := func(found file) bool {
+		device, inode, err := position.InodeOf(found.info)
+		if err != nil {
+			return true
+		}
+		if savedInodes[fileKey{device, inode}] {
+			return true
+		}
+		for i := range saved {
+			p := &saved[i]
+			target := r.target(p.Path)
+			if found.at == p.Path || found.at == target || isRotated(target, found.at) {
+				return true
+			}
+		}
+		return false
+	}
+
 	seen := make(map[position.FileID]bool)
 	for _, found := range files {
+		if !couldMatch(found) {
+			continue
+		}
 		f, info, err := openFile(found.at)
 		if err != nil {
 			if !absent(err) {
@@ -399,6 +554,10 @@ func (r *reader) match() (files []file, missing []string) {
 				paths = matches
 			}
 		}
+		var patternRoot string
+		if !r.mt.literal && hasMeta(pattern) {
+			patternRoot = staticRoot(pattern)
+		}
 		found := false
 		for _, path := range paths {
 			info, err := os.Stat(path)
@@ -415,6 +574,9 @@ func (r *reader) match() (files []file, missing []string) {
 			}
 			found = true
 			r.resolve(path)
+			if patternRoot != "" {
+				r.warnOutsideRoot(path, patternRoot)
+			}
 			files = append(files, file{at: path, path: path, info: info})
 		}
 		if !found {
@@ -427,34 +589,57 @@ func (r *reader) match() (files []file, missing []string) {
 
 // glob is filepath.Glob, but reports directories that cannot be read.
 func (r *reader) glob(pattern string) []string {
-	dir, base := filepath.Dir(pattern), filepath.Base(pattern)
-	if dir == pattern || !hasMeta(pattern) {
-		return []string{pattern}
-	}
-	var paths []string
-	for _, dir := range r.glob(dir) {
-		if !hasMeta(base) {
-			paths = append(paths, filepath.Join(dir, base))
-			continue
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			if !absent(err) {
-				r.report(dir, err)
-			}
-			continue
-		}
-		r.solved(dir)
-		for _, entry := range entries {
-			if ok, _ := filepath.Match(base, entry.Name()); ok {
-				paths = append(paths, filepath.Join(dir, entry.Name()))
-			}
-		}
-	}
+	paths, _ := r.globDirs(pattern)
 	return paths
 }
 
 func hasMeta(path string) bool { return strings.ContainsAny(path, `*?[\`) }
+
+// staticRoot returns the canonical absolute directory prefix of pattern before any glob metacharacter.
+func staticRoot(pattern string) string {
+	dir := filepath.Dir(pattern)
+	for hasMeta(dir) {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+	return canonicalDir(dir)
+}
+
+func canonicalDir(dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return filepath.Clean(dir)
+}
+
+func (r *reader) warnOutsideRoot(path, root string) {
+	if r.warnedLinks[path] {
+		return
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return
+	}
+	if abs, err := filepath.Abs(resolved); err == nil {
+		resolved = abs
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+		return
+	}
+	r.warnedLinks[path] = true
+	r.outbox = append(r.outbox, Line{
+		FilePath: path,
+		Time:     time.Now(),
+		Err:      fmt.Errorf("warning: %s follows a link outside %s to %s", path, root, resolved),
+	})
+}
 
 // resolve remembers where a link leads: files are rotated there, not next to the link.
 func (r *reader) resolve(path string) {
@@ -520,6 +705,7 @@ func (r *reader) discover() {
 			}
 			if s.f == nil && !r.follow(s) {
 				r.flush(s) // a failed read leaves text behind
+				r.unindexStream(s)
 				continue
 			}
 		}
@@ -580,6 +766,9 @@ func (r *reader) seenAt(path string) time.Time {
 	if seen, ok := r.seen[path]; ok {
 		return seen
 	}
+	if !r.mt.literal && !r.archiveSince.IsZero() {
+		return r.archiveSince
+	}
 	return r.since
 }
 
@@ -596,34 +785,278 @@ func (r *reader) rotatedFiles(path string) []file {
 // missedFiles finds files that came and were rotated away before they were seen.
 func (r *reader) missedFiles() []file {
 	maps.DeleteFunc(r.unsure, func(_ string, u unfinished) bool { return time.Since(u.since) > 2*r.opts.copyAfter })
-	if len(r.rotations) == 0 {
+	hasWildcardRetry := len(r.wildcardRetry) > 0 || len(r.wildcardRetryP) > 0
+	if len(r.rotations) == 0 && !r.wildcardActive && !hasWildcardRetry {
 		return nil
 	}
-	var files []file
-	active := r.rotations[:0]
-	for _, rot := range r.rotations {
-		before := r.blind
-		r.blind = false
-		rotated := r.rotatedFiles(rot.path)
-		if r.blind {
-			rot.until = time.Now().Add(rotationAfter)
+
+	now := time.Now()
+	type dirScan struct {
+		entries []fs.DirEntry
+		infos   map[string]os.FileInfo
+		blind   bool
+	}
+	dirCache := make(map[string]*dirScan)
+	scanDir := func(dir string) *dirScan {
+		if cached, ok := dirCache[dir]; ok {
+			return cached
 		}
-		r.blind = r.blind || before
-		for _, found := range rotated {
-			if found.info.ModTime().Before(rot.since) || r.streamOf(found.info) != nil {
+		entries, err := readDirFunc(dir)
+		res := &dirScan{}
+		if err != nil {
+			if !absent(err) {
+				res.blind = true
+				r.report(dir, err)
+			}
+		} else {
+			r.solved(dir)
+			res.entries = entries
+		}
+		dirCache[dir] = res
+		return res
+	}
+	entryInfo := func(scan *dirScan, dir string, entry fs.DirEntry) (info os.FileInfo, ok, blind bool) {
+		if scan.infos != nil {
+			if cached, found := scan.infos[entry.Name()]; found {
+				return cached, true, false
+			}
+		}
+		info, err := entry.Info()
+		if err != nil {
+			r.unseen(filepath.Join(dir, entry.Name()), err)
+			return nil, false, !absent(err)
+		}
+		if scan.infos == nil {
+			scan.infos = make(map[string]os.FileInfo)
+		}
+		scan.infos[entry.Name()] = info
+		return info, true, false
+	}
+
+	var files []file
+	rotBlind := make([]bool, len(r.rotations))
+	rotByDir := make(map[string]map[string][]int)
+	var rotDirs []string
+	for i, rot := range r.rotations {
+		target := r.target(rot.path)
+		dir, base := filepath.Dir(target), filepath.Base(target)
+		byBase, ok := rotByDir[dir]
+		if !ok {
+			byBase = make(map[string][]int)
+			rotByDir[dir] = byBase
+			rotDirs = append(rotDirs, dir)
+		}
+		byBase[base] = append(byBase[base], i)
+	}
+
+	for _, dir := range rotDirs {
+		byBase := rotByDir[dir]
+		scan := scanDir(dir)
+		if scan.blind {
+			r.blind = true
+			for _, idxs := range byBase {
+				for _, idx := range idxs {
+					rotBlind[idx] = true
+				}
+			}
+			continue
+		}
+		for _, entry := range scan.entries {
+			name := entry.Name()
+			if !entry.Type().IsRegular() || compressedName.MatchString(name) {
 				continue
 			}
-			files = append(files, found)
+			var matched []int
+			forEachRotatedBaseName(name, func(base string) {
+				if idxs := byBase[base]; len(idxs) > 0 {
+					matched = append(matched, idxs...)
+				}
+			})
+			if len(matched) == 0 {
+				continue
+			}
+			info, ok, blind := entryInfo(scan, dir, entry)
+			if !ok {
+				if blind {
+					for _, idx := range matched {
+						rotBlind[idx] = true
+					}
+				}
+				continue
+			}
+			if r.streamOf(info) != nil {
+				continue
+			}
+			fullPath := filepath.Join(dir, name)
+			for _, idx := range matched {
+				if info.ModTime().Before(r.rotations[idx].since) {
+					continue
+				}
+				files = append(files, file{at: fullPath, path: r.rotations[idx].path, info: info})
+			}
 		}
-		if time.Now().Before(rot.until) || len(r.unsure) > 0 {
+	}
+
+	active := r.rotations[:0]
+	for i, rot := range r.rotations {
+		if rotBlind[i] {
+			rot.until = time.Now().Add(rotationAfter)
+		}
+		if now.Before(rot.until) || len(r.unsure) > 0 {
 			active = append(active, rot)
 		}
 	}
 	r.rotations = active
-	if len(active) == 0 {
+
+	wasWildcardActive := r.wildcardActive
+	if r.wildcardActive || hasWildcardRetry {
+		if r.wildcardActive && !r.wildcardScanned {
+			r.wildcardScanned = true
+			r.wildcardUntil = now.Add(rotationAfter)
+		}
+		scanActive := r.wildcardActive && (now.Before(r.wildcardUntil) || len(r.unsure) > 0)
+		if !r.mt.literal && !r.archiveSince.IsZero() && (scanActive || hasWildcardRetry) {
+			knownTargets := make(map[string]bool, len(r.seen))
+			for path := range r.seen {
+				knownTargets[r.target(path)] = true
+			}
+			wildByDir := make(map[string][]string)
+			var wildDirs []string
+			addWildDir := func(dir, pattern string) {
+				if _, ok := wildByDir[dir]; !ok {
+					wildDirs = append(wildDirs, dir)
+				}
+				if !slices.Contains(wildByDir[dir], pattern) {
+					wildByDir[dir] = append(wildByDir[dir], pattern)
+				}
+			}
+			patternsToGlob := r.wildcardRetryP
+			if scanActive {
+				patternsToGlob = r.mt.patterns
+			}
+			var nextRetryP []string
+			for _, pattern := range patternsToGlob {
+				if !hasMeta(pattern) {
+					continue
+				}
+				dirs, globBlind := r.globDirs(filepath.Dir(pattern))
+				if globBlind {
+					r.blind = true
+					nextRetryP = append(nextRetryP, pattern)
+				}
+				for _, dir := range dirs {
+					addWildDir(dir, pattern)
+				}
+			}
+			for dir, patterns := range r.wildcardRetry {
+				for _, pattern := range patterns {
+					addWildDir(dir, pattern)
+				}
+			}
+			nextRetry := make(map[string][]string)
+			for _, dir := range wildDirs {
+				patterns := wildByDir[dir]
+				scan := scanDir(dir)
+				if scan.blind {
+					r.blind = true
+					nextRetry[dir] = patterns
+					continue
+				}
+				byBase := rotByDir[dir]
+				dirBlind := false
+				for _, entry := range scan.entries {
+					name := entry.Name()
+					if !entry.Type().IsRegular() || compressedName.MatchString(name) {
+						continue
+					}
+					fullPath := filepath.Join(dir, name)
+					var matchedBase string
+					forEachRotatedBaseName(name, func(baseName string) {
+						if matchedBase != "" {
+							return
+						}
+						cand := filepath.Join(dir, baseName)
+						if matchesAnyPattern(patterns, cand) {
+							matchedBase = cand
+						}
+					})
+					if matchedBase == "" {
+						continue
+					}
+					if _, known := r.seen[matchedBase]; known || knownTargets[matchedBase] {
+						continue
+					}
+					if len(byBase[filepath.Base(matchedBase)]) > 0 {
+						continue
+					}
+					info, ok, blind := entryInfo(scan, dir, entry)
+					if !ok {
+						if blind {
+							dirBlind = true
+						}
+						continue
+					}
+					if info.ModTime().Before(r.archiveSince) || r.streamOf(info) != nil {
+						continue
+					}
+					files = append(files, file{at: fullPath, path: matchedBase, info: info})
+				}
+				if dirBlind {
+					nextRetry[dir] = patterns
+				}
+			}
+			r.wildcardRetry = nextRetry
+			r.wildcardRetryP = nextRetryP
+		}
+		if r.wildcardActive && !now.Before(r.wildcardUntil) && len(r.unsure) == 0 {
+			r.wildcardActive = false
+		}
+	}
+
+	if len(r.rotations) == 0 && !r.wildcardActive && (len(rotDirs) > 0 || wasWildcardActive) {
 		r.prune()
 	}
 	return files
+}
+
+func matchesAnyPattern(patterns []string, path string) bool {
+	for _, pattern := range patterns {
+		if matched, _ := filepath.Match(pattern, path); matched {
+			return true
+		}
+	}
+	return false
+}
+
+// globDirs expands a directory pattern and reports whether any directory could not be read.
+func (r *reader) globDirs(pattern string) (dirs []string, blind bool) {
+	dir, base := filepath.Dir(pattern), filepath.Base(pattern)
+	if dir == pattern || !hasMeta(pattern) {
+		return []string{pattern}, false
+	}
+	parents, parentBlind := r.globDirs(dir)
+	blind = parentBlind
+	for _, parent := range parents {
+		if !hasMeta(base) {
+			dirs = append(dirs, filepath.Join(parent, base))
+			continue
+		}
+		entries, err := readDirFunc(parent)
+		if err != nil {
+			if !absent(err) {
+				blind = true
+				r.report(parent, err)
+			}
+			continue
+		}
+		r.solved(parent)
+		for _, entry := range entries {
+			if ok, _ := filepath.Match(base, entry.Name()); ok {
+				dirs = append(dirs, filepath.Join(parent, entry.Name()))
+			}
+		}
+	}
+	return dirs, blind
 }
 
 // unused returns the saved positions of contents that are not being read.
@@ -643,6 +1076,9 @@ func (r *reader) prune() {
 	if len(unused) == 0 {
 		return
 	}
+	before := r.blind
+	r.blind = false
+	defer func() { r.blind = r.blind || before }()
 	candidates, hidden := r.candidates(unused, nil)
 	defer closeAll(candidates)
 	if r.blind {
@@ -695,7 +1131,7 @@ var errLater = errors.New("cannot be told yet")
 func (r *reader) place(s *stream) error {
 	r.blind = false
 	if old := r.continued(s); old != nil {
-		r.streams = append([]*stream{old}, r.streams...)
+		r.insertStream(0, old)
 		return nil
 	}
 	if r.returned(s) {
@@ -743,7 +1179,7 @@ func (r *reader) place(s *stream) error {
 			i = j
 		}
 	}
-	r.streams = slices.Insert(r.streams, i, s)
+	r.insertStream(i, s)
 	return nil
 }
 
@@ -754,7 +1190,7 @@ func (r *reader) returned(s *stream) bool {
 	for _, o := range r.streams {
 		if o.orphan && o.path == s.path && o.read > int64(len(o.head)) && r.holds(s.f, o) && r.onDisk(o) == nil && !r.blind {
 			o.close()
-			o.moveTo(s)
+			r.moveStream(o, s)
 			return true
 		}
 	}
@@ -766,7 +1202,7 @@ func (r *reader) returned(s *stream) bool {
 		}
 		if (s.at == p.Path || isRotated(r.target(p.Path), s.at)) && (p.Offset > int64(p.File.HeadLen) || sameInode(s, p)) && r.hasContent(s.f, p) && s.skipTo(p.Offset) == nil {
 			s.path, s.id, s.hasID = p.Path, p.File, true
-			r.streams = append(r.streams, s)
+			r.addStream(s)
 			r.replaced = slices.DeleteFunc(r.replaced, func(c *replacedContent) bool { return c.mark.File == p.File })
 			if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), p.File); err != nil {
 				r.report("positions", err)
@@ -1003,7 +1439,11 @@ func (r *reader) searching(path string) bool {
 // split sends the complete lines of a chunk that starts at the file offset start.
 func (r *reader) split(s *stream, chunk []byte, start int64) bool {
 	i := len(s.tail)
-	s.addHead(chunk[i:])
+	if !s.headDone {
+		if skip := int64(len(s.head)) - (start + int64(i)); skip < int64(len(chunk)-i) {
+			s.addHead(chunk[i+int(max(skip, 0)):])
+		}
+	}
 	for i < len(chunk) {
 		if !s.hasPartial() {
 			// A program that does not append leaves a gap of zero bytes after copytruncate.
@@ -1018,7 +1458,7 @@ func (r *reader) split(s *stream, chunk []byte, start int64) bool {
 		}
 		s.add(chunk[i:i+n], r.opts.MaxLineBytes)
 		i += n + 1
-		if !r.sendText(s, start+int64(i), chunk[max(0, i-tailLen):i]) {
+		if !r.sendText(s, start+int64(i), chunk[max(0, i-tailLen):i], false) {
 			return false
 		}
 	}
@@ -1034,7 +1474,7 @@ func (r *reader) quiet(s *stream) bool {
 		if idle < r.opts.PartialAfter {
 			return true
 		}
-		if !r.sendText(s, s.read, s.tail) {
+		if !r.sendText(s, s.read, s.tail, true) {
 			return false
 		}
 	}
@@ -1049,7 +1489,7 @@ func (r *reader) quiet(s *stream) bool {
 
 // flush sends all that waits, without the time limits.
 func (r *reader) flush(s *stream) bool {
-	if s.hasPartial() && !r.sendText(s, s.read, s.tail) {
+	if s.hasPartial() && !r.sendText(s, s.read, s.tail, true) {
 		return false
 	}
 	return r.opts.QuietAfter == 0 || !s.unquiet || r.sendQuiet(s)
@@ -1060,7 +1500,7 @@ func (r *reader) flush(s *stream) bool {
 func (r *reader) replace(s *stream) bool {
 	r.watchRotation(s.path)
 	var c *stream
-	if s.headDone || s.hasID { // else not even a line was read: a copy of it is read like a new file
+	if s.headDone || s.hasID || s.hadCopy { // else not even a line was read: a copy of it is read like a new file
 		r.position(s, s.read, s.tail) // gives the content its identity while the file is at hand
 		c = r.findCopy(s)
 		for i := 1; i < listTries && c == nil; i++ {
@@ -1076,16 +1516,21 @@ func (r *reader) replace(s *stream) bool {
 	s.close()
 	r.streams = slices.DeleteFunc(r.streams, func(other *stream) bool {
 		if other == s {
-			return c == nil
+			if c == nil {
+				r.unindexStream(other)
+				return true
+			}
+			return false
 		}
 		if c == nil || !os.SameFile(other.info, c.info) {
 			return false
 		}
 		other.close()
+		r.unindexStream(other)
 		return true
 	})
 	if c != nil {
-		s.moveTo(c) // the copy holds what was not read before the file was emptied
+		r.moveStream(s, c) // the copy holds what was not read before the file was emptied
 	}
 	return true
 }
@@ -1124,10 +1569,10 @@ func (r *reader) findCopy(s *stream) *stream {
 	return &known
 }
 
-func (r *reader) sendText(s *stream, offset int64, tail []byte) bool {
+func (r *reader) sendText(s *stream, offset int64, tail []byte, partial bool) bool {
 	text, cut := s.take()
 	s.unquiet = true
-	return r.send(&Line{Text: text, Cut: cut, FilePath: s.path, Time: time.Now(), Position: r.position(s, offset, tail)})
+	return r.send(&Line{Text: text, Cut: cut, Partial: partial, FilePath: s.path, Time: time.Now(), Position: r.position(s, offset, tail)})
 }
 
 func (r *reader) sendQuiet(s *stream) bool {
@@ -1180,7 +1625,55 @@ func (r *reader) countGeneration(id position.FileID) {
 	r.nextGen[id] = max(r.nextGen[id], next)
 }
 
+func (r *reader) addStream(s *stream) {
+	r.streams = append(r.streams, s)
+	r.indexStream(s)
+}
+
+func (r *reader) insertStream(i int, s *stream) {
+	r.streams = slices.Insert(r.streams, i, s)
+	r.indexStream(s)
+}
+
+func (r *reader) moveStream(s, c *stream) {
+	r.unindexStream(s)
+	s.moveTo(c)
+	r.indexStream(s)
+}
+
+func (r *reader) indexStream(s *stream) {
+	if device, inode, err := position.InodeOf(s.info); err == nil {
+		if r.byInode == nil {
+			r.byInode = make(map[fileKey]*stream)
+		}
+		r.byInode[fileKey{device, inode}] = s
+		return
+	}
+	r.unindexed++
+}
+
+func (r *reader) unindexStream(s *stream) {
+	if device, inode, err := position.InodeOf(s.info); err == nil {
+		key := fileKey{device, inode}
+		if r.byInode[key] == s {
+			delete(r.byInode, key)
+		}
+		return
+	}
+	if r.unindexed > 0 {
+		r.unindexed--
+	}
+}
+
 func (r *reader) streamOf(info os.FileInfo) *stream {
+	if device, inode, err := position.InodeOf(info); err == nil {
+		if s := r.byInode[fileKey{device, inode}]; s != nil && os.SameFile(s.info, info) {
+			return s
+		}
+		if r.unindexed == 0 {
+			return nil
+		}
+	}
 	for _, s := range r.streams {
 		if os.SameFile(s.info, info) {
 			return s
@@ -1296,4 +1789,94 @@ func isRotated(path, name string) bool {
 	}
 	rest, ok = strings.CutSuffix(rest, ext)
 	return ok && rotatedDate.MatchString(rest)
+}
+
+// forEachRotatedBaseName calls fn for each distinct base filename b such that
+// isRotated(b, name) is true.
+func forEachRotatedBaseName(name string, fn func(base string)) {
+	var emitted []string
+	emit := func(cand string) {
+		if slices.Contains(emitted, cand) {
+			return
+		}
+		emitted = append(emitted, cand)
+		fn(cand)
+	}
+	if loc := rotatedSuffixEnd.FindStringIndex(name); len(loc) > 0 {
+		for i := max(1, loc[0]); i < len(name); i++ {
+			if name[i] != '.' && name[i] != '_' && name[i] != '-' {
+				continue
+			}
+			if rotatedSuffix.MatchString(name[i:]) {
+				emit(name[:i])
+			}
+		}
+	}
+	if ext := filepath.Ext(name); ext != "" {
+		stem := strings.TrimSuffix(name, ext)
+		if loc := rotatedDateEnd.FindStringIndex(stem); len(loc) > 0 {
+			for i := max(1, loc[0]); i < len(stem); i++ {
+				if stem[i] != '.' && stem[i] != '_' && stem[i] != '-' {
+					continue
+				}
+				if rotatedDate.MatchString(stem[i:]) {
+					cand := stem[:i] + ext
+					if isRotated(cand, name) {
+						emit(cand)
+					}
+				}
+			}
+		}
+	}
+}
+
+// wildcardCutoff returns a source-level cutoff at least baseTime and strictly
+// after any currently present wildcard archive whose mtime is near baseTime, plus
+// per-path notes for any existing archives dated more than 1s in the future.
+func (r *reader) wildcardCutoff(baseTime time.Time) (time.Time, []position.Position) {
+	cutoff := baseTime
+	maxClockSkew := baseTime.Add(time.Second)
+	future := make(map[string]time.Time)
+	byDir := make(map[string][]string)
+	var dirs []string
+	for _, pattern := range r.mt.patterns {
+		if !hasMeta(pattern) {
+			continue
+		}
+		for _, dir := range r.glob(filepath.Dir(pattern)) {
+			if _, ok := byDir[dir]; !ok {
+				dirs = append(dirs, dir)
+			}
+			byDir[dir] = append(byDir[dir], pattern)
+		}
+	}
+	for _, dir := range dirs {
+		patterns := byDir[dir]
+		for _, found := range r.listFiles(dir, func(name string) bool { return !compressedName.MatchString(name) }) {
+			modTime := found.info.ModTime()
+			forEachRotatedBaseName(filepath.Base(found.at), func(baseName string) {
+				base := filepath.Join(dir, baseName)
+				if !matchesAnyPattern(patterns, base) {
+					return
+				}
+				if modTime.After(maxClockSkew) {
+					if modTime.After(future[base]) {
+						future[base] = modTime
+					}
+					return
+				}
+				if !modTime.Before(cutoff) {
+					cutoff = modTime.Add(time.Nanosecond)
+				}
+			})
+		}
+	}
+	if len(future) == 0 {
+		return cutoff, nil
+	}
+	notes := make([]position.Position, 0, len(future))
+	for base, modTime := range future {
+		notes = append(notes, position.Position{Path: base, Seen: modTime.Add(time.Nanosecond)})
+	}
+	return cutoff, notes
 }

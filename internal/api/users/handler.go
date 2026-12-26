@@ -271,6 +271,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only the fields of the request are written, so a concurrent change of the
+	// other one stays.
+	changes := &models.User{ID: user.ID, Username: user.Username, UpdatedAt: time.Now()}
+
 	// Update email if provided
 	if req.Email != "" {
 		if err := ValidateEmail(req.Email); err != nil {
@@ -290,11 +294,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		user.Email = strings.TrimSpace(req.Email)
+		changes.Email = strings.TrimSpace(req.Email)
 	}
 
 	// Update role if provided (admin only)
-	oldRole := user.Role
 	if req.Role != "" {
 		// Only admin can change roles
 		if currentUserRole != models.RoleAdmin {
@@ -313,12 +316,11 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusBadRequest, errCodeValidationFailed, err.Error())
 			return
 		}
-		user.Role = role
+		changes.Role = role
 	}
 
-	user.UpdatedAt = time.Now()
-
-	if user.Role != oldRole && h.storage.Tokens() != nil {
+	roleChanged := changes.Role != "" && changes.Role != user.Role
+	if roleChanged && h.storage.Tokens() != nil {
 		if err := h.storage.Tokens().RevokeAllForUser(ctx, userID); err != nil {
 			log.Printf("update user error: revoke tokens: %v", err)
 			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
@@ -326,13 +328,18 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.storage.Users().Update(ctx, user); err != nil {
+	user, err = h.storage.Users().Update(ctx, changes)
+	if err != nil {
 		log.Printf("update user error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
 	}
+	if user == nil {
+		jsonError(w, http.StatusNotFound, errCodeNotFound, "user not found")
+		return
+	}
 
-	if user.Role != oldRole && h.sessions != nil {
+	if roleChanged && h.sessions != nil {
 		h.sessions.DeleteByUserID(userID)
 	}
 
@@ -459,9 +466,14 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.storage.Users().UpdatePassword(ctx, userID, string(hash)); err != nil {
+	replaced, err := h.storage.Users().ReplacePassword(ctx, userID, string(hash), user.TokenVersion, false)
+	if err != nil {
 		log.Printf("change password error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
+	}
+	if !replaced {
+		jsonError(w, http.StatusBadRequest, errCodeValidationFailed, "current password is incorrect")
 		return
 	}
 
@@ -515,24 +527,6 @@ func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get target user
-	user, err := h.storage.Users().GetByID(ctx, userID)
-	if err != nil {
-		log.Printf("reset password error: get user: %v", err)
-		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
-		return
-	}
-	if user == nil {
-		jsonError(w, http.StatusNotFound, errCodeNotFound, "user not found")
-		return
-	}
-
-	// SECURITY: Cannot reset admin passwords
-	if user.Role == models.RoleAdmin {
-		jsonError(w, http.StatusForbidden, errCodeForbidden, "cannot reset admin password")
-		return
-	}
-
 	// Hash new password
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), auth.BcryptCost)
 	if err != nil {
@@ -541,10 +535,32 @@ func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.storage.Users().UpdatePassword(ctx, userID, string(hash)); err != nil {
-		log.Printf("reset password error: update: %v", err)
-		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
-		return
+	// Read again when the password or the role changed before the write.
+	var user *models.User
+	for replaced := false; !replaced; {
+		user, err = h.storage.Users().GetByID(ctx, userID)
+		if err != nil {
+			log.Printf("reset password error: get user: %v", err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+			return
+		}
+		if user == nil {
+			jsonError(w, http.StatusNotFound, errCodeNotFound, "user not found")
+			return
+		}
+
+		// SECURITY: Cannot reset admin passwords
+		if user.Role == models.RoleAdmin {
+			jsonError(w, http.StatusForbidden, errCodeForbidden, "cannot reset admin password")
+			return
+		}
+
+		replaced, err = h.storage.Users().ReplacePassword(ctx, userID, string(hash), user.TokenVersion, true)
+		if err != nil {
+			log.Printf("reset password error: update: %v", err)
+			jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+			return
+		}
 	}
 
 	// Invalidate all sessions/tokens for this user

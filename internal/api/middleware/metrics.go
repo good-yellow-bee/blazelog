@@ -48,28 +48,38 @@ func PrometheusMiddleware(next http.Handler) http.Handler {
 		// Get route pattern from chi
 		duration := time.Since(start).Seconds()
 		path := getRoutePattern(r)
+		method := methodLabel(r.Method)
 
 		// Record metrics
 		metrics.HTTPRequestsTotal.WithLabelValues(
-			r.Method,
+			method,
 			path,
 			strconv.Itoa(wrapped.status),
 		).Inc()
 
 		metrics.HTTPRequestDuration.WithLabelValues(
-			r.Method,
+			method,
 			path,
 		).Observe(duration)
 	})
 }
 
 // getRoutePattern extracts the route pattern from chi context.
-// Falls back to the request path if no pattern is available.
+// The request path is not used as a label: every new label value stays in memory.
 func getRoutePattern(r *http.Request) string {
 	rctx := chi.RouteContext(r.Context())
 	if rctx != nil && rctx.RoutePattern() != "" {
 		return rctx.RoutePattern()
 	}
-	// Fallback for routes without patterns
-	return r.URL.Path
+	return "unmatched"
+}
+
+// methodLabel limits the method label to the standard methods.
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	}
+	return "other"
 }

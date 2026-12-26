@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -67,7 +69,7 @@ Examples:
   blazelog tail /var/log/nginx/access.log --parser nginx -o json`,
 	Args:    cobra.MinimumNArgs(1),
 	PreRunE: checkAlertFlags,
-	Run:     runTail,
+	RunE:    runTail,
 }
 
 func init() {
@@ -110,7 +112,7 @@ func checkAlertFlags(*cobra.Command, []string) error {
 	return nil
 }
 
-func runTail(cmd *cobra.Command, args []string) {
+func runTail(cmd *cobra.Command, args []string) error {
 	// Expand glob patterns
 	patterns := args
 
@@ -125,7 +127,7 @@ func runTail(cmd *cobra.Command, args []string) {
 
 	if len(files) == 0 {
 		PrintError("no files match the specified patterns", true)
-		return
+		return nil
 	}
 
 	PrintVerbose("Tailing %d file(s):", len(files))
@@ -144,7 +146,7 @@ func runTail(cmd *cobra.Command, args []string) {
 			p, ok = parser.New(tailParserType, nil)
 			if !ok {
 				PrintError(fmt.Sprintf("unknown parser type: %s", tailParserType), true)
-				return
+				return nil
 			}
 		}
 	}
@@ -155,7 +157,7 @@ func runTail(cmd *cobra.Command, args []string) {
 		rules, err := alerting.LoadRulesFromFile(tailAlertRules)
 		if err != nil {
 			PrintError(fmt.Sprintf("failed to load alert rules: %v", err), true)
-			return
+			return nil
 		}
 		engine = alerting.NewEngine(rules, nil)
 		PrintVerbose("Loaded %d alert rule(s)", len(rules))
@@ -166,11 +168,11 @@ func runTail(cmd *cobra.Command, args []string) {
 	if len(tailNotifyEmail) > 0 {
 		if tailSMTPHost == "" {
 			PrintError("--smtp-host is required when using --notify-email", true)
-			return
+			return nil
 		}
 		if tailSMTPFrom == "" {
 			PrintError("--smtp-from is required when using --notify-email", true)
-			return
+			return nil
 		}
 
 		dispatcher = notifier.NewDispatcher()
@@ -187,7 +189,7 @@ func runTail(cmd *cobra.Command, args []string) {
 		emailNotifier, err := notifier.NewEmailNotifier(&emailConfig)
 		if err != nil {
 			PrintError(fmt.Sprintf("failed to create email notifier: %v", err), true)
-			return
+			return nil
 		}
 		dispatcher.Register(emailNotifier)
 		PrintVerbose("Email notifications enabled for: %v", tailNotifyEmail)
@@ -206,7 +208,7 @@ func runTail(cmd *cobra.Command, args []string) {
 		slackNotifier, err := notifier.NewSlackNotifier(slackConfig)
 		if err != nil {
 			PrintError(fmt.Sprintf("failed to create slack notifier: %v", err), true)
-			return
+			return nil
 		}
 		dispatcher.Register(slackNotifier)
 		PrintVerbose("Slack notifications enabled")
@@ -225,7 +227,7 @@ func runTail(cmd *cobra.Command, args []string) {
 		teamsNotifier, err := notifier.NewTeamsNotifier(teamsConfig)
 		if err != nil {
 			PrintError(fmt.Sprintf("failed to create teams notifier: %v", err), true)
-			return
+			return nil
 		}
 		dispatcher.Register(teamsNotifier)
 		PrintVerbose("Teams notifications enabled")
@@ -235,7 +237,7 @@ func runTail(cmd *cobra.Command, args []string) {
 	mt, err := tailer.NewMultiTailer(patterns, opts)
 	if err != nil {
 		PrintError(fmt.Sprintf("failed to create tailer: %v", err), true)
-		return
+		return nil
 	}
 
 	// Set up context with cancellation
@@ -269,7 +271,7 @@ func runTail(cmd *cobra.Command, args []string) {
 	// Start tailing
 	if err := mt.Start(ctx); err != nil {
 		PrintError(fmt.Sprintf("failed to start tailing: %v", err), true)
-		return
+		return nil
 	}
 
 	if tailFollow {
@@ -280,11 +282,14 @@ func runTail(cmd *cobra.Command, args []string) {
 	}
 
 	// Process lines
+	// A named file is read even when its directory cannot be listed for rotated copies.
+	namedFiles := !slices.ContainsFunc(patterns, func(p string) bool { return strings.ContainsAny(p, "*?[") })
+	failed := false
 	for line := range mt.Lines() {
 		if line.Err != nil {
-			if IsVerbose() {
-				PrintVerbose("Error: %v", line.Err)
-			}
+			fmt.Fprintln(os.Stderr, line.Err)
+			info, err := os.Stat(line.FilePath)
+			failed = failed || !namedFiles || err != nil || !info.IsDir()
 			continue
 		}
 
@@ -305,6 +310,12 @@ func runTail(cmd *cobra.Command, args []string) {
 		case <-ctx.Done(): // Ctrl+C
 		}
 	}
+
+	if !tailFollow && failed {
+		cmd.SilenceUsage = true
+		return errors.New("not all files could be read")
+	}
+	return nil
 }
 
 // processLine parses and outputs a line, returning the parsed entry for alerting.

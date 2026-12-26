@@ -2,7 +2,10 @@ package tailer
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"hash/crc32"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -326,7 +329,9 @@ func TestLongAndUnfinishedLines(t *testing.T) {
 	}
 	l.expectText("short")
 	started := time.Now()
-	l.expectText("unfinished")
+	if line, _ := l.next(5 * time.Second); line.Text != "unfinished" || !line.Partial {
+		t.Errorf("want the unfinished line marked, got %+v", line)
+	}
 	if waited := time.Since(started); waited < 100*time.Millisecond {
 		t.Errorf("unfinished line came after %v", waited)
 	}
@@ -1410,5 +1415,371 @@ func TestIsRotated(t *testing.T) {
 	}
 	if !slices.ContainsFunc([]string{"x.gz", "x.zst"}, compressedName.MatchString) {
 		t.Error("compressed names not recognized")
+	}
+}
+
+func BenchmarkReaderDiscover(b *testing.B) {
+	for _, n := range []int{1, 100, 1000} {
+		b.Run(fmt.Sprintf("files=%d", n), func(b *testing.B) {
+			dir := b.TempDir()
+			for i := range n {
+				path := filepath.Join(dir, fmt.Sprintf("f%04d.log", i))
+				if err := os.WriteFile(path, []byte("line\n"), 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			opts := DefaultOptions()
+			opts.Follow = true
+			mt, err := NewMultiTailer([]string{filepath.Join(dir, "*.log")}, opts)
+			if err != nil {
+				b.Fatal(err)
+			}
+			r := &reader{
+				mt:       mt,
+				opts:     opts,
+				reported: make(map[string]string),
+			}
+			if err := r.open(true); err != nil {
+				b.Fatal(err)
+			}
+			defer r.close()
+			b.ResetTimer()
+			for range b.N {
+				r.discover()
+			}
+		})
+	}
+}
+
+func TestNewWildcardFileCreatedAndRotatedWhileOff(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("old.log.1", 90, 95)
+	d.add("a.log", 1, 1)
+	d.restart("*.log", true, 1, 0)
+
+	d.add("b.log", 2, 3)
+	d.rename("b.log", "b.log.1")
+	d.restart("*.log", true, 2, 3)
+	d.restart("*.log", true, 1, 0)
+}
+
+func TestCandidatesSkipsUnrelatedSiblings(t *testing.T) {
+	t.Parallel()
+	skipAsRoot(t)
+	d := newLogDir(t)
+	d.add("app.log", 1, 5)
+	for i := range 10 {
+		name := fmt.Sprintf("unrelated-%d.txt", i)
+		d.add(name, 1, 2)
+		d.deny(name, 0)
+	}
+
+	r := d.reader("app.log")
+	r.collect(1, 5)
+	saved := []position.Position{r.streams[0].mark()}
+	saved[0].Path = d.file("app.log")
+	saved[0].File = r.streams[0].id
+	matched, _ := r.match()
+
+	cands, hidden := r.candidates(saved, matched)
+	defer closeAll(cands)
+	if len(cands) != 1 {
+		t.Fatalf("got %d candidates, want 1", len(cands))
+	}
+	if len(hidden) != 0 {
+		t.Fatalf("got %d hidden unrelated files, want 0", len(hidden))
+	}
+}
+
+func TestFirstStartBeginningDuringCopytruncateReadsOnce(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log.2", 100, 105)
+	d.add("app.log", 1, 10)
+	d.copy("app.log", "app.log.1")
+	r := d.reader("app.log*")
+
+	r.pass()
+	got := make(map[int]int)
+	for _, text := range r.texts() {
+		var n int
+		if _, err := fmt.Sscanf(text, "line %d", &n); err != nil {
+			t.Fatalf("unexpected line %q: %v", text, err)
+		}
+		got[n]++
+	}
+	for n := 1; n <= 10; n++ {
+		if got[n] != 1 {
+			t.Errorf("line %d seen %d times, want 1", n, got[n])
+		}
+	}
+	for n := 100; n <= 105; n++ {
+		if got[n] != 1 {
+			t.Errorf("control archive line %d seen %d times, want 1", n, got[n])
+		}
+	}
+
+	d.must(os.Truncate(d.file("app.log"), 0))
+	d.add("app.log", 11, 11)
+	r.collect(11, 11)
+}
+
+func TestFirstStartBeginningTruncatedBeforeFirstPassPreservesArchive(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("app.log", 1, 10)
+	d.copy("app.log", "app.log.1")
+	r := d.reader("app.log*")
+
+	// Truncate the live file after open() but before the first pass().
+	d.must(os.Truncate(d.file("app.log"), 0))
+	r.collect(1, 10)
+}
+
+func TestWildcardSymlinkOutsideDirWarnsOnce(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "other.log")
+	d.must(os.WriteFile(outsideFile, []byte("line 00001\nline 00002\n"), 0o600))
+	d.must(os.Symlink(outsideFile, d.file("link.log")))
+
+	subDir := d.file("sub")
+	d.must(os.MkdirAll(subDir, 0o700))
+	insideFile := filepath.Join(subDir, "inside.log")
+	d.must(os.WriteFile(insideFile, []byte("line 00003\n"), 0o600))
+	d.must(os.Symlink(insideFile, d.file("inlink.log")))
+
+	r := d.reader("*.log")
+	r.pass()
+	r.pass()
+
+	var warnings, lines int
+	for len(r.mt.lines) > 0 {
+		line := <-r.mt.lines
+		if line.Err != nil {
+			if strings.Contains(line.Err.Error(), "outside") {
+				warnings++
+			}
+			continue
+		}
+		if !line.Quiet {
+			lines++
+		}
+	}
+	if warnings != 1 {
+		t.Fatalf("got %d outside-directory warnings, want 1", warnings)
+	}
+	if lines != 3 {
+		t.Fatalf("got %d lines read, want 3 (symlink reading must not be blocked)", lines)
+	}
+}
+
+func TestUpgradeWildcardSourceDoesNotImportPreExistingArchives(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	d.add("a.log", 1, 2)
+	d.add("b.log.1", 90, 95)
+
+	twoHoursAgo := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	oneHourAgo := time.Now().Add(-1 * time.Hour).Truncate(time.Second)
+	d.must(os.Chtimes(d.file("a.log"), twoHoursAgo, twoHoursAgo))
+	d.must(os.Chtimes(d.file("b.log.1"), oneHourAgo, oneHourAgo))
+
+	// Write a legacy positions.json without archive_since: only a.log is recorded.
+	// Also include a pre-existing archive dated in the future to verify clock-skew safety.
+	d.add("future.log.1", 96, 98)
+	futureTime := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	d.must(os.Chtimes(d.file("future.log.1"), futureTime, futureTime))
+	f, info, err := openFile(d.file("a.log"))
+	d.must(err)
+	defer f.Close()
+	dev, ino, err := position.Inode(f)
+	d.must(err)
+	data, err := os.ReadFile(d.file("a.log"))
+	d.must(err)
+	firstNL := slices.Index(data, '\n')
+	head := data[:firstNL+1]
+	tail := data
+	if len(tail) > tailLen {
+		tail = tail[len(tail)-tailLen:]
+	}
+	legacy := map[string]any{
+		"version": 1,
+		"sources": []map[string]any{
+			{
+				"name":    "test",
+				"pattern": d.file("*.log"),
+				"files": []position.Position{
+					{
+						File:    position.FileID{Device: dev, Inode: ino, Head: hashHead(head), HeadLen: len(head)},
+						Path:    d.file("a.log"),
+						Offset:  info.Size(),
+						Tail:    crc32.Checksum(tail, castagnoli),
+						TailLen: len(tail),
+						Seen:    info.ModTime(),
+					},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(legacy)
+	d.must(err)
+	posPath := filepath.Join(t.TempDir(), "positions.json")
+	d.must(os.WriteFile(posPath, raw, 0o600))
+
+	// First restart after upgrade must not import pre-existing b.log.1 and must
+	// persist a source-level baseline for subsequent restarts.
+	store, err := position.Open(posPath)
+	d.must(err)
+	l := d.tail("*.log", true, func(o *Options) {
+		o.Positions = store
+		o.Source = "test"
+	})
+	l.expectNothing()
+	l.mt.Stop()
+
+	// After migration, a new file created and rotated while stopped is imported,
+	// while the historical b.log.1 remains ignored.
+	d.add("c.log", 20, 22)
+	d.rename("c.log", "c.log.1")
+	store2, err := position.Open(posPath)
+	d.must(err)
+	l2 := d.tail("*.log", true, func(o *Options) {
+		o.Positions = store2
+		o.Source = "test"
+	})
+	l2.collect(store2, 20, 22)
+
+	// Creating b.log after restart must not pull in its historical pre-start b.log.1.
+	d.add("b.log", 30, 31)
+	l2.collect(store2, 30, 31)
+	l2.mt.Stop()
+}
+
+func TestInitialCopyWithIncompleteFirstLine(t *testing.T) {
+	t.Parallel()
+	t.Run("truncated_before_first_pass", func(t *testing.T) {
+		d := newLogDir(t)
+		d.append("app.log", "unfinished first line")
+		d.copy("app.log", "app.log.1")
+
+		r := d.reader("app.log*")
+		r.opts.PartialAfter = 50 * time.Millisecond
+
+		d.must(os.Truncate(d.file("app.log"), 0))
+		r.pass()
+		time.Sleep(80 * time.Millisecond)
+		r.pass()
+
+		if got := r.texts(); !slices.Equal(got, []string{"unfinished first line"}) {
+			t.Fatalf("got %q, want [\"unfinished first line\"]", got)
+		}
+	})
+
+	t.Run("truncated_after_first_pass_before_partial_after", func(t *testing.T) {
+		d := newLogDir(t)
+		d.append("app.log", "unfinished first line")
+		d.copy("app.log", "app.log.1")
+
+		r := d.reader("app.log*")
+		r.opts.PartialAfter = 50 * time.Millisecond
+
+		r.pass()
+		d.must(os.Truncate(d.file("app.log"), 0))
+		r.pass()
+		time.Sleep(80 * time.Millisecond)
+		r.pass()
+
+		if got := r.texts(); !slices.Equal(got, []string{"unfinished first line"}) {
+			t.Fatalf("got %q, want [\"unfinished first line\"]", got)
+		}
+	})
+
+	t.Run("completed_in_live_file_emits_once", func(t *testing.T) {
+		d := newLogDir(t)
+		d.append("app.log", "unfinished ")
+		d.copy("app.log", "app.log.2")
+		d.append("app.log", "first")
+		d.copy("app.log", "app.log.1")
+
+		r := d.reader("app.log*")
+		r.opts.PartialAfter = 50 * time.Millisecond
+		d.append("app.log", " line\n")
+		r.pass()
+		time.Sleep(80 * time.Millisecond)
+		r.pass()
+
+		if got := r.texts(); !slices.Equal(got, []string{"unfinished first line"}) {
+			t.Fatalf("got %q, want [\"unfinished first line\"]", got)
+		}
+	})
+}
+
+func TestWildcardRestartWithManyHistoricalArchivesScansDirectoryOnce(t *testing.T) {
+	// Not parallel: wraps package-level readDirFunc to count directory scans.
+	d := newLogDir(t)
+	yesterday := time.Now().Add(-24 * time.Hour)
+	for i := range 1000 {
+		name := fmt.Sprintf("old-%04d.log.1", i)
+		d.add(name, 1, 1)
+		d.must(os.Chtimes(d.file(name), yesterday, yesterday))
+	}
+	for i := range 50 {
+		d.add(fmt.Sprintf("live-%02d.log", i), 1, 1)
+	}
+
+	posPath := filepath.Join(t.TempDir(), "positions.json")
+	store, err := position.Open(posPath)
+	d.must(err)
+	openReader := func(s *position.Store) *reader {
+		opts := DefaultOptions()
+		opts.Positions = s
+		opts.Source = "test"
+		mt, err := NewMultiTailer([]string{d.file("*.log")}, opts)
+		d.must(err)
+		mt.lines = make(chan Line, 2000)
+		r := &reader{mt: mt, opts: opts, ctx: context.Background(), reported: make(map[string]string), buf: make([]byte, tailLen+chunkLen)}
+		d.must(r.open(true))
+		return r
+	}
+
+	r1 := openReader(store)
+	r1.close()
+	r1.mt.Stop()
+
+	if saved, _ := store.Files("test", d.file("*.log")); len(saved) != 50 {
+		t.Fatalf("saved positions = %d, want 50 (no per-archive path notes)", len(saved))
+	}
+
+	// Create a new file and rotate it while stopped.
+	time.Sleep(20 * time.Millisecond)
+	d.add("fresh.log", 7, 8)
+	d.rename("fresh.log", "fresh.log.1")
+
+	store2, err := position.Open(posPath)
+	d.must(err)
+	r2 := openReader(store2)
+	defer func() { r2.close(); r2.mt.Stop() }()
+
+	if len(r2.rotations) != 50 {
+		t.Fatalf("got %d rotation watches after restart, want 50", len(r2.rotations))
+	}
+
+	dirScans := 0
+	origReadDir := readDirFunc
+	t.Cleanup(func() { readDirFunc = origReadDir })
+	readDirFunc = func(name string) ([]fs.DirEntry, error) {
+		dirScans++
+		return origReadDir(name)
+	}
+
+	missed := r2.missedFiles()
+	if dirScans != 1 {
+		t.Fatalf("missedFiles performed %d directory scans, want 1", dirScans)
+	}
+	if len(missed) != 1 || missed[0].at != d.file("fresh.log.1") {
+		t.Fatalf("missedFiles = %+v, want only fresh.log.1", missed)
 	}
 }

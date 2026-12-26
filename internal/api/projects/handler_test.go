@@ -76,6 +76,24 @@ func (m *mockProjectRepository) Update(ctx context.Context, project *models.Proj
 	return nil
 }
 
+func (m *mockProjectRepository) UpdateFields(_ context.Context, id, name string, description *string, _ time.Time) (*models.Project, error) {
+	if m.updateError != nil {
+		return nil, m.updateError
+	}
+	for _, p := range m.projects {
+		if p.ID == id {
+			if name != "" {
+				p.Name = name
+			}
+			if description != nil {
+				p.Description = *description
+			}
+			return p, nil
+		}
+	}
+	return nil, nil
+}
+
 func (m *mockProjectRepository) Delete(ctx context.Context, id string) error {
 	if m.deleteError != nil {
 		return m.deleteError
@@ -159,10 +177,13 @@ func (m *mockUserRepository) GetByEmail(ctx context.Context, email string) (*mod
 	return nil, nil
 }
 
-func (m *mockUserRepository) Update(ctx context.Context, user *models.User) error {
-	return nil
+func (m *mockUserRepository) Update(ctx context.Context, user *models.User) (*models.User, error) {
+	return user, nil
 }
 
+func (m *mockUserRepository) ReplacePassword(context.Context, string, string, int, bool) (bool, error) {
+	return true, nil
+}
 func (m *mockUserRepository) UpdatePassword(ctx context.Context, id, passwordHash string) error {
 	return nil
 }

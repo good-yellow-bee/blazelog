@@ -186,7 +186,12 @@ func (m *mockAuthUserRepo) GetByUsername(ctx context.Context, username string) (
 func (m *mockAuthUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	return nil, nil
 }
-func (m *mockAuthUserRepo) Update(ctx context.Context, user *models.User) error       { return nil }
+func (m *mockAuthUserRepo) Update(ctx context.Context, user *models.User) (*models.User, error) {
+	return user, nil
+}
+func (m *mockAuthUserRepo) ReplacePassword(context.Context, string, string, int, bool) (bool, error) {
+	return true, nil
+}
 func (m *mockAuthUserRepo) UpdatePassword(ctx context.Context, id, hash string) error { return nil }
 func (m *mockAuthUserRepo) Delete(ctx context.Context, id string) error               { return nil }
 func (m *mockAuthUserRepo) List(ctx context.Context) ([]*models.User, error)          { return nil, nil }

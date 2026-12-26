@@ -62,7 +62,6 @@ func (e *Exporter) exportReportJSON(report *Report) error {
 
 func (e *Exporter) exportReportCSV(report *Report) error {
 	w := csv.NewWriter(e.writer)
-	defer w.Flush()
 
 	// Summary header
 	w.Write([]string{"# Summary"})
@@ -103,6 +102,7 @@ func (e *Exporter) exportReportCSV(report *Report) error {
 		})
 	}
 
+	w.Flush()
 	return w.Error()
 }
 

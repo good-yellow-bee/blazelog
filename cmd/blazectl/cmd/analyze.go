@@ -3,9 +3,12 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"syscall"
 	"text/tabwriter"
@@ -80,6 +83,19 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid --to: %w", err)
 	}
 
+	// The identities stay valid if a log is rotated during the analysis.
+	var inputs []os.FileInfo
+	if analyzeExport != "" && analyzeExportTo != "" {
+		for _, path := range batch.ExpandGlobs(args) {
+			if info, err := os.Stat(path); err == nil {
+				inputs = append(inputs, info)
+			}
+		}
+		if err := keepInputs(analyzeExportTo, inputs); err != nil {
+			return err
+		}
+	}
+
 	// Create analyzer options
 	opts := &batch.AnalyzerOptions{
 		Workers:    analyzeWorkers,
@@ -91,7 +107,7 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	}
 
 	// Create context with cancellation
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(cmd.Context())
 	defer cancel()
 
 	// Handle signals
@@ -112,7 +128,27 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	interrupted := ctx.Err() != nil
+	for _, warning := range report.Errors {
+		fmt.Fprintln(os.Stderr, "Warning:", warning)
+	}
 
+	if err := writeReport(report, inputs); err != nil {
+		return err
+	}
+
+	cmd.SilenceUsage = true
+	switch {
+	case interrupted:
+		return errors.New("interrupted, the report is partial")
+	case report.Incomplete:
+		return errors.New("the report is incomplete, see the warnings")
+	}
+	return nil
+}
+
+// writeReport exports the report if asked to, else prints it.
+func writeReport(report *batch.Report, inputs []os.FileInfo) error {
 	// Handle export if requested
 	if analyzeExport != "" {
 		format, ok := batch.ParseExportFormat(analyzeExport)
@@ -122,9 +158,9 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 
 		var writer = os.Stdout
 		if analyzeExportTo != "" {
-			file, err := os.Create(analyzeExportTo)
+			file, err := createExport(analyzeExportTo, inputs)
 			if err != nil {
-				return fmt.Errorf("create export file: %w", err)
+				return err
 			}
 			defer file.Close()
 			writer = file
@@ -136,6 +172,9 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 		}
 
 		if analyzeExportTo != "" {
+			if err := writer.Close(); err != nil {
+				return fmt.Errorf("export: %w", err)
+			}
 			PrintVerbose("Report exported to %s", analyzeExportTo)
 		}
 		return nil
@@ -143,6 +182,45 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 
 	// Output report based on format
 	outputReport(report)
+	return nil
+}
+
+// createExport is os.Create that checks the opened file before emptying it.
+func createExport(target string, inputs []os.FileInfo) (*os.File, error) {
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE, 0o666)
+	if err != nil {
+		return nil, fmt.Errorf("create export file: %w", err)
+	}
+	info, err := file.Stat()
+	if err == nil && isInput(info, inputs) {
+		err = fmt.Errorf("export file %s is one of the files to analyze", target)
+	}
+	if err == nil && info.Mode().IsRegular() {
+		err = file.Truncate(0)
+	}
+	if err != nil {
+		file.Close()
+		return nil, fmt.Errorf("create export file: %w", err)
+	}
+	return file, nil
+}
+
+func isInput(info os.FileInfo, inputs []os.FileInfo) bool {
+	return slices.ContainsFunc(inputs, func(input os.FileInfo) bool { return os.SameFile(info, input) })
+}
+
+// keepInputs refuses an export target that is one of the files to analyze.
+func keepInputs(target string, inputs []os.FileInfo) error {
+	targetInfo, err := os.Stat(target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check export file: %w", err)
+	}
+	if isInput(targetInfo, inputs) {
+		return fmt.Errorf("export file %s is one of the files to analyze", target)
+	}
 	return nil
 }
 
@@ -259,19 +337,6 @@ func outputReportTable(report *batch.Report) {
 			fmt.Fprintf(w, "  %s\t%d\n", src, s.SourceCounts[src])
 		}
 		w.Flush()
-		fmt.Println()
-	}
-
-	// Errors
-	if len(report.Errors) > 0 {
-		fmt.Printf("Warnings (%d):\n", len(report.Errors))
-		for i, err := range report.Errors {
-			if i >= 5 {
-				fmt.Printf("  ... and %d more\n", len(report.Errors)-5)
-				break
-			}
-			fmt.Printf("  - %s\n", err)
-		}
 		fmt.Println()
 	}
 }

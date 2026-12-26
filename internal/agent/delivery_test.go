@@ -723,3 +723,161 @@ func TestConnManager_KeepsAConnectionThatReplacedTheBrokenOne(t *testing.T) {
 		t.Error("a late report about the old connection replaced the new one")
 	}
 }
+
+func TestAgent_DrainsBacklogWhenPositionsCannotBeSaved(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write to any directory")
+	}
+	addr := freeAddr(t)
+	a := newTestAgent(t, addr)
+	positions := filepath.Join(a.cfg.BufferDir, "positions.json")
+	a.start(t)
+	a.write(t, 0, 10)
+	eventually(t, "10 entries are on disk", func() bool { return a.BufferLen() == 10 })
+	time.Sleep(200 * time.Millisecond)
+	old, err := os.ReadFile(positions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.write(t, 10, 100)
+	eventually(t, "100 entries are on disk", func() bool { return a.BufferLen() == 100 })
+	a.stop()
+	if err := os.WriteFile(positions, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(a.cfg.BufferDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(a.cfg.BufferDir, 0700) })
+
+	server := newStoreServer()
+	server.serve(t, addr)
+	a.start(t)
+	eventually(t, "buffered entries drain while positions cannot be saved", func() bool {
+		return server.count() == 100 && a.BufferLen() == 0
+	})
+
+	// New lines must wait until positions can be persisted.
+	a.write(t, 100, 110)
+	time.Sleep(300 * time.Millisecond)
+	if got := server.count(); got != 100 {
+		t.Fatalf("got %d entries while positions are read-only, want 100", got)
+	}
+	if !slices.ContainsFunc(a.problems(), func(p string) bool { return strings.Contains(p, "read positions could not be saved") }) {
+		t.Fatalf("problems() = %v, want read positions warning", a.problems())
+	}
+
+	// Restarting while positions still cannot be saved must not re-read drained entries.
+	a.stop()
+	a.start(t)
+	time.Sleep(300 * time.Millisecond)
+	if got := server.count(); got != 100 {
+		t.Fatalf("after restart while read-only got %d entries, want 100", got)
+	}
+
+	// Once space/permissions return, positions are saved and new lines are read.
+	if err := os.Chmod(a.cfg.BufferDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "new entries are read after positions save succeeds", func() bool {
+		return server.count() == 110 && a.BufferLen() == 0
+	})
+	if slices.ContainsFunc(a.problems(), func(p string) bool { return strings.Contains(p, "read positions could not be saved") }) {
+		t.Fatalf("problems() still reports unsaved positions after recovery: %v", a.problems())
+	}
+	server.expectOnce(t)
+}
+
+func TestAgent_StartsWhenFileVanishedAndPositionsReadOnly(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write to any directory")
+	}
+	addr := freeAddr(t)
+	a := newTestAgent(t, addr)
+	a.start(t)
+	a.write(t, 0, 10)
+	eventually(t, "10 entries are on disk", func() bool { return a.BufferLen() == 10 })
+	a.stop()
+
+	if err := os.Remove(a.cfg.Sources[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(a.cfg.BufferDir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(a.cfg.BufferDir, 0700) })
+
+	server := newStoreServer()
+	server.serve(t, addr)
+	a.start(t)
+	eventually(t, "buffered entries drain even when vanished file cannot be forgotten on disk", func() bool {
+		return server.count() == 10 && a.BufferLen() == 0
+	})
+	server.expectOnce(t)
+
+	// Once permissions return, the unsaved Forget change is retried without new log lines.
+	if err := os.Chmod(a.cfg.BufferDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "unsaved positions from startup resume are persisted", func() bool {
+		return !a.positions.Unsaved()
+	})
+}
+
+func TestAgent_LeavesAServerThatBlocksSend(t *testing.T) {
+	old := ackTimeout
+	ackTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { ackTimeout = old })
+	server := &silentServer{storeServer: newStoreServer()}
+	addr, _ := serve(t, server, "127.0.0.1:0")
+	a := newTestAgent(t, addr)
+	a.cfg.BatchSize = 10
+	a.start(t)
+	t.Cleanup(a.stop)
+
+	// 60 entries of ~50 KiB (~3 MiB total) exceed HTTP/2 flow control on a stream that never reads.
+	f, err := os.OpenFile(a.cfg.Sources[0].Path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := strings.Repeat("x", 50*1024)
+	for i := range 60 {
+		if _, err := fmt.Fprintf(f, "entry %d %s\n", i, pad); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	f.Close()
+
+	eventually(t, "all 60 large entries are stored after leaving blocked stream", func() bool {
+		return server.count() == 60 && a.BufferLen() == 0
+	})
+}
+
+func TestAgent_SmallBufferLimitCapsFirstWrite(t *testing.T) {
+	a := newTestAgent(t, freeAddr(t))
+	a.cfg.BufferMaxSize = 100 * 1024
+	a.start(t)
+	t.Cleanup(a.stop)
+
+	f, err := os.OpenFile(a.cfg.Sources[0].Path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := strings.Repeat("z", 55*1024)
+	for i := range 2 {
+		if _, err := fmt.Fprintf(f, "big %d %s\n", i, pad); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	f.Close()
+
+	eventually(t, "second large entry pauses on small buffer limit", func() bool {
+		return atomic.LoadUint64(&a.bufferFull) > 0
+	})
+	if got := a.BufferLen(); got != 1 {
+		t.Fatalf("BufferLen = %d, want 1 (second entry must not exceed BufferMaxSize in first write)", got)
+	}
+}

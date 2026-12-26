@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"context"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/good-yellow-bee/blazelog/internal/query"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
 )
 
@@ -47,6 +49,33 @@ func TestShowLogs_WithSession(t *testing.T) {
 	emptyAnchorBlock := regexp.MustCompile(`if \(isAnchor\) \{\s*\}`)
 	if emptyAnchorBlock.MatchString(body) {
 		t.Errorf("response contains empty isAnchor block")
+	}
+}
+
+func TestShowLogs_AdvancedFilterPlaceholderParses(t *testing.T) {
+	h := NewHandler(nil, nil, nil, "csrf")
+	sess := &session.Session{Username: "test", Role: "viewer"}
+	req := httptest.NewRequestWithContext(context.WithValue(context.Background(), SessionContextKey, sess), "GET", "/logs", nil)
+
+	rec := httptest.NewRecorder()
+	h.ShowLogs(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+
+	re := regexp.MustCompile(`id="logs-advanced-filter"[^>]*placeholder=(?:'([^']*)'|"([^"]*)")`)
+	match := re.FindStringSubmatch(rec.Body.String())
+	if len(match) < 3 {
+		t.Fatal("advanced filter placeholder not found in rendered HTML")
+	}
+	raw := match[1]
+	if raw == "" {
+		raw = match[2]
+	}
+	expr := html.UnescapeString(raw)
+	dsl := query.NewQueryDSL(query.DefaultFields)
+	if _, err := dsl.Parse(expr); err != nil {
+		t.Errorf("advanced filter placeholder %q failed to parse: %v", expr, err)
 	}
 }
 

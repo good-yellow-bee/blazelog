@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	// SQLCipher-enabled SQLite driver.
+	// Standard SQLite driver; the optional sqlcipher build tag is not used by this driver.
 	_ "github.com/mattn/go-sqlite3"
 	"golang.org/x/crypto/bcrypt"
 
@@ -56,8 +56,8 @@ func (s *SQLiteStorage) Open() error {
 		return fmt.Errorf("database key is required")
 	}
 
-	// Connection string
-	dsn := fmt.Sprintf("file:%s?_pragma_key=%s&_pragma_cipher_page_size=4096", s.path, url.QueryEscape(string(s.dbKey)))
+	// Connection string with per-connection foreign key enforcement.
+	dsn := fmt.Sprintf("file:%s?_pragma_key=%s&_pragma_cipher_page_size=4096&_foreign_keys=on", s.path, url.QueryEscape(string(s.dbKey)))
 
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {

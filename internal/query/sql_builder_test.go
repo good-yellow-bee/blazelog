@@ -2,6 +2,7 @@ package query
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -141,17 +142,17 @@ func TestSQLBuilder_TimeFunctions(t *testing.T) {
 		{
 			name:    "now function",
 			expr:    `timestamp > now()`,
-			wantSQL: "(timestamp > now())",
+			wantSQL: "(timestamp > fromUnixTimestamp64Milli(toInt64(?)))",
 		},
 		{
 			name:    "duration 1 hour",
 			expr:    `timestamp > now() - duration("1h")`,
-			wantSQL: "(timestamp > (now() - INTERVAL 1 HOUR))",
+			wantSQL: "(timestamp > (fromUnixTimestamp64Milli(toInt64(?)) - INTERVAL 1 HOUR))",
 		},
 		{
 			name:    "duration 30 minutes",
 			expr:    `timestamp >= now() - duration("30m")`,
-			wantSQL: "(timestamp >= (now() - INTERVAL 30 MINUTE))",
+			wantSQL: "(timestamp >= (fromUnixTimestamp64Milli(toInt64(?)) - INTERVAL 30 MINUTE))",
 		},
 	}
 
@@ -193,5 +194,22 @@ func TestBuildMatchesKeepsPattern(t *testing.T) {
 	}
 	if _, err := build(`message matches "(a+)+"`); err == nil {
 		t.Error("nested quantifiers were accepted")
+	}
+}
+
+func TestStringFieldOperands(t *testing.T) {
+	for _, op := range []string{"contains", "startsWith", "endsWith"} {
+		field := "uri"
+		if op == "contains" {
+			field = "source"
+		}
+		parsed, err := NewQueryDSL(DefaultFields).Parse("message " + op + " " + field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := NewSQLBuilder(DefaultFields).Build(parsed)
+		if err != nil || !strings.Contains(built.SQL, "lowerUTF8(message), lowerUTF8("+field+")") {
+			t.Errorf("%s: %v %v", op, built, err)
+		}
 	}
 }

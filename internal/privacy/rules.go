@@ -69,7 +69,7 @@ var (
 	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
 	// A credential with one "=" of padding, at the end of a string
 	reAuthPadded = regexp.MustCompile(`^[\w+/-]+=\\*["'](?:[}\]]+(?:[,\s]|$)|,[ \t]*\\*["'][\w@]|$)`)
-	reAuthOne    = regexp.MustCompile(`^(?:"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
+	reAuthOne    = regexp.MustCompile(`^[^\s,;"'<>\\]+`) // one credential without quotes
 
 	// The rest of a URL query value behind an apostrophe, as in O'Keefe
 	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'+[\p{L}\p{N}%][^&#\s"'<>]*)+`)
@@ -981,8 +981,8 @@ func maskAuthLeft(text string) string {
 		end := 0
 		if reAuthList.MatchString(rest) && !reAuthPadded.MatchString(rest) {
 			end = authListEnd(rest)
-		} else if one := reAuthOne.FindString(rest); rePlaceholderExact.FindString(one) != one {
-			end = len(one)
+		} else {
+			end = authCredential(rest)
 		}
 		if end == 0 {
 			continue
@@ -996,6 +996,40 @@ func maskAuthLeft(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// authCredential is the length of the one credential at the start of s, or 0.
+func authCredential(s string) int {
+	slashes := len(s) - len(strings.TrimLeft(s, `\`))
+	if slashes == len(s) || s[slashes] != '"' && s[slashes] != '\'' {
+		if one := reAuthOne.FindString(s); rePlaceholderExact.FindString(one) != one {
+			return len(one)
+		}
+		return 0
+	}
+	// The closing quote has the backslashes of the opening one.
+	value, run := slashes+1, 0
+	for i := value; i < len(s) && s[i] != '\n'; i++ {
+		if s[i] == '\\' {
+			run++
+			continue
+		}
+		if s[i] == s[slashes] && run != slashes && run%(2*slashes+2) == slashes {
+			return lineEnd(s) // the value ends with a backslash, or holds this quote
+		}
+		if s[i] == s[slashes] && run == slashes {
+			if i == value+slashes {
+				return 0 // empty
+			}
+			return i + 1
+		}
+		run = 0
+	}
+	// Never closed: the first word is the credential.
+	if one := reAuthOne.FindString(s[value:]); strings.Trim(one, "}]") != "" {
+		return value + len(one)
+	}
+	return 0
 }
 
 // authListEnd is the length of the parameters at the start of s: the rest of the line, or
@@ -1537,7 +1571,7 @@ func scanPersonalValue(text string, start int, ph string) (int, string) {
 	if rest[0] == '[' || rest[0] == '{' {
 		return blockEnd(text, start), ""
 	}
-	if strings.HasPrefix(strings.ToLower(rest), "array") {
+	if len(rest) >= 5 && strings.EqualFold(rest[:5], "array") {
 		afterArr := strings.TrimLeft(rest[5:], " \t")
 		if strings.HasPrefix(afterArr, "(") {
 			openParen := start + len(rest) - len(afterArr)
@@ -1749,11 +1783,12 @@ func maskPolishPostcodes(text string) string {
 	}
 	var b strings.Builder
 	cursor := 0
+	blankTail := len(strings.TrimRightFunc(text, unicode.IsSpace))
 	for _, loc := range locs {
 		matched := text[loc[0]:loc[1]]
 		hasTown := len(matched) > 6
 		afterAddr := loc[0] >= len(Address+", ") && text[loc[0]-len(Address+", "):loc[0]] == Address+", "
-		atEnd := strings.TrimSpace(text[loc[1]:]) == ""
+		atEnd := loc[1] >= blankTail
 
 		if !hasTown && !afterAddr && !atEnd {
 			continue

@@ -46,12 +46,13 @@ type Config struct {
 
 // Agent is the main BlazeLog agent with reliability features.
 type Agent struct {
-	config      *Config
-	connMgr     *ConnManager
-	heartbeater *Heartbeater
-	lanes       []*lane
-	positions   *position.Store
-	collectors  []*Collector
+	config       *Config
+	connMgr      *ConnManager
+	heartbeater  *Heartbeater
+	lanes        []*lane
+	positions    *position.Store
+	collectorsMu sync.Mutex
+	collectors   []*Collector
 
 	// Metrics for heartbeat status
 	entriesProcessed uint64
@@ -72,6 +73,10 @@ const (
 	// the server's default flush interval, and shorter than the 10 s Docker gives.
 	drainTimeout = 6 * time.Second
 )
+
+// maxRecoveryNoteBytes bounds each consolidated recovery note kept in the disk buffer.
+// Replaced in tests to exercise multi-note splitting without allocating 64 MiB.
+var maxRecoveryNoteBytes = buffer.MaxRecordSize
 
 // New creates a new agent with the given configuration.
 func New(cfg *Config) (*Agent, error) {
@@ -124,17 +129,51 @@ func New(cfg *Config) (*Agent, error) {
 	}
 	// A crash can come between writing entries and saving their read positions.
 	// Per lane: the last note of one can be older than the last of another.
-	for _, l := range lanes {
-		var ends []position.Position
-		for _, note := range l.buffer.Notes() {
+	laneEnds := make([][]position.Position, len(lanes))
+	laneNeededNotes := make([][]bool, len(lanes))
+	var restoreErr error
+	for i, l := range lanes {
+		rawNotes := l.buffer.Notes()
+		noteEnds := make([][]position.Position, len(rawNotes))
+		for j, note := range rawNotes {
 			noted, err := decodeEnds(note)
 			if err != nil {
 				return fail(fmt.Errorf("restore read positions: %w", err))
 			}
-			ends = append(ends, noted...)
+			noteEnds[j] = noted
 		}
-		if err := positions.Commit(lastEnds(ends)...); err != nil {
-			return fail(fmt.Errorf("restore read positions: %w", err))
+		ends, needed := lastEndsFromNotes(noteEnds)
+		laneEnds[i] = ends
+		laneNeededNotes[i] = needed
+		if err := positions.Commit(ends...); err != nil && restoreErr == nil {
+			restoreErr = err
+		}
+	}
+	if positions.Unsaved() {
+		log.Printf("[agent] warning: cannot save restored read positions, sending buffered entries first: %v", restoreErr)
+		for i, l := range lanes {
+			if len(laneEnds[i]) == 0 {
+				continue
+			}
+			l.buffer.NeedNotes(laneNeededNotes[i])
+			notes, err := encodeEndsBounded(laneEnds[i], maxRecoveryNoteBytes)
+			if err != nil {
+				return fail(fmt.Errorf("encode restored read positions: %w", err))
+			}
+			if err := l.buffer.KeepNotes(notes); err != nil {
+				return fail(fmt.Errorf("keep restored read positions: %w", err))
+			}
+			if l.buffer.Len() == 0 {
+				if err := l.buffer.Shrink(); err != nil {
+					log.Printf("[agent] warning: cannot shrink drained buffer of %s: %v", l, err)
+				}
+			}
+		}
+	} else {
+		for _, l := range lanes {
+			if err := l.buffer.ClearKeepNote(); err != nil {
+				return fail(fmt.Errorf("reset empty buffer: %w", err))
+			}
 		}
 	}
 	if lanes, err = sortEntries(cfg, bufCfg, lanes); err != nil {
@@ -236,16 +275,6 @@ func (a *Agent) Run(ctx context.Context) error {
 		log.Printf("[agent] found %d buffered entries from previous run", n)
 	}
 
-	// Read files first: logs must not wait for the server.
-	if err := a.startCollectors(ctx); err != nil {
-		return fmt.Errorf("start collectors: %w", err)
-	}
-	var allStored sync.WaitGroup
-	for _, l := range a.lanes {
-		go a.mergeEntries(ctx, l)
-		allStored.Go(func() { a.storeCollected(ctx, l) })
-	}
-
 	a.connMgr = NewConnManager(&ConnManagerConfig{
 		ServerAddress:  a.config.ServerAddress,
 		TLS:            a.config.TLS,
@@ -289,9 +318,27 @@ func (a *Agent) Run(ctx context.Context) error {
 		senders.Go(func() { a.sendEntries(sendCtx, l) })
 	}
 
-	<-ctx.Done()
+	var allStored sync.WaitGroup
+	if a.waitPositionsSaved(ctx) {
+		// Read files without waiting for the server.
+		if err := a.startCollectors(ctx); err != nil {
+			stopSending()
+			a.connMgr.Close()
+			senders.Wait()
+			return fmt.Errorf("start collectors: %w", err)
+		}
+		for _, l := range a.lanes {
+			go a.mergeEntries(ctx, l)
+			allStored.Go(func() { a.storeCollected(ctx, l) })
+		}
+		<-ctx.Done()
+	}
+
 	a.logf("shutting down...")
-	for _, c := range a.collectors {
+	a.collectorsMu.Lock()
+	collectors := slices.Clone(a.collectors)
+	a.collectorsMu.Unlock()
+	for _, c := range collectors {
 		c.Stop()
 	}
 	allStored.Wait()
@@ -300,6 +347,43 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.connMgr.Close()
 	senders.Wait()
 	return nil
+}
+
+// waitPositionsSaved retries saving restored read positions while buffered entries drain.
+// It returns false if ctx is canceled before positions can be saved.
+func (a *Agent) waitPositionsSaved(ctx context.Context) bool {
+	if !a.positions.Unsaved() {
+		return true
+	}
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	var logged time.Time
+	for {
+		for _, l := range a.lanes {
+			if l.buffer.Len() == 0 {
+				if err := l.buffer.Shrink(); err != nil && time.Since(logged) >= repeatLogAfter {
+					log.Printf("[agent] warning: cannot shrink drained buffer of %s: %v", l, err)
+				}
+			}
+		}
+		if err := a.positions.Commit(); err == nil {
+			for _, l := range a.lanes {
+				if err := l.buffer.ClearKeepNote(); err != nil {
+					log.Printf("[agent] warning: cannot reset drained buffer of %s: %v", l, err)
+				}
+			}
+			log.Printf("[agent] restored read positions saved, resuming log reading")
+			return true
+		} else if time.Since(logged) >= repeatLogAfter {
+			logged = time.Now()
+			log.Printf("[agent] ERROR: cannot save restored read positions, reading waits: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
 }
 
 // drain waits until the buffered entries are sent, as long as a server is connected
@@ -351,11 +435,15 @@ func (a *Agent) buildStatus() *blazelogv1.AgentStatus {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 
+	a.collectorsMu.Lock()
+	activeSources := int32(len(a.collectors))
+	a.collectorsMu.Unlock()
+
 	return &blazelogv1.AgentStatus{
 		Errors:           a.problems(),
 		EntriesProcessed: atomic.LoadUint64(&a.entriesProcessed),
 		BufferSize:       uint64(a.BufferLen()),
-		ActiveSources:    int32(len(a.collectors)),
+		ActiveSources:    activeSources,
 		MemoryBytes:      memStats.Alloc,
 	}
 }
@@ -368,6 +456,9 @@ func (a *Agent) problems() []string {
 	}
 	if n := atomic.LoadUint64(&a.saveFailures); n > 0 {
 		problems = append(problems, fmt.Sprintf("entries could not be saved on disk %d times, reading waited", n))
+	}
+	if a.positions != nil && a.positions.Unsaved() {
+		problems = append(problems, "read positions could not be saved on disk")
 	}
 	damaged := 0
 	for _, l := range a.lanes {
@@ -382,7 +473,10 @@ func (a *Agent) problems() []string {
 	if n := atomic.LoadUint64(&a.entriesRefused); n > 0 {
 		problems = append(problems, fmt.Sprintf("%d entries refused by the server", n))
 	}
-	for _, c := range a.collectors {
+	a.collectorsMu.Lock()
+	collectors := slices.Clone(a.collectors)
+	a.collectorsMu.Unlock()
+	for _, c := range collectors {
 		if p := c.Problems(); p != "" {
 			problems = append(problems, p)
 		}
@@ -403,7 +497,9 @@ func (a *Agent) startCollectors(ctx context.Context) error {
 			return fmt.Errorf("start collector for %s: %w", src.Name, err)
 		}
 
+		a.collectorsMu.Lock()
 		a.collectors = append(a.collectors, collector)
+		a.collectorsMu.Unlock()
 		l := a.laneOf(a.config.projectOf(src))
 		l.collectors = append(l.collectors, collector)
 		a.logf("started collector: %s (%s)", src.Name, src.Path)
@@ -450,6 +546,11 @@ func (a *Agent) storeCollected(ctx context.Context, l *lane) {
 	ticker := time.NewTicker(a.config.FlushInterval)
 	defer ticker.Stop()
 
+	maxStoreBytes := storeBytes
+	if a.config.BufferMaxSize > 0 && a.config.BufferMaxSize < int64(maxStoreBytes) {
+		maxStoreBytes = int(a.config.BufferMaxSize)
+	}
+
 	var entries [][]byte
 	var ends []position.Position
 	size := 0
@@ -464,9 +565,6 @@ func (a *Agent) storeCollected(ctx context.Context, l *lane) {
 			}
 			protoEntry := ToProtoLogEntry(entry)
 			protoEntry.Id = entryID(a.config.ID, entry.Position)
-			if entry.Position != nil {
-				ends = append(ends, *entry.Position)
-			}
 			data, err := marshalEntry(protoEntry)
 			if err != nil {
 				// ToProtoLogEntry leaves nothing that cannot be marshaled.
@@ -474,9 +572,20 @@ func (a *Agent) storeCollected(ctx context.Context, l *lane) {
 				log.Printf("[agent] ERROR: left out an entry from %s: %v", entry.Source, err)
 				continue
 			}
+			if len(entries) > 0 && size+len(data) > maxStoreBytes {
+				if !a.store(ctx, l, entries, ends) {
+					for range l.entries { //nolint:revive // lets the collectors end
+					}
+					return
+				}
+				entries, ends, size = nil, nil, 0
+			}
+			if entry.Position != nil {
+				ends = append(ends, *entry.Position)
+			}
 			entries = append(entries, data)
 			size += len(data)
-			full = len(entries) >= storeEntries || size >= storeBytes
+			full = len(entries) >= storeEntries || size >= maxStoreBytes
 		case <-ticker.C:
 			full = true
 		}
@@ -490,6 +599,8 @@ func (a *Agent) storeCollected(ctx context.Context, l *lane) {
 				return
 			}
 			entries, ends, size = nil, nil, 0
+		} else if full && a.positions.Unsaved() {
+			_ = a.positions.Commit()
 		}
 	}
 }

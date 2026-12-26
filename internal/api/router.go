@@ -18,6 +18,7 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/web"
+	"github.com/good-yellow-bee/blazelog/internal/web/handlers"
 )
 
 // setupRouter creates and configures the chi router with all routes.
@@ -116,7 +117,7 @@ func (s *Server) setupRouter() *chi.Mux {
 
 			r.Get("/", logsHandler.Query)
 			r.Get("/stats", logsHandler.Stats)
-			r.With(s.endAtStop).Get("/stream", logsHandler.Stream)
+			r.With(s.endAtStop(s.config.StreamMaxDuration)).Get("/stream", logsHandler.Stream)
 			r.Get("/{id}/context", logsHandler.Context)
 		})
 
@@ -248,7 +249,7 @@ func (s *Server) setupRouter() *chi.Mux {
 	// Share the session store with the web server so sessions work across both
 	if s.config.WebUIEnabled && s.config.CSRFSecret != "" {
 		webServer := web.NewServerWithSessions(s.storage, s.logStorage, s.config.CSRFSecret, s.config.TrustedOrigins, s.sessions, s.config.UseSecureCookies, s.config.LockoutThreshold, s.config.LockoutDuration)
-		r.Mount("/", webServer.Routes(s.endAtStop))
+		r.Mount("/", webServer.Routes(s.endAtStop(handlers.MaxStreamDuration)))
 	}
 
 	return r

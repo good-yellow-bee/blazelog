@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
 	"text/tabwriter"
 
+	"github.com/good-yellow-bee/blazelog/internal/batch"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 	"github.com/spf13/cobra"
@@ -70,6 +72,13 @@ func runParse(cmd *cobra.Command, args []string) {
 	}
 	defer file.Close()
 
+	// Entries are printed while the file is read: written into it, they would be
+	// read again, without end.
+	if writesInto(os.Stdout, file) {
+		PrintError("the output goes into the file being parsed", true)
+		return
+	}
+
 	// Get parser for the log type (handle auto-detection)
 	var p parser.Parser
 	var ok bool
@@ -90,7 +99,9 @@ func runParse(cmd *cobra.Command, args []string) {
 			return
 		}
 		if firstLine == "" {
-			PrintError("file is empty or contains only blank lines", true)
+			if err := newEntryPrinter().finish(); err != nil {
+				PrintError(fmt.Sprintf("failed to write output: %v", err), true)
+			}
 			return
 		}
 
@@ -120,16 +131,42 @@ func runParse(cmd *cobra.Command, args []string) {
 	multiParser, isMultiLine := p.(parser.MultiLineParser)
 
 	// Parse the file
-	entries := make([]*models.LogEntry, 0)
+	printer := newEntryPrinter()
 	scanner := parser.NewLineScanner(file)
 	lineNum := int64(0)
 
+	// emit prints an entry and says whether the limit allows more.
+	emit := func(entry *models.LogEntry, line int64) bool {
+		entry.LineNumber = line
+		entry.FilePath = filePath
+		printer.print(entry)
+		return !printer.failed() && (parseLimit <= 0 || printer.count < parseLimit)
+	}
+
 	if isMultiLine {
 		// Multiline parsing mode (for Magento logs with stack traces)
-		var currentLines []string
+		var current batch.EntryLines
 		var startLineNum int64
 
-		for scanner.Scan() {
+		// emitCurrent parses the collected lines.
+		emitCurrent := func() bool {
+			if current.Truncated {
+				fmt.Fprintf(os.Stderr, "Warning: the entry at line %d is longer than %d MB, the rest of it is left out\n",
+					startLineNum, batch.MaxEntryBytes>>20)
+			}
+			entry, err := multiParser.ParseMultiLine(current.Lines)
+			if err != nil {
+				PrintVerbose("Line %d: parse error: %v", startLineNum, err)
+				return true
+			}
+			if current.Truncated {
+				entry.SetField("truncated", true)
+			}
+			return emit(entry, startLineNum)
+		}
+
+		more := true
+		for more && scanner.Scan() {
 			lineNum++
 			line := scanner.Text()
 
@@ -138,51 +175,29 @@ func runParse(cmd *cobra.Command, args []string) {
 			}
 
 			first := ""
-			if len(currentLines) > 0 {
-				first = currentLines[0]
+			if len(current.Lines) > 0 {
+				first = current.Lines[0]
 			}
 			if parser.StartsEntry(multiParser, first, line) {
 				// Process previous entry if exists
-				if len(currentLines) > 0 {
-					entry, err := multiParser.ParseMultiLine(currentLines)
-					if err != nil {
-						if IsVerbose() {
-							PrintVerbose("Line %d: parse error: %v", startLineNum, err)
-						}
-					} else {
-						entry.LineNumber = startLineNum
-						entry.FilePath = filePath
-						entries = append(entries, entry)
-
-						if parseLimit > 0 && len(entries) >= parseLimit {
-							break
-						}
-					}
+				if len(current.Lines) > 0 {
+					more = emitCurrent()
 				}
 
 				// Start new entry
-				currentLines = []string{line}
+				current.Start(line)
 				startLineNum = lineNum
-			} else if len(currentLines) > 0 {
+			} else if len(current.Lines) > 0 {
 				// Continuation line (part of stack trace)
-				currentLines = append(currentLines, line)
-			} else if IsVerbose() {
+				current.Add(line)
+			} else {
 				PrintVerbose("Line %d: not part of an entry", lineNum)
 			}
 		}
 
 		// Process last entry
-		if len(currentLines) > 0 && (parseLimit == 0 || len(entries) < parseLimit) {
-			entry, err := multiParser.ParseMultiLine(currentLines)
-			if err != nil {
-				if IsVerbose() {
-					PrintVerbose("Line %d: parse error: %v", startLineNum, err)
-				}
-			} else {
-				entry.LineNumber = startLineNum
-				entry.FilePath = filePath
-				entries = append(entries, entry)
-			}
+		if more && len(current.Lines) > 0 {
+			emitCurrent()
 		}
 	} else {
 		// Single-line parsing mode (default)
@@ -196,25 +211,21 @@ func runParse(cmd *cobra.Command, args []string) {
 
 			entry, err := p.Parse(line)
 			if err != nil {
-				if IsVerbose() {
-					PrintVerbose("Line %d: parse error: %v", lineNum, err)
-				}
+				PrintVerbose("Line %d: parse error: %v", lineNum, err)
 				continue
 			}
 
-			entry.LineNumber = lineNum
-			entry.FilePath = filePath
-			entries = append(entries, entry)
-
-			if parseLimit > 0 && len(entries) >= parseLimit {
+			if !emit(entry, lineNum) {
 				break
 			}
 		}
 	}
 
 	// Entries read before a failure are still printed.
-	if len(entries) > 0 || scanner.Err() == nil {
-		outputEntries(entries)
+	if printer.count > 0 || scanner.Err() == nil {
+		if err := printer.finish(); err != nil {
+			PrintError(fmt.Sprintf("failed to write output: %v", err), true)
+		}
 	}
 
 	if err := scanner.Err(); err != nil {
@@ -222,76 +233,105 @@ func runParse(cmd *cobra.Command, args []string) {
 	}
 }
 
-func outputEntries(entries []*models.LogEntry) {
-	if len(entries) == 0 {
-		fmt.Println("No entries parsed.")
-		return
-	}
+// writesInto reports whether out is the regular file in.
+func writesInto(out, in *os.File) bool {
+	outInfo, outErr := out.Stat()
+	inInfo, inErr := in.Stat()
+	return outErr == nil && inErr == nil && inInfo.Mode().IsRegular() && os.SameFile(outInfo, inInfo)
+}
 
+// entryPrinter prints entries as they are parsed, so that they do not have to be
+// held in memory. Only the table keeps its rows, with the messages cut short.
+type entryPrinter struct {
+	out   *bufio.Writer
+	table *tabwriter.Writer
+	count int
+}
+
+func newEntryPrinter() *entryPrinter {
+	out := bufio.NewWriter(os.Stdout)
+	return &entryPrinter{out: out, table: tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)}
+}
+
+func (p *entryPrinter) print(entry *models.LogEntry) {
+	p.count++
 	switch {
 	case GetOutput() == "json":
-		outputJSON(entries)
-	case parseShowRaw || GetOutput() == "plain":
-		outputPlain(entries)
+		p.printJSON(entry)
+	case parseShowRaw:
+		fmt.Fprintln(p.out, entry.Raw)
+	case GetOutput() == "plain":
+		fmt.Fprintln(p.out, entry.String())
 	default:
-		outputTable(entries)
+		p.printRow(entry)
 	}
 }
 
-func outputJSON(entries []*models.LogEntry) {
-	data, err := json.MarshalIndent(entries, "", "  ")
+// printJSON writes one element of a list indented by two spaces.
+func (p *entryPrinter) printJSON(entry *models.LogEntry) {
+	data, err := json.MarshalIndent(entry, "  ", "  ")
 	if err != nil {
+		p.count--      // close the list of those written
+		_ = p.finish() // the marshal error is the one to report
 		PrintError(fmt.Sprintf("failed to marshal JSON: %v", err), true)
 		return
 	}
-	fmt.Println(string(data))
+	separator := ",\n  "
+	if p.count == 1 {
+		separator = "[\n  "
+	}
+	p.out.WriteString(separator)
+	p.out.Write(data)
 }
 
-func outputPlain(entries []*models.LogEntry) {
-	for _, entry := range entries {
-		if parseShowRaw {
-			fmt.Println(entry.Raw)
-			continue
-		}
-		fmt.Println(entry.String())
-	}
-}
-
-func outputTable(entries []*models.LogEntry) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-
-	// Header
-	if parseShowLine {
-		fmt.Fprintf(w, "LINE\t")
-	}
-	fmt.Fprintf(w, "TIMESTAMP\tLEVEL\tMESSAGE\n")
-
-	// Separator
-	if parseShowLine {
-		fmt.Fprintf(w, "----\t")
-	}
-	fmt.Fprintf(w, "---------\t-----\t-------\n")
-
-	// Entries
-	for _, entry := range entries {
+func (p *entryPrinter) printRow(entry *models.LogEntry) {
+	if p.count == 1 {
+		// Header and separator
 		if parseShowLine {
-			fmt.Fprintf(w, "%d\t", entry.LineNumber)
+			fmt.Fprintf(p.table, "LINE\t")
 		}
-
-		timestamp := entry.Timestamp.Format("2006-01-02 15:04:05")
-		level := string(entry.Level)
-		message := entry.Message
-
-		// Truncate message if too long
-		if len(message) > 80 {
-			message = message[:77] + "..."
+		fmt.Fprintf(p.table, "TIMESTAMP\tLEVEL\tMESSAGE\n")
+		if parseShowLine {
+			fmt.Fprintf(p.table, "----\t")
 		}
-
-		fmt.Fprintf(w, "%s\t%s\t%s\n", timestamp, level, message)
+		fmt.Fprintf(p.table, "---------\t-----\t-------\n")
 	}
 
-	w.Flush()
+	if parseShowLine {
+		fmt.Fprintf(p.table, "%d\t", entry.LineNumber)
+	}
 
-	// Summary
-	fmt.Printf("\nTotal entries: %d\n", len(entries))
+	message := entry.Message
+
+	// Truncate message if too long
+	if len(message) > 80 {
+		message = message[:77] + "..."
+	}
+
+	fmt.Fprintf(p.table, "%s\t%s\t%s\n", entry.Timestamp.Format("2006-01-02 15:04:05"), entry.Level, message)
+}
+
+// failed reports whether writing the output has failed; nothing more is written then.
+func (p *entryPrinter) failed() bool {
+	_, err := p.out.Write(nil)
+	return err != nil
+}
+
+// finish writes what follows the last entry.
+func (p *entryPrinter) finish() error {
+	switch {
+	case GetOutput() == "json":
+		// JSON stays JSON when there is nothing to show.
+		if p.count == 0 {
+			p.out.WriteString("[]\n")
+		} else {
+			p.out.WriteString("\n]\n")
+		}
+	case p.count == 0:
+		fmt.Fprintln(p.out, "No entries parsed.")
+	case !parseShowRaw && GetOutput() != "plain":
+		p.table.Flush()
+		fmt.Fprintf(p.out, "\nTotal entries: %d\n", p.count)
+	}
+	return p.out.Flush()
 }

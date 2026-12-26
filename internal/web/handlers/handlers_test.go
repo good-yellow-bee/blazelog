@@ -42,7 +42,12 @@ func (r *mockUserRepo) GetByUsername(ctx context.Context, username string) (*mod
 func (r *mockUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	return r.user, nil
 }
-func (r *mockUserRepo) Update(ctx context.Context, user *models.User) error               { return nil }
+func (r *mockUserRepo) Update(ctx context.Context, user *models.User) (*models.User, error) {
+	return user, nil
+}
+func (r *mockUserRepo) ReplacePassword(context.Context, string, string, int, bool) (bool, error) {
+	return true, nil
+}
 func (r *mockUserRepo) UpdatePassword(ctx context.Context, id, passwordHash string) error { return nil }
 func (r *mockUserRepo) Delete(ctx context.Context, id string) error                       { return nil }
 func (r *mockUserRepo) List(ctx context.Context) ([]*models.User, error)                  { return nil, nil }

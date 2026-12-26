@@ -129,7 +129,19 @@ func (a *Agent) sendOver(ctx context.Context, l *lane, client *Client) error {
 				if len(sent) == 0 {
 					overdue.Reset(ackTimeout)
 				}
+				for i, data := range batch.Entries {
+					batch.Entries[i] = fitDepth(data) // stored by an agent without this limit
+				}
+				var sendTimedOut atomic.Bool
+				sendTimer := time.AfterFunc(ackTimeout, func() {
+					sendTimedOut.Store(true)
+					cancel()
+				})
 				sequence, err := stream.Send(l.project, batch.Entries)
+				sendTimer.Stop()
+				if sendTimedOut.Load() {
+					return errors.New("the server does not answer")
+				}
 				if err != nil {
 					return streamError(err, responses, errs)
 				}

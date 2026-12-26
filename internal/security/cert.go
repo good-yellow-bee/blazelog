@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -62,6 +63,14 @@ func generateCert(caDir, name, outputDir string, validDays int, hosts []string, 
 		KeyUsage:  x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 	}
 
+	// A certificate is of no use after its CA ends.
+	if template.NotAfter.After(caCert.NotAfter) {
+		template.NotAfter = caCert.NotAfter
+	}
+	if !template.NotAfter.After(template.NotBefore) {
+		return fmt.Errorf("CA certificate expired on %s", caCert.NotAfter.Format(time.DateOnly))
+	}
+
 	// Set extended key usage based on cert type
 	if isServer {
 		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
@@ -91,31 +100,58 @@ func generateCert(caDir, name, outputDir string, validDays int, hosts []string, 
 		return fmt.Errorf("create output directory: %w", err)
 	}
 
-	// Write certificate
-	certPath := filepath.Join(outputDir, name+".crt")
-	certFile, err := os.OpenFile(certPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+	keyDER := x509.MarshalPKCS1PrivateKey(privateKey)
+	return writePair(caDir,
+		filepath.Join(outputDir, name+".crt"), &pem.Block{Type: "CERTIFICATE", Bytes: certDER},
+		filepath.Join(outputDir, name+".key"), &pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyDER})
+}
+
+// writePair opens both files before emptying either, so a failure to open one
+// leaves the old certificate and key together.
+func writePair(caDir, certPath string, cert *pem.Block, keyPath string, key *pem.Block) (err error) {
+	certFile, err := os.OpenFile(certPath, os.O_WRONLY|os.O_CREATE, 0644)
 	if err != nil {
 		return fmt.Errorf("create cert file: %w", err)
 	}
-	defer certFile.Close()
-
-	if err := pem.Encode(certFile, &pem.Block{Type: "CERTIFICATE", Bytes: certDER}); err != nil {
-		return fmt.Errorf("encode certificate: %w", err)
-	}
-
-	// Write private key
-	keyPath := filepath.Join(outputDir, name+".key")
-	keyFile, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	defer func() { err = errors.Join(err, certFile.Close()) }()
+	keyFile, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE, 0600)
 	if err != nil {
 		return fmt.Errorf("create key file: %w", err)
 	}
-	defer keyFile.Close()
+	defer func() { err = errors.Join(err, keyFile.Close()) }()
 
-	keyDER := x509.MarshalPKCS1PrivateKey(privateKey)
-	if err := pem.Encode(keyFile, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: keyDER}); err != nil {
-		return fmt.Errorf("encode private key: %w", err)
+	files := []*os.File{certFile, keyFile}
+	if err := keepCA(caDir, files...); err != nil {
+		return err
 	}
+	for i, block := range []*pem.Block{cert, key} {
+		if err := files[i].Truncate(0); err != nil {
+			return fmt.Errorf("empty %s: %w", files[i].Name(), err)
+		}
+		if err := pem.Encode(files[i], block); err != nil {
+			return fmt.Errorf("write %s: %w", files[i].Name(), err)
+		}
+	}
+	return nil
+}
 
+// keepCA refuses outputs that are the CA's own files.
+func keepCA(caDir string, outputs ...*os.File) error {
+	for _, caName := range []string{"ca.crt", "ca.key"} {
+		caInfo, err := os.Stat(filepath.Join(caDir, caName))
+		if err != nil {
+			return fmt.Errorf("check CA file: %w", err)
+		}
+		for _, output := range outputs {
+			info, err := output.Stat()
+			if err != nil {
+				return fmt.Errorf("check output file: %w", err)
+			}
+			if os.SameFile(caInfo, info) {
+				return fmt.Errorf("%s is the CA's %s, choose another name or output directory", output.Name(), caName)
+			}
+		}
+	}
 	return nil
 }
 

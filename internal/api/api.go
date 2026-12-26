@@ -154,6 +154,17 @@ func (s *Server) Sessions() *session.Store {
 // Run starts the HTTP server and blocks until context is canceled.
 func (s *Server) Run(ctx context.Context) error {
 	errChan := make(chan error, 1)
+	// Run returns only when the cleanup has ended: the caller closes the storage next.
+	pruneCtx, stopPruning := context.WithCancel(ctx)
+	pruned := make(chan struct{})
+	go func() {
+		defer close(pruned)
+		s.pruneTokens(pruneCtx)
+	}()
+	defer func() {
+		stopPruning()
+		<-pruned
+	}()
 
 	go func() {
 		log.Printf("HTTP API listening on %s", s.config.Address)
@@ -181,28 +192,55 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
+// pruneTokens deletes long-expired refresh tokens at start and once a day.
+func (s *Server) pruneTokens(ctx context.Context) {
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		if _, err := s.storage.Tokens().DeleteExpired(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("delete expired refresh tokens: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 // endAtStop ends a log stream when the server stops: the client sees a normal end.
-func (s *Server) endAtStop(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		ended := make(chan struct{})
-		unregister := context.AfterFunc(s.stopping, func() {
-			defer close(ended)
-			cancel()
-			// A client that does not read would leave the handler blocked in a write.
-			if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
-				log.Printf("cannot limit the last write of a log stream, a client that does not read may delay the stop: %v", err)
+func (s *Server) endAtStop(duration time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			controller := http.NewResponseController(w)
+			deadlineErr := controller.SetWriteDeadline(time.Now().Add(duration + 5*time.Second))
+			if deadlineErr != nil {
+				log.Printf("cannot limit log stream writes: %v", deadlineErr)
 			}
+			ended := make(chan struct{})
+			unregister := context.AfterFunc(s.stopping, func() {
+				defer close(ended)
+				cancel()
+				// A client that does not read would leave the handler blocked in a write.
+				if err := controller.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+					log.Printf("cannot limit the last write of a log stream, a client that does not read may delay the stop: %v", err)
+				}
+			})
+			defer func() {
+				// w must not be used once the handler has returned.
+				if !unregister() {
+					<-ended
+				} else if deadlineErr == nil {
+					if err := controller.SetWriteDeadline(time.Time{}); err != nil {
+						log.Printf("cannot clear log stream deadline: %v", err)
+					}
+				}
+			}()
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
-		defer func() {
-			// w must not be used once the handler has returned.
-			if !unregister() {
-				<-ended
-			}
-		}()
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+	}
 }
 
 // Address returns the configured listen address.

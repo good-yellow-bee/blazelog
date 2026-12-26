@@ -17,21 +17,27 @@ const (
 	goneAge       = 30 * 24 * time.Hour
 )
 
+// syncDirFunc syncs the parent directory after renaming the positions file.
+// Replaced in tests.
+var syncDirFunc = syncDir
+
 // Store keeps the read positions of all sources in one JSON file.
 type Store struct {
 	path string
 
-	mu      sync.Mutex
-	sources map[sourceKey][]Position
-	unsaved bool // sources holds changes that could not be saved
+	mu           sync.Mutex
+	sources      map[sourceKey][]Position
+	archiveSince map[sourceKey]time.Time
+	unsaved      bool // sources holds changes that could not be saved
 }
 
 type sourceKey struct{ name, pattern string }
 
 type storedSource struct {
-	Name    string     `json:"name"`
-	Pattern string     `json:"pattern"`
-	Files   []Position `json:"files"`
+	Name         string     `json:"name"`
+	Pattern      string     `json:"pattern"`
+	Files        []Position `json:"files"`
+	ArchiveSince time.Time  `json:"archive_since,omitzero"`
 }
 
 type storedPositions struct {
@@ -42,7 +48,11 @@ type storedPositions struct {
 // Open loads the positions saved at path. A missing file is an empty store.
 // An unreadable one is an error: going on without it would skip or repeat logs.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, sources: make(map[sourceKey][]Position)}
+	s := &Store{
+		path:         path,
+		sources:      make(map[sourceKey][]Position),
+		archiveSince: make(map[sourceKey]time.Time),
+	}
 
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -63,7 +73,11 @@ func Open(path string) (*Store, error) {
 		for i := range src.Files {
 			src.Files[i].Source, src.Files[i].Pattern = src.Name, src.Pattern
 		}
-		s.sources[sourceKey{src.Name, src.Pattern}] = src.Files
+		key := sourceKey{src.Name, src.Pattern}
+		s.sources[key] = src.Files
+		if !src.ArchiveSince.IsZero() {
+			s.archiveSince[key] = src.ArchiveSince
+		}
 	}
 	return s, nil
 }
@@ -119,13 +133,74 @@ func (s *Store) Files(source, pattern string) (files []Position, known bool) {
 	return append([]Position(nil), saved...), known
 }
 
+// Unsaved reports whether the store holds changes that have not been written to disk.
+func (s *Store) Unsaved() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unsaved
+}
+
 // Begin registers a source on its first start, with the positions reading starts from.
 // Paths without a file that can be read are noted by positions without File.Head.
 func (s *Store) Begin(source, pattern string, start []Position) error {
+	return s.BeginWithArchiveSince(source, pattern, start, time.Time{})
+}
+
+// BeginWithArchiveSince registers a source on its first start along with a
+// source-level cutoff for discovering rotated archives of previously unseen files.
+func (s *Store) BeginWithArchiveSince(source, pattern string, start []Position, archiveSince time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.sources[sourceKey{source, pattern}] = append([]Position{}, start...)
+	key := sourceKey{source, pattern}
+	s.sources[key] = append([]Position{}, start...)
+	if archiveSince.IsZero() {
+		delete(s.archiveSince, key)
+	} else {
+		s.archiveSince[key] = archiveSince
+	}
+	return s.save()
+}
+
+// ArchiveSince returns the persisted archive cutoff for a source, or zero when none was saved.
+func (s *Store) ArchiveSince(source, pattern string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.archiveSince[sourceKey{source, pattern}]
+}
+
+// SetArchiveSince persists a source-level archive cutoff for an existing or new source,
+// optionally adding path notes for paths not already recorded in the source.
+func (s *Store) SetArchiveSince(source, pattern string, since time.Time, extraNotes ...Position) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := sourceKey{source, pattern}
+	files, ok := s.sources[key]
+	if !ok {
+		files = []Position{}
+	}
+	if len(extraNotes) > 0 {
+		have := make(map[string]bool, len(files))
+		for i := range files {
+			have[files[i].Path] = true
+		}
+		for i := range extraNotes {
+			if have[extraNotes[i].Path] {
+				continue
+			}
+			note := extraNotes[i]
+			note.Source, note.Pattern = source, pattern
+			files = append(files, note)
+			have[note.Path] = true
+		}
+	}
+	s.sources[key] = files
+	if since.IsZero() {
+		delete(s.archiveSince, key)
+	} else {
+		s.archiveSince[key] = since
+	}
 	return s.save()
 }
 
@@ -182,7 +257,12 @@ func (s *Store) save() error {
 	s.unsaved = true
 	stored := storedPositions{Version: formatVersion}
 	for key, files := range s.sources {
-		stored.Sources = append(stored.Sources, storedSource{key.name, key.pattern, files})
+		stored.Sources = append(stored.Sources, storedSource{
+			Name:         key.name,
+			Pattern:      key.pattern,
+			Files:        files,
+			ArchiveSince: s.archiveSince[key],
+		})
 	}
 	data, err := json.Marshal(stored)
 	if err != nil {
@@ -204,6 +284,9 @@ func (s *Store) save() error {
 	}
 	if err == nil {
 		err = os.Rename(tmp.Name(), s.path)
+	}
+	if err == nil {
+		err = syncDirFunc(filepath.Dir(s.path))
 	}
 	if err != nil {
 		return fmt.Errorf("save positions: %w", err)
