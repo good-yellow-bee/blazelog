@@ -84,7 +84,8 @@ func (s *stream) addHead(data []byte) {
 	s.headDone = s.headDone || len(s.head) == headMax
 }
 
-// skipTo continues reading at offset, taking what is before it as read.
+// skipTo continues reading at offset, taking what is before it as read. An offset inside a
+// line makes the next one a continuation.
 func (s *stream) skipTo(offset int64) error {
 	head := make([]byte, min(offset, headMax))
 	if _, err := s.f.ReadAt(head, 0); err != nil {
@@ -95,6 +96,7 @@ func (s *stream) skipTo(offset int64) error {
 		return err
 	}
 	s.tail = tail
+	s.continued = len(tail) > 0 && tail[len(tail)-1] != '\n'
 	s.head, s.headDone = nil, false
 	s.addHead(head)
 	s.start, s.read = offset, offset
