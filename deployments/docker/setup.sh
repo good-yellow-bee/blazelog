@@ -103,23 +103,31 @@ fi
 project_name="${project_name:-blazelog}"
 data_vol="${project_name}-data"
 db_exists=false
-if vol_info=$(docker volume inspect "$data_vol" 2>/dev/null) && [ -n "$vol_info" ]; then
-    probe=$(docker run --rm -v "${data_vol}:/data:ro" --entrypoint sh alpine:3.25 -c '
-        for f in /data/blazelog.db /data/blazelog.db-wal /data/blazelog.db-shm /data/blazelog.db-journal; do
-            if [ -e "$f" ] || [ -L "$f" ]; then echo exists; exit 0; fi
-        done
-        echo absent') || {
-        echo "Failed to inspect existing volume ${data_vol}; refusing to modify .env." >&2
-        exit 1
-    }
-    case "$probe" in
-        exists) db_exists=true ;;
-        absent) db_exists=false ;;
-        *)
-            echo "Unexpected volume probe output for ${data_vol}; refusing to modify .env." >&2
+vol_rc=0
+vol_out=$(docker volume inspect "$data_vol" 2>&1) || vol_rc=$?
+if [ "$vol_rc" -eq 0 ]; then
+    if [ -n "$vol_out" ]; then
+        probe=$(docker run --rm -v "${data_vol}:/data:ro" --entrypoint sh alpine:3.25 -c '
+            found=$(find /data -maxdepth 3 \( -name "*.db" -o -name "*.db-wal" -o -name "*.db-shm" -o -name "*.db-journal" \) 2>/dev/null | head -n 1)
+            if [ -n "$found" ]; then echo exists; else echo absent; fi') || {
+            echo "Failed to inspect existing volume ${data_vol}; refusing to modify .env." >&2
             exit 1
-            ;;
-    esac
+        }
+        case "$probe" in
+            exists) db_exists=true ;;
+            absent) db_exists=false ;;
+            *)
+                echo "Unexpected volume probe output for ${data_vol}; refusing to modify .env." >&2
+                exit 1
+                ;;
+        esac
+    fi
+elif printf '%s\n' "$vol_out" | grep -iq 'no such volume'; then
+    db_exists=false
+else
+    echo "Failed to check Docker volume ${data_vol}; refusing to modify .env:" >&2
+    printf '%s\n' "$vol_out" >&2
+    exit 1
 fi
 
 umask 077
@@ -183,10 +191,14 @@ in_server_image '
     chown 1000 agent/*.key   # user of the agent image
     [ ! -f agent/blazelog-key ] || chown 1000 agent/blazelog-key'
 
-# 3. Database initialization (runs as default nonroot user 65532 so /data/blazelog.db has right owner)
+# 3. Database initialization (runs as default nonroot user 65532 so DB file has right owner)
 if ! $db_exists; then
     docker compose run --rm --no-deps -T --entrypoint sh server -euc '
-        if [ ! -e /data/blazelog.db ] && [ ! -e /data/blazelog.db-wal ] && [ ! -e /data/blazelog.db-shm ] && [ ! -e /data/blazelog.db-journal ]; then
+        db=$(/blazelog-server db-path -c /etc/blazelog/server.yaml)
+        if [ ! -e "$db" ] && [ ! -L "$db" ] && \
+           [ ! -e "${db}-wal" ] && [ ! -L "${db}-wal" ] && \
+           [ ! -e "${db}-shm" ] && [ ! -L "${db}-shm" ] && \
+           [ ! -e "${db}-journal" ] && [ ! -L "${db}-journal" ]; then
             /blazelog-server init-db -c /etc/blazelog/server.yaml
         fi'
 fi

@@ -37,10 +37,81 @@ static int _sqlcipher_key(sqlite3 *db, const void *key, int nKey) {
 static int _sqlcipher_key_v2(sqlite3 *db, const char *zDbName, const void *key, int nKey) {
 	return sqlite3_key_v2(db, zDbName, key, nKey);
 }
+
+static int _sqlcipher_set_no_ckpt_on_close(sqlite3 *db, int enable) {
+	int out = 0;
+	return sqlite3_db_config(db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, enable ? 1 : 0, &out);
+}
+
+// _sqlcipher_read_file_header reads up to nBuf bytes from offset 0 through SQLite's
+// default VFS using SQLITE_OPEN_MAIN_DB|SQLITE_OPEN_READONLY so unixClose preserves
+// any POSIX advisory locks already held by other SQLite connections in this process.
+static int _sqlcipher_read_file_header(const char *path, void *buf, int nBuf, int *nRead) {
+	*nRead = 0;
+	int rc = sqlite3_initialize();
+	if (rc != SQLITE_OK) {
+		return rc;
+	}
+	sqlite3_vfs *vfs = sqlite3_vfs_find(NULL);
+	if (vfs == NULL) {
+		return SQLITE_ERROR;
+	}
+	int maxPath = vfs->mxPathname;
+	if (maxPath < 512) {
+		maxPath = 512;
+	}
+	// Allocate +2 bytes so the path is double-NUL-terminated (valid sqlite3_filename
+	// with an empty URI query list, as expected by unixOpen for SQLITE_OPEN_MAIN_DB).
+	char *fullPath = (char *)calloc(1, (size_t)maxPath + 2);
+	if (fullPath == NULL) {
+		return SQLITE_NOMEM;
+	}
+	rc = vfs->xFullPathname(vfs, path, maxPath, fullPath);
+	if (rc != SQLITE_OK) {
+		free(fullPath);
+		return rc;
+	}
+	sqlite3_file *pFile = (sqlite3_file *)calloc(1, (size_t)vfs->szOsFile);
+	if (pFile == NULL) {
+		free(fullPath);
+		return SQLITE_NOMEM;
+	}
+	int flags = SQLITE_OPEN_MAIN_DB | SQLITE_OPEN_READONLY;
+	int outFlags = 0;
+	rc = vfs->xOpen(vfs, fullPath, pFile, flags, &outFlags);
+	if (rc != SQLITE_OK) {
+		if (pFile->pMethods != NULL) {
+			pFile->pMethods->xClose(pFile);
+		}
+		free(pFile);
+		free(fullPath);
+		return rc;
+	}
+	sqlite3_int64 fileSize = 0;
+	rc = pFile->pMethods->xFileSize(pFile, &fileSize);
+	if (rc == SQLITE_OK) {
+		int toRead = nBuf;
+		if (fileSize < (sqlite3_int64)toRead) {
+			toRead = (int)fileSize;
+		}
+		if (toRead > 0) {
+			rc = pFile->pMethods->xRead(pFile, buf, toRead, 0);
+			if (rc == SQLITE_OK || rc == SQLITE_IOERR_SHORT_READ) {
+				*nRead = toRead;
+				rc = SQLITE_OK;
+			}
+		}
+	}
+	pFile->pMethods->xClose(pFile);
+	free(pFile);
+	free(fullPath);
+	return rc;
+}
 */
 import "C"
 import (
 	"errors"
+	"fmt"
 	"math"
 	"unsafe"
 )
@@ -90,4 +161,39 @@ func (c *SQLiteConn) KeyV2(dbName string, key []byte) error {
 		return lastError(c.db)
 	}
 	return nil
+}
+
+// SetNoCkptOnClose toggles SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE on the connection.
+func (c *SQLiteConn) SetNoCkptOnClose(enable bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.db == nil {
+		return errors.New("sqlcipher: connection is closed")
+	}
+	val := C.int(0)
+	if enable {
+		val = 1
+	}
+	rv := C._sqlcipher_set_no_ckpt_on_close(c.db, val)
+	if rv != C.SQLITE_OK {
+		return lastError(c.db)
+	}
+	return nil
+}
+
+// ReadFileHeader reads up to maxBytes from the beginning of path through SQLite's
+// locking-aware VFS without dropping POSIX advisory locks held by open connections.
+func ReadFileHeader(path string, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 || maxBytes > math.MaxInt32 {
+		return nil, errors.New("sqlcipher: invalid header read length")
+	}
+	cpath := C.CString(path)
+	defer C.free(unsafe.Pointer(cpath))
+	buf := make([]byte, maxBytes)
+	var nRead C.int
+	rv := C._sqlcipher_read_file_header(cpath, unsafe.Pointer(&buf[0]), C.int(maxBytes), &nRead)
+	if rv != C.SQLITE_OK {
+		return nil, fmt.Errorf("sqlcipher: read file header (rc=%d)", int(rv))
+	}
+	return buf[:int(nRead)], nil
 }

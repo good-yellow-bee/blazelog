@@ -211,6 +211,22 @@ func TestServerInitDBRefusals(t *testing.T) {
 			t.Fatalf("orphaned WAL modified: %q err=%v", got, err)
 		}
 	})
+
+	t.Run("db-path prints configured inline YAML path", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "custom.db")
+		cfgPath := writeCfg(t, dbPath)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		t.Cleanup(cancel)
+		cmd := exec.CommandContext(ctx, os.Args[0], "db-path", "-c", cfgPath)
+		cmd.Env = append(os.Environ(), "BLAZELOG_TEST_RUN_SERVER=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("db-path failed: %v\n%s", err, out)
+		}
+		if strings.TrimSpace(string(out)) != dbPath {
+			t.Fatalf("db-path = %q, want %q", strings.TrimSpace(string(out)), dbPath)
+		}
+	})
 }
 
 func TestLocalHealthURL(t *testing.T) {

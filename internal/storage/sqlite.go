@@ -156,7 +156,7 @@ func probeCipherEngine(conn *sqlite3.SQLiteConn) engineProbe {
 	return p
 }
 
-func newSQLCipherConnector(dsn string, dbKey []byte, requireSchema bool) *sqlCipherConnector {
+func newSQLCipherConnector(dsn string, dbPath string, dbKey []byte, requireSchema bool) *sqlCipherConnector {
 	connHolder := &sqlCipherConnector{
 		dsn:     dsn,
 		keyCopy: make([]byte, len(dbKey)),
@@ -175,6 +175,13 @@ func newSQLCipherConnector(dsn string, dbKey []byte, requireSchema bool) *sqlCip
 				}
 			}()
 
+			// Only disable checkpoint-on-close during validation when a -wal already exists on disk;
+			// otherwise SQLite would leave behind newly created 0-byte -wal/-shm files on refusal.
+			if _, walErr := os.Lstat(dbPath + "-wal"); walErr == nil {
+				if err := conn.SetNoCkptOnClose(true); err != nil {
+					return fmt.Errorf("disable checkpoint on close during validation: %w", err)
+				}
+			}
 			if err := conn.Key(key); err != nil {
 				return sanitizeKeyError(fmt.Errorf("apply database key: %w", err), key)
 			}
@@ -183,6 +190,7 @@ func newSQLCipherConnector(dsn string, dbKey []byte, requireSchema bool) *sqlCip
 				"PRAGMA cipher_memory_security = ON",
 				"PRAGMA temp_store = MEMORY",
 				"PRAGMA busy_timeout = 5000",
+				"PRAGMA query_only = ON",
 			} {
 				if _, err := conn.Exec(pragma, nil); err != nil {
 					return sanitizeKeyError(fmt.Errorf("execute %s: %w", pragma, err), key)
@@ -208,6 +216,12 @@ func newSQLCipherConnector(dsn string, dbKey []byte, requireSchema bool) *sqlCip
 			return nil
 		},
 		ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+			if _, err := conn.Exec("PRAGMA query_only = OFF", nil); err != nil {
+				return fmt.Errorf("disable query_only: %w", err)
+			}
+			if err := conn.SetNoCkptOnClose(false); err != nil {
+				return fmt.Errorf("enable checkpoint on close: %w", err)
+			}
 			if _, err := conn.Exec("PRAGMA busy_timeout = 5000", nil); err != nil {
 				return fmt.Errorf("set busy_timeout: %w", err)
 			}
@@ -353,17 +367,15 @@ func inspectExistingDB(path string) error {
 		return fmt.Errorf("%w: %s is 0 bytes; refusing to open or overwrite", ErrDatabaseEmpty, path)
 	}
 
-	f, err := os.Open(path)
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve database path %s: %w", path, err)
+	}
+	header, err := sqlite3.ReadFileHeader(absPath, len(sqlitePlainHeader))
 	if err != nil {
 		return fmt.Errorf("read database header %s: %w", path, err)
 	}
-	var header [16]byte
-	n, rerr := io.ReadFull(f, header[:])
-	_ = f.Close()
-	if rerr != nil && !errors.Is(rerr, io.ErrUnexpectedEOF) && !errors.Is(rerr, io.EOF) {
-		return fmt.Errorf("read database header %s: %w", path, rerr)
-	}
-	if n == len(sqlitePlainHeader) && bytes.Equal(header[:], sqlitePlainHeader) {
+	if len(header) == len(sqlitePlainHeader) && bytes.Equal(header, sqlitePlainHeader) {
 		return fmt.Errorf("%w at %s: automatic fallback is disabled; offline conversion is required before starting",
 			ErrDatabasePlaintext, path)
 	}
@@ -432,7 +444,7 @@ func sanitizeKeyError(err error, keys ...[]byte) error {
 func (s *SQLiteStorage) openInternal(dsn string, requireSchema bool) error {
 	ctx := context.Background()
 
-	connector := newSQLCipherConnector(dsn, s.dbKey, requireSchema)
+	connector := newSQLCipherConnector(dsn, s.path, s.dbKey, requireSchema)
 	db := sql.OpenDB(connector)
 
 	db.SetMaxOpenConns(1)

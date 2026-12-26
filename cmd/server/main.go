@@ -62,6 +62,12 @@ orphaned WAL/SHM/journal sidecar.`,
 	RunE: runInitDB,
 }
 
+var dbPathCmd = &cobra.Command{
+	Use:   "db-path",
+	Short: "Print the configured SQLite database path",
+	RunE:  runDBPath,
+}
+
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "config file path (optional)")
 	rootCmd.PersistentFlags().StringVarP(&profile, "profile", "p", "", "config profile, loads configs/server-{profile}.yaml")
@@ -71,6 +77,7 @@ func init() {
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(healthCmd)
 	rootCmd.AddCommand(initDBCmd)
+	rootCmd.AddCommand(dbPathCmd)
 
 	healthCmd.Flags().String("url", "", "health endpoint URL (default: this machine, port and scheme from --config)")
 }
@@ -183,6 +190,17 @@ func loadServerConfig() (*Config, string, error) {
 		return nil, "", fmt.Errorf("load config: %w", err)
 	}
 	return cfg, cfgPath, nil
+}
+
+// runDBPath prints the resolved database.path from the server configuration.
+func runDBPath(cmd *cobra.Command, args []string) error {
+	cmd.SilenceUsage = true
+	cfg, _, err := loadServerConfig()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), cfg.Database.Path)
+	return nil
 }
 
 // runInitDB explicitly initializes a new encrypted SQLite database at cfg.Database.Path.

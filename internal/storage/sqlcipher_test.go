@@ -380,7 +380,7 @@ func TestSQLCipher_RefusalsLeaveFilesByteForByteUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		foreignDB := sql.OpenDB(newSQLCipherConnector(dsn, secretKey, false))
+		foreignDB := sql.OpenDB(newSQLCipherConnector(dsn, foreignPath, secretKey, false))
 		if _, err := foreignDB.ExecContext(ctx, "CREATE TABLE other_app (id INTEGER PRIMARY KEY)"); err != nil {
 			foreignDB.Close()
 			t.Fatal(err)
@@ -399,6 +399,86 @@ func TestSQLCipher_RefusalsLeaveFilesByteForByteUnchanged(t *testing.T) {
 			t.Fatalf("expected ErrDatabaseUnrecognized for foreign schema, got %v", err)
 		}
 		assertSnapshotEqual(t, before, dirSnapshot(t, dir))
+	})
+
+	t.Run("foreign encrypted SQLCipher DB with outstanding WAL refused without checkpointing", func(t *testing.T) {
+		dir := t.TempDir()
+		foreignPath := filepath.Join(dir, "foreign-wal.db")
+		dsn, err := buildSQLiteURI(foreignPath, "rwc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Create a WAL-mode foreign SQLCipher DB and close it WITHOUT checkpointing so -wal stays on disk.
+		drv := &sqlite3.SQLiteDriver{
+			KeyHook: func(conn *sqlite3.SQLiteConn) error {
+				if err := conn.SetNoCkptOnClose(true); err != nil {
+					return err
+				}
+				if err := conn.Key(secretKey); err != nil {
+					return err
+				}
+				for _, p := range []string{
+					"PRAGMA cipher_compatibility = 4",
+					"PRAGMA cipher_memory_security = ON",
+					"PRAGMA temp_store = MEMORY",
+				} {
+					if _, err := conn.Exec(p, nil); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+			ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+				if _, err := conn.Exec("PRAGMA journal_mode = WAL", nil); err != nil {
+					return err
+				}
+				_, err := conn.Exec("PRAGMA wal_autocheckpoint = 0", nil)
+				return err
+			},
+		}
+		foreignDB := sql.OpenDB(&sqlCipherConnector{dsn: dsn, drv: drv})
+		if _, err := foreignDB.ExecContext(ctx, "CREATE TABLE other_app (id INTEGER PRIMARY KEY); INSERT INTO other_app VALUES (1);"); err != nil {
+			_ = foreignDB.Close()
+			t.Fatal(err)
+		}
+		if err := foreignDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+		walPath := foreignPath + "-wal"
+		if info, err := os.Stat(walPath); err != nil || info.Size() == 0 {
+			t.Fatalf("expected uncheckpointed WAL on foreign DB, err=%v", err)
+		}
+		dbBefore, err := os.ReadFile(foreignPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		walBefore, err := os.ReadFile(walPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		store := NewSQLiteStorage(foreignPath, masterKey, secretKey)
+		err = store.Open()
+		if !errors.Is(err, ErrDatabaseUnrecognized) {
+			if err == nil {
+				_ = store.Close()
+			}
+			t.Fatalf("expected ErrDatabaseUnrecognized for foreign schema with WAL, got %v", err)
+		}
+		dbAfter, err := os.ReadFile(foreignPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		walAfter, err := os.ReadFile(walPath)
+		if err != nil {
+			t.Fatalf("foreign DB WAL was deleted or unreadable after refusal: %v", err)
+		}
+		if !bytes.Equal(dbBefore, dbAfter) {
+			t.Fatal("refused foreign DB main file was modified/checkpointed")
+		}
+		if !bytes.Equal(walBefore, walAfter) {
+			t.Fatal("refused foreign DB WAL file was modified/truncated")
+		}
 	})
 
 	t.Run("init refuses existing file unchanged", func(t *testing.T) {

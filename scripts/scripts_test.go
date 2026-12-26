@@ -213,7 +213,7 @@ exit 0
 		}
 	})
 
-	t.Run("missing volume outputs [] exit 1 and skips probe", func(t *testing.T) {
+	t.Run("missing volume outputs no such volume exit 1 and skips probe", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
 		write(t, filepath.Join(dir, "config", "server.yaml"), "")
@@ -222,7 +222,7 @@ exit 0
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 echo "$*" >> `+log+`
 case "$1 $2" in
-"volume inspect") echo '[]'; exit 1 ;;
+"volume inspect") echo "Error response from daemon: get blazelog-data: no such volume" >&2; exit 1 ;;
 "run --rm") echo "unexpected docker run" >&2; exit 99 ;;
 esac
 exit 0
@@ -233,6 +233,26 @@ exit 0
 		}
 		if strings.Contains(read(t, log), "alpine:3.25") {
 			t.Errorf("setup.sh unexpectedly probed missing volume:\n%s", read(t, log))
+		}
+	})
+
+	t.Run("docker daemon error fails closed before writing .env", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$1 $2" in
+"volume inspect") echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+esac
+exit 0
+`)
+		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+		if err == nil {
+			t.Fatalf("setup.sh succeeded when docker daemon was unavailable:\n%s", out)
+		}
+		if _, statErr := os.Stat(filepath.Join(dir, ".env")); !os.IsNotExist(statErr) {
+			t.Errorf("setup.sh wrote .env despite volume inspect error: %v", statErr)
 		}
 	})
 }
