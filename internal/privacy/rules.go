@@ -1115,11 +1115,11 @@ func maskEmails(text string) string {
 	return b.String()
 }
 
-// maskGlued drops what follows "[secret]" at once, unless it only closes or punctuates.
+// maskGlued drops what follows "[secret]" at once, unless it is punctuation alone or begins
+// with a byte that separates fields or closes around a value.
 func maskGlued(match string) string {
 	m := reGluedSecret.FindStringSubmatch(match)
-	// Anything else after the marker is more likely the text around a value.
-	if r, _ := utf8.DecodeRuneInString(m[2]); r != '[' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+	if strings.IndexByte("|)]", m[2][0]) >= 0 {
 		return match
 	}
 	rest := strings.TrimRight(m[2], "]).:!?|")
