@@ -508,6 +508,25 @@ func scanQuotedString(text string, start int) int {
 	return -1
 }
 
+// scanSecretString is scanQuotedString, but goes past a quote of the value itself in a string
+// escaped twice: three backslashes before it, not one.
+func scanSecretString(text string, start int) int {
+	end := scanQuotedString(text, start)
+	for end >= 0 && text[start] == '\\' && isInnerQuote(text[:end]) {
+		from := end - 2 // the quote and its backslash, read as an opening one
+		if end = scanQuotedString(text, from); end >= 0 {
+			start = from
+		}
+	}
+	return end
+}
+
+// isInnerQuote reports a quote at the end of s that a string escaped twice holds.
+func isInnerQuote(s string) bool {
+	quote := len(s) - 1
+	return (quote-len(strings.TrimRight(s[:quote], `\`)))%4 == 3
+}
+
 // isQuoteStart checks if text[i] is the opening of a string literal (not an apostrophe in O'Brien).
 func isQuoteStart(text string, i int) bool {
 	if i == 0 {
@@ -807,7 +826,7 @@ func maskSecretFields(text string, fields *keyed, late bool) string {
 		}
 
 		if startsQuoted(rest) {
-			if qEnd := scanQuotedString(text, end); qEnd >= 0 {
+			if qEnd := scanSecretString(text, end); qEnd >= 0 {
 				valEnd = qEnd
 			} else {
 				// Unclosed quote: mask to end of line (with closingLineEnd)
@@ -1762,6 +1781,11 @@ func maskPasswordCalls(text string) string {
 		b.WriteString(text[cursor:open])
 		b.WriteString(Secret)
 		cursor = open + end
+		// The list took in the name of a later field. Where its value ends, and what else holds
+		// it, cannot be told any more, so nothing of the message stays.
+		if reLateSecretFieldPrefix.MatchString(text[open:cursor]) {
+			return Secret
+		}
 	}
 	if cursor == 0 {
 		return text
