@@ -22,6 +22,15 @@ const (
 	// maxInsertRows ends the collecting of batches for one insert.
 	maxInsertRows = 10000
 
+	// maxBufferBytes bounds the estimated bytes held in queued and in-flight batches.
+	maxBufferBytes = 64 << 20
+
+	// flushBufferBytes triggers a flush before large entries fill the byte budget.
+	flushBufferBytes = 16 << 20
+
+	// recordOverhead estimates the fixed per-LogRecord struct and slice overhead.
+	recordOverhead = 256
+
 	insertTimeout = 30 * time.Second
 )
 
@@ -36,14 +45,17 @@ type LogBuffer struct {
 	batchSize     int
 	flushInterval time.Duration
 	maxSize       int
+	maxBytes      int
+	flushBytes    int
 
-	mu       sync.Mutex
-	queue    []*pendingBatch
-	pending  int // entries in queue and in the running insert
-	stopped  bool
-	dropped  int64
-	flushed  int64
-	inserted int64
+	mu           sync.Mutex
+	queue        []*pendingBatch
+	pending      int // entries in queue and in the running insert
+	pendingBytes int // estimated bytes in queue and in the running insert
+	stopped      bool
+	dropped      int64
+	flushed      int64
+	inserted     int64
 
 	flushCh chan struct{}
 	stopCh  chan struct{}
@@ -55,6 +67,7 @@ type LogBuffer struct {
 
 type pendingBatch struct {
 	records []*LogRecord
+	bytes   int
 	result  chan error // nil: the sender does not resend, so the batch is kept until stored
 }
 
@@ -92,6 +105,8 @@ func NewLogBuffer(repo LogRepository, config *LogBufferConfig) *LogBuffer {
 		batchSize:     config.BatchSize,
 		flushInterval: config.FlushInterval,
 		maxSize:       config.MaxSize,
+		maxBytes:      maxBufferBytes,
+		flushBytes:    flushBufferBytes,
 		flushCh:       make(chan struct{}, 1),
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
@@ -99,6 +114,57 @@ func NewLogBuffer(repo LogRepository, config *LogBufferConfig) *LogBuffer {
 
 	go b.flushLoop()
 	return b
+}
+
+func batchBytes(entries []*LogRecord) int {
+	total := 0
+	for _, entry := range entries {
+		total += recordBytes(entry)
+	}
+	return total
+}
+
+func recordBytes(r *LogRecord) int {
+	if r == nil {
+		return 0
+	}
+	n := recordOverhead +
+		len(r.ID) + len(r.ProjectID) + len(r.Level) + len(r.Message) +
+		len(r.Source) + len(r.Type) + len(r.Raw) + len(r.AgentID) +
+		len(r.FilePath) + len(r.HTTPMethod) + len(r.URI)
+	for k, v := range r.Labels {
+		n += len(k) + len(v) + 32
+	}
+	for k, v := range r.Fields {
+		n += len(k) + valueBytes(v, 0) + 32
+	}
+	return n
+}
+
+func valueBytes(v any, depth int) int {
+	if depth > 8 {
+		return 16
+	}
+	switch x := v.(type) {
+	case string:
+		return len(x)
+	case []byte:
+		return len(x)
+	case map[string]any:
+		n := 32
+		for k, val := range x {
+			n += len(k) + valueBytes(val, depth+1) + 32
+		}
+		return n
+	case []any:
+		n := 24
+		for _, elem := range x {
+			n += valueBytes(elem, depth+1) + 16
+		}
+		return n
+	default:
+		return 16
+	}
 }
 
 // AddBatch takes entries for storing. The channel gets one result: nil once they
@@ -118,6 +184,7 @@ func (b *LogBuffer) AddBatch(entries []*LogRecord) <-chan error {
 			batch.result = nil
 		}
 	}
+	batch.bytes = batchBytes(entries)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -126,11 +193,16 @@ func (b *LogBuffer) AddBatch(entries []*LogRecord) <-chan error {
 	case b.stopped:
 		result <- ErrBufferStopped
 		return result
-	case b.pending+len(entries) <= b.maxSize:
 	case batch.result != nil:
-		result <- ErrBufferFull
-		return result
-	default:
+		if b.pending+len(entries) > b.maxSize {
+			result <- ErrBufferFull
+			return result
+		}
+		if b.pending > 0 && b.maxBytes > 0 && b.pendingBytes+batch.bytes > b.maxBytes {
+			result <- ErrBufferFull
+			return result
+		}
+	case b.pending+len(entries) > b.maxSize:
 		b.dropOldestKept(b.pending + len(entries) - b.maxSize)
 	}
 	if batch.result == nil {
@@ -139,7 +211,8 @@ func (b *LogBuffer) AddBatch(entries []*LogRecord) <-chan error {
 
 	b.queue = append(b.queue, batch)
 	b.setPending(b.pending + len(entries))
-	if b.pending >= b.batchSize {
+	b.pendingBytes += batch.bytes
+	if b.pending >= b.batchSize || (b.flushBytes > 0 && b.pendingBytes >= b.flushBytes) {
 		select {
 		case b.flushCh <- struct{}{}:
 		default:
@@ -151,10 +224,11 @@ func (b *LogBuffer) AddBatch(entries []*LogRecord) <-chan error {
 // dropOldestKept drops kept batches until excess entries are gone, under b.mu.
 func (b *LogBuffer) dropOldestKept(excess int) {
 	queue := b.queue[:0]
-	dropped := 0
+	dropped, droppedBytes := 0, 0
 	for _, batch := range b.queue {
 		if batch.result == nil && dropped < excess {
 			dropped += len(batch.records)
+			droppedBytes += batch.bytes
 			continue
 		}
 		queue = append(queue, batch)
@@ -162,8 +236,10 @@ func (b *LogBuffer) dropOldestKept(excess int) {
 	if dropped == 0 {
 		return
 	}
+	clear(b.queue[len(queue):])
 	b.queue = queue
 	b.setPending(b.pending - dropped)
+	b.pendingBytes -= droppedBytes
 	b.dropped += int64(dropped)
 	metrics.BufferDroppedTotal.Add(float64(dropped))
 	log.Printf("ERROR: log buffer overflow, dropped %d oldest entries", dropped)
@@ -181,6 +257,7 @@ func (b *LogBuffer) dropKept() {
 	metrics.BufferDroppedTotal.Add(float64(b.pending))
 	b.queue = nil
 	b.setPending(0)
+	b.pendingBytes = 0
 }
 
 func (b *LogBuffer) setPending(n int) {
@@ -208,22 +285,30 @@ func (b *LogBuffer) flushLoop() {
 	}
 }
 
-// flush inserts until fewer than atLeast entries are waiting.
+// flush inserts until fewer than atLeast entries (and below flushBytes) are waiting.
 func (b *LogBuffer) flush(atLeast int) error {
 	for {
 		b.mu.Lock()
-		if b.pending < atLeast || len(b.queue) == 0 {
+		belowRows := b.pending < atLeast
+		belowBytes := atLeast > 1 && (b.flushBytes <= 0 || b.pendingBytes < b.flushBytes)
+		if len(b.queue) == 0 || (belowRows && belowBytes) {
 			b.mu.Unlock()
 			return nil
 		}
 		var records []*LogRecord
-		n := 0
+		n, poppedBytes := 0, 0
 		for n < len(b.queue) && len(records) < maxInsertRows {
 			records = append(records, b.queue[n].records...)
+			poppedBytes += b.queue[n].bytes
 			n++
 		}
-		batches := b.queue[:n:n]
+		batches := make([]*pendingBatch, n)
+		copy(batches, b.queue[:n])
+		clear(b.queue[:n])
 		b.queue = b.queue[n:]
+		if len(b.queue) == 0 {
+			b.queue = nil
+		}
 		b.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), insertTimeout)
@@ -236,6 +321,7 @@ func (b *LogBuffer) flush(atLeast int) error {
 
 		b.mu.Lock()
 		b.setPending(b.pending - len(records))
+		b.pendingBytes -= poppedBytes
 		b.flushed++
 		b.inserted += int64(len(records))
 		b.mu.Unlock()
@@ -256,11 +342,12 @@ func (b *LogBuffer) giveBack(failed []*pendingBatch, err error) {
 	defer b.mu.Unlock()
 
 	var kept []*pendingBatch
-	pending, returned := 0, 0
+	pending, pendingBytes, returned := 0, 0, 0
 	for _, batch := range append(failed, b.queue...) {
 		if batch.result == nil {
 			kept = append(kept, batch)
 			pending += len(batch.records)
+			pendingBytes += batch.bytes
 			continue
 		}
 		batch.result <- err
@@ -268,6 +355,7 @@ func (b *LogBuffer) giveBack(failed []*pendingBatch, err error) {
 	}
 	b.queue = kept
 	b.setPending(pending)
+	b.pendingBytes = pendingBytes
 	metrics.BufferFlushErrors.Inc()
 	// At a stop the kept entries may have no next attempt: dropKept reports them as lost.
 	outcome, keptAs := "nothing is lost: ", "kept to be stored again"
