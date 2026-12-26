@@ -119,7 +119,7 @@ func fileIdentity(path string) (fileIdent, error) {
 		return fileIdent{}, fmt.Errorf("stat %s: unsupported stat structure", path)
 	}
 	return fileIdent{
-		Dev:  uint64(st.Dev),
+		Dev:  uint64(st.Dev), //nolint:unconvert // st.Dev is int32 on darwin and uint64 on linux.
 		Ino:  st.Ino,
 		Size: info.Size(),
 		UID:  int(st.Uid),

@@ -60,7 +60,7 @@ func checkProcOpenFDs(absDBPath string) error {
 		if err != nil || pid <= 0 || pid == myPID {
 			continue
 		}
-		fdDir := filepath.Join("/proc", pe.Name(), "fd")
+		fdDir := fmt.Sprintf("/proc/%d/fd", pid)
 		fds, err := os.ReadDir(fdDir)
 		if err != nil {
 			continue
@@ -74,7 +74,7 @@ func checkProcOpenFDs(absDBPath string) error {
 			if !ok {
 				continue
 			}
-			if matched, found := targets[[2]uint64{uint64(st.Dev), uint64(st.Ino)}]; found {
+			if matched, found := targets[[2]uint64{st.Dev, st.Ino}]; found {
 				return fmt.Errorf("%w: process pid %d still has %s open (stop blazelog-server and any CLI tools before proceeding)", ErrDatabaseOperationInProgress, pid, matched)
 			}
 		}
