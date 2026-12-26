@@ -92,6 +92,17 @@ func maskedLines(t testing.TB, j *joiner, lines ...string) *models.LogEntry {
 	return entry
 }
 
+var placeholderList = []string{privacy.Email, privacy.IP, privacy.Token, privacy.Secret, privacy.Card,
+	privacy.Name, privacy.Address, privacy.Phone, privacy.Order, privacy.Query}
+
+var placeholders = func() *strings.Replacer {
+	pairs := make([]string, 0, 2*len(placeholderList))
+	for _, p := range placeholderList {
+		pairs = append(pairs, p, " ")
+	}
+	return strings.NewReplacer(pairs...)
+}()
+
 // readable counts the words of ownLines that each text of the entry still shows.
 func readable(entry *models.LogEntry) map[string]int {
 	texts := map[string]string{"raw": entry.Raw, "message": entry.Message}
