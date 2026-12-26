@@ -393,15 +393,16 @@ func applyBuiltinRules(text string) string {
 		text = maskURLQueries(text)
 	}
 
+	// 21. Password arguments, the whole list goes, with what other rules left of it.
+	// Before the pass below, which could take the name of a call for a value.
+	if maybePasswordCall(text) {
+		text = maskPasswordCalls(text)
+	}
+
 	// Secret fields the first pass cannot read. After all other rules, so that no value is
 	// cut before one of them has seen it whole.
 	if fieldSep && (strings.IndexByte(text, '\n') >= 0 || strings.IndexByte(text, ']') >= 0) && maybeSecretField(text) {
 		text = maskSecretFields(text, &lateSecrets, true)
-	}
-
-	// 21. Password arguments, last: the whole list goes, with what other rules left of it
-	if maybePasswordCall(text) {
-		text = maskPasswordCalls(text)
 	}
 
 	return text

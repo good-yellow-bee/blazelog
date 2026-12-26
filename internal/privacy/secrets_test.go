@@ -67,6 +67,7 @@ func TestPasswordArgumentsInPHPTraces(t *testing.T) {
 		// what follows the call on the same line stays
 		"#0 a.php(1): PDO->__construct('violet') #1 b.php(2): run()":         "#0 a.php(1): PDO->__construct([secret]) #1 b.php(2): run()",
 		`{"trace":"#0 a(1): PDO->__construct('violet')","msg":"failed (x)"}`: `{"trace":"#0 a(1): PDO->__construct([secret])","msg":"failed (x)"}`,
+		`x[password]": mysqli_connect('db', 'shop', 'violet')`:               `x[password]": [secret]])`,
 		// nothing to hide
 		"#0 a.php(1): PDO->__construct(\n":               "#0 a.php(1): PDO->__construct(\n",
 		"mysqli_connect(): (HY000/1045): Access denied":  "mysqli_connect(): (HY000/1045): Access denied",
