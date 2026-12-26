@@ -764,8 +764,8 @@ func TestAgent_DrainsBacklogWhenPositionsCannotBeSaved(t *testing.T) {
 	if got := server.count(); got != 100 {
 		t.Fatalf("got %d entries while positions are read-only, want 100", got)
 	}
-	if !slices.ContainsFunc(a.Agent.problems(), func(p string) bool { return strings.Contains(p, "read positions could not be saved") }) {
-		t.Fatalf("problems() = %v, want read positions warning", a.Agent.problems())
+	if !slices.ContainsFunc(a.problems(), func(p string) bool { return strings.Contains(p, "read positions could not be saved") }) {
+		t.Fatalf("problems() = %v, want read positions warning", a.problems())
 	}
 
 	// Restarting while positions still cannot be saved must not re-read drained entries.
@@ -783,8 +783,8 @@ func TestAgent_DrainsBacklogWhenPositionsCannotBeSaved(t *testing.T) {
 	eventually(t, "new entries are read after positions save succeeds", func() bool {
 		return server.count() == 110 && a.BufferLen() == 0
 	})
-	if slices.ContainsFunc(a.Agent.problems(), func(p string) bool { return strings.Contains(p, "read positions could not be saved") }) {
-		t.Fatalf("problems() still reports unsaved positions after recovery: %v", a.Agent.problems())
+	if slices.ContainsFunc(a.problems(), func(p string) bool { return strings.Contains(p, "read positions could not be saved") }) {
+		t.Fatalf("problems() still reports unsaved positions after recovery: %v", a.problems())
 	}
 	server.expectOnce(t)
 }
@@ -821,6 +821,6 @@ func TestAgent_StartsWhenFileVanishedAndPositionsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "unsaved positions from startup resume are persisted", func() bool {
-		return !a.Agent.positions.Unsaved()
+		return !a.positions.Unsaved()
 	})
 }
