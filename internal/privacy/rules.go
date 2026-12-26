@@ -1615,7 +1615,7 @@ func maskPasswordCalls(text string) string {
 	cursor := 0
 	for _, loc := range rePasswordCall.FindAllStringIndex(text, -1) {
 		open := loc[1]
-		if open < cursor || open >= len(text) || text[open] == ')' || strings.HasPrefix(text[open:], Secret+")") {
+		if open < cursor || open >= len(text) || text[open] == ')' {
 			continue
 		}
 		end := passwordArgsEnd(text[open:])
@@ -1624,9 +1624,11 @@ func maskPasswordCalls(text string) string {
 		}
 		b.WriteString(text[cursor:open])
 		b.WriteString(Secret)
-		cursor = passCutValue(text, open, open+end)
-		if cursor > open+end {
-			b.WriteByte(')') // the list is closed here, so that it reads as masked
+		cursor = open + end
+		// The list named a later field, whose value may go on past the ")": no telling where
+		// it ends, so nothing after it stays.
+		if reLateSecretFieldPrefix.MatchString(text[open:cursor]) {
+			cursor = len(text)
 		}
 	}
 	if cursor == 0 {
@@ -1634,32 +1636,6 @@ func maskPasswordCalls(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
-}
-
-// passCutValue moves end, where the arguments that start at open end, past the value of a
-// secret field they name: that ")" may be inside the value, which no later pass would know.
-func passCutValue(text string, open, end int) int {
-	for _, loc := range reLateSecretFieldPrefix.FindAllStringIndex(text[open:end], -1) {
-		value := open + loc[1]
-		valueEnd := value
-		switch {
-		case startsQuoted(text[value:]):
-			if valueEnd = scanSecretString(text, value); valueEnd < 0 {
-				valueEnd = len(text)
-				if i := strings.IndexByte(text[value:], '\n'); i >= 0 {
-					valueEnd = value + i
-				}
-			}
-		case value < len(text) && (text[value] == '[' || text[value] == '{'):
-			valueEnd = secretBlockEnd(text, value)
-		default:
-			for valueEnd < len(text) && !isSecretWordStop(text[valueEnd]) {
-				valueEnd++
-			}
-		}
-		end = max(end, valueEnd)
-	}
-	return end
 }
 
 // reFrameEnd is what ends a frame: a line, also one escaped as "\n#", and on one line the
