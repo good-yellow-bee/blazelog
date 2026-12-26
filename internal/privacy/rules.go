@@ -957,14 +957,17 @@ func authCredential(s string) int {
 		}
 		return 0
 	}
-	// The closing quote has the backslashes of the opening one, after any the value ends with.
+	// The closing quote has the backslashes of the opening one.
 	value, run := slashes+1, 0
 	for i := value; i < len(s) && s[i] != '\n'; i++ {
 		if s[i] == '\\' {
 			run++
 			continue
 		}
-		if s[i] == s[slashes] && run%(2*slashes+2) == slashes {
+		if s[i] == s[slashes] && run != slashes && run%(2*slashes+2) == slashes {
+			return lineEnd(s) // the value ends with a backslash, or holds this quote
+		}
+		if s[i] == s[slashes] && run == slashes {
 			if i == value+slashes {
 				return 0 // empty
 			}
