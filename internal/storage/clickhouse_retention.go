@@ -134,14 +134,6 @@ func innerTableName(ctx context.Context, db *sql.DB, mvName string) (string, str
 	return raw, "`" + raw + "`", nil
 }
 
-type affectedAgentRange struct {
-	agentID string
-	minHour time.Time
-	maxHour time.Time
-	minDay  time.Time
-	maxDay  time.Time
-}
-
 // The searched text of an erasure is personal data, and ClickHouse keeps the text of queries
 // and mutations in its logs and system tables. So it is sent as the data of the external table
 // needle, and mutations select the entries by the ids collected in erasure_ids.
@@ -331,18 +323,12 @@ func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where
 		return 0, nil
 	}
 
-	// Capture affected (agent_id, hour/day) ranges before deleting from logs.
-	ranges, err := r.affectedRanges(ctx, where, args)
-	if err != nil {
-		return 0, fmt.Errorf("find affected summary ranges: %w", err)
-	}
-
 	// Once the summaries are changed, detach from caller cancellation so a client disconnect
 	// cannot leave summary tables out of sync with logs. Each statement has its own time limit:
 	// with one for all of them, a large deletion would stop at the same place every time.
 	mutCtx := context.WithoutCancel(ctx)
 
-	if err := r.rebuildSummaryViews(mutCtx, ranges, where, args); err != nil {
+	if err := r.rebuildSummaryViews(mutCtx, where, args); err != nil {
 		return 0, fmt.Errorf("rebuild summary tables: %w", err)
 	}
 
@@ -392,112 +378,86 @@ func (r *clickhouseLogRepo) insertSelect(ctx context.Context, query string, args
 	return nil
 }
 
-func (r *clickhouseLogRepo) affectedRanges(ctx context.Context, where string, args []any) ([]affectedAgentRange, error) {
-	//nolint:gosec // G202: where is one of two constant conditions, values are arguments
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT agent_id,
-		        min(toStartOfHour(timestamp)),
-		        max(toStartOfHour(timestamp)),
-		        min(toDate(timestamp)),
-		        max(toDate(timestamp))
-		 FROM logs WHERE `+where+` GROUP BY agent_id`,
-		args...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []affectedAgentRange
-	for rows.Next() {
-		var ar affectedAgentRange
-		if err := rows.Scan(&ar.agentID, &ar.minHour, &ar.maxHour, &ar.minDay, &ar.maxDay); err != nil {
-			return nil, err
-		}
-		out = append(out, ar)
-	}
-	return out, rows.Err()
-}
-
-// rebuildSummaryViews recounts the summaries of ranges, leaving out the entries matching where.
-func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, ranges []affectedAgentRange, where string, args []any) error {
-	if len(ranges) == 0 {
-		return nil
-	}
+// rebuildSummaryViews recounts the affected buckets of each summary view in one
+// delete and one insert per view across all affected agents, leaving out entries matching where.
+func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, where string, args []any) error {
 	without := " AND NOT (" + where + ")"
+	doubleArgs := make([]any, 0, len(args)*2)
+	doubleArgs = append(doubleArgs, args...)
+	doubleArgs = append(doubleArgs, args...)
 
 	if _, quoted, err := innerTableName(ctx, r.db, "logs_hourly_errors_mv"); err != nil {
 		return err
 	} else if quoted != "" {
-		for _, ar := range ranges {
-			if err := r.mutate(ctx,
-				fmt.Sprintf("ALTER TABLE %s DELETE WHERE agent_id = ? AND hour >= ? AND hour <= ? SETTINGS mutations_sync = 1", quoted),
-				ar.agentID, ar.minHour, ar.maxHour,
-			); err != nil {
-				return fmt.Errorf("delete logs_hourly_errors_mv: %w", err)
-			}
-			if err := r.insertSelect(ctx,
-				fmt.Sprintf(`INSERT INTO %s
-					SELECT agent_id, type, level, toStartOfHour(timestamp) AS hour, count() AS count
-					FROM logs
-					WHERE agent_id = ? AND toStartOfHour(timestamp) >= ? AND toStartOfHour(timestamp) <= ?
-					  AND level IN ('error', 'fatal', 'warning')%s
-					GROUP BY agent_id, type, level, hour`, quoted, without),
-				append([]any{ar.agentID, ar.minHour, ar.maxHour}, args...)...,
-			); err != nil {
-				return fmt.Errorf("repopulate logs_hourly_errors_mv: %w", err)
-			}
+		if err := r.mutate(ctx,
+			fmt.Sprintf(`ALTER TABLE %s DELETE
+				WHERE (agent_id, hour) IN (SELECT DISTINCT agent_id, toStartOfHour(timestamp) FROM logs WHERE %s)
+				SETTINGS mutations_sync = 1`, quoted, where),
+			args...,
+		); err != nil {
+			return fmt.Errorf("delete logs_hourly_errors_mv: %w", err)
+		}
+		if err := r.insertSelect(ctx,
+			fmt.Sprintf(`INSERT INTO %s
+				SELECT agent_id, type, level, toStartOfHour(timestamp) AS hour, count() AS count
+				FROM logs
+				WHERE (agent_id, toStartOfHour(timestamp)) IN (SELECT DISTINCT agent_id, toStartOfHour(timestamp) FROM logs WHERE %s)
+				  AND level IN ('error', 'fatal', 'warning')%s
+				GROUP BY agent_id, type, level, hour`, quoted, where, without),
+			doubleArgs...,
+		); err != nil {
+			return fmt.Errorf("repopulate logs_hourly_errors_mv: %w", err)
 		}
 	}
 
 	if _, quoted, err := innerTableName(ctx, r.db, "logs_daily_volume_mv"); err != nil {
 		return err
 	} else if quoted != "" {
-		for _, ar := range ranges {
-			if err := r.mutate(ctx,
-				fmt.Sprintf("ALTER TABLE %s DELETE WHERE agent_id = ? AND day >= ? AND day <= ? SETTINGS mutations_sync = 1", quoted),
-				ar.agentID, ar.minDay, ar.maxDay,
-			); err != nil {
-				return fmt.Errorf("delete logs_daily_volume_mv: %w", err)
-			}
-			if err := r.insertSelect(ctx,
-				fmt.Sprintf(`INSERT INTO %s
-					SELECT agent_id, type, toDate(timestamp) AS day,
-					       count() AS total_count,
-					       countIf(level = 'error') AS error_count,
-					       countIf(level = 'fatal') AS fatal_count,
-					       countIf(level = 'warning') AS warning_count
-					FROM logs
-					WHERE agent_id = ? AND toDate(timestamp) >= ? AND toDate(timestamp) <= ?%s
-					GROUP BY agent_id, type, day`, quoted, without),
-				append([]any{ar.agentID, ar.minDay, ar.maxDay}, args...)...,
-			); err != nil {
-				return fmt.Errorf("repopulate logs_daily_volume_mv: %w", err)
-			}
+		if err := r.mutate(ctx,
+			fmt.Sprintf(`ALTER TABLE %s DELETE
+				WHERE (agent_id, day) IN (SELECT DISTINCT agent_id, toDate(timestamp) FROM logs WHERE %s)
+				SETTINGS mutations_sync = 1`, quoted, where),
+			args...,
+		); err != nil {
+			return fmt.Errorf("delete logs_daily_volume_mv: %w", err)
+		}
+		if err := r.insertSelect(ctx,
+			fmt.Sprintf(`INSERT INTO %s
+				SELECT agent_id, type, toDate(timestamp) AS day,
+				       count() AS total_count,
+				       countIf(level = 'error') AS error_count,
+				       countIf(level = 'fatal') AS fatal_count,
+				       countIf(level = 'warning') AS warning_count
+				FROM logs
+				WHERE (agent_id, toDate(timestamp)) IN (SELECT DISTINCT agent_id, toDate(timestamp) FROM logs WHERE %s)%s
+				GROUP BY agent_id, type, day`, quoted, where, without),
+			doubleArgs...,
+		); err != nil {
+			return fmt.Errorf("repopulate logs_daily_volume_mv: %w", err)
 		}
 	}
 
 	if _, quoted, err := innerTableName(ctx, r.db, "logs_http_stats_mv"); err != nil {
 		return err
 	} else if quoted != "" {
-		for _, ar := range ranges {
-			if err := r.mutate(ctx,
-				fmt.Sprintf("ALTER TABLE %s DELETE WHERE agent_id = ? AND hour >= ? AND hour <= ? SETTINGS mutations_sync = 1", quoted),
-				ar.agentID, ar.minHour, ar.maxHour,
-			); err != nil {
-				return fmt.Errorf("delete logs_http_stats_mv: %w", err)
-			}
-			if err := r.insertSelect(ctx,
-				fmt.Sprintf(`INSERT INTO %s
-					SELECT agent_id, toStartOfHour(timestamp) AS hour, http_status, count() AS count
-					FROM logs
-					WHERE agent_id = ? AND toStartOfHour(timestamp) >= ? AND toStartOfHour(timestamp) <= ?
-					  AND http_status > 0%s
-					GROUP BY agent_id, hour, http_status`, quoted, without),
-				append([]any{ar.agentID, ar.minHour, ar.maxHour}, args...)...,
-			); err != nil {
-				return fmt.Errorf("repopulate logs_http_stats_mv: %w", err)
-			}
+		if err := r.mutate(ctx,
+			fmt.Sprintf(`ALTER TABLE %s DELETE
+				WHERE (agent_id, hour) IN (SELECT DISTINCT agent_id, toStartOfHour(timestamp) FROM logs WHERE %s)
+				SETTINGS mutations_sync = 1`, quoted, where),
+			args...,
+		); err != nil {
+			return fmt.Errorf("delete logs_http_stats_mv: %w", err)
+		}
+		if err := r.insertSelect(ctx,
+			fmt.Sprintf(`INSERT INTO %s
+				SELECT agent_id, toStartOfHour(timestamp) AS hour, http_status, count() AS count
+				FROM logs
+				WHERE (agent_id, toStartOfHour(timestamp)) IN (SELECT DISTINCT agent_id, toStartOfHour(timestamp) FROM logs WHERE %s)
+				  AND http_status > 0%s
+				GROUP BY agent_id, hour, http_status`, quoted, where, without),
+			doubleArgs...,
+		); err != nil {
+			return fmt.Errorf("repopulate logs_http_stats_mv: %w", err)
 		}
 	}
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"regexp"
@@ -563,5 +564,69 @@ func TestDeleteByProjectText_RefusesWithoutMutationsGrant_Integration(t *testing
 	}
 	if got, err := s.Logs().GetByID(ctx, rowKeep.ID); err != nil || got == nil {
 		t.Fatalf("rowKeep should survive, got %v, %v", got, err)
+	}
+}
+
+func TestRebuildSummaryViews_SingleStatementPerView_Integration(t *testing.T) {
+	ctx := context.Background()
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Hour)
+	var records []*LogRecord
+	const numAgents = 5
+	for i := 0; i < numAgents; i++ {
+		agent := fmt.Sprintf("agent-%d", i)
+		// One matching entry to erase and one surviving entry per agent.
+		records = append(records,
+			&LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: agent, Timestamp: now, Level: "error", Type: "magento", Message: "erase-me", HTTPStatus: 500},
+			&LogRecord{ID: uuid.NewString(), ProjectID: "p", AgentID: agent, Timestamp: now, Level: "error", Type: "magento", Message: "keep-me", HTTPStatus: 500},
+		)
+	}
+	if err := s.Logs().InsertBatch(ctx, records); err != nil {
+		t.Fatal(err)
+	}
+
+	mustExec(t, s, "SYSTEM FLUSH LOGS")
+	var beforeStmts uint64
+	if err := s.db.QueryRowContext(ctx, `SELECT count() FROM system.query_log
+		WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+		  AND query_kind IN ('Alter', 'Insert') AND position(query, '.inner_id.') > 0`).Scan(&beforeStmts); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := s.Logs().DeleteByProjectText(ctx, "p", "erase-me")
+	if err != nil || deleted != numAgents {
+		t.Fatalf("DeleteByProjectText = %d, %v; want %d", deleted, err, numAgents)
+	}
+
+	mustExec(t, s, "SYSTEM FLUSH LOGS")
+	var afterStmts uint64
+	if err := s.db.QueryRowContext(ctx, `SELECT count() FROM system.query_log
+		WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+		  AND query_kind IN ('Alter', 'Insert') AND position(query, '.inner_id.') > 0`).Scan(&afterStmts); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3 summary views x (1 delete + 1 insert) = 6 statements regardless of agent count.
+	if got := afterStmts - beforeStmts; got != 6 {
+		t.Fatalf("summary rebuild ran %d statements for %d agents, want 6", got, numAgents)
+	}
+
+	// Verify each summary view matches the surviving 1 entry per agent.
+	for view, col := range map[string]string{
+		"logs_hourly_errors_mv": "count",
+		"logs_daily_volume_mv":  "total_count",
+		"logs_http_stats_mv":    "count",
+	} {
+		var total uint64
+		if err := s.db.QueryRowContext(ctx, "SELECT sum("+col+") FROM "+view).Scan(&total); err != nil {
+			t.Fatalf("query %s: %v", view, err)
+		}
+		if total != numAgents {
+			t.Errorf("%s total = %d, want %d", view, total, numAgents)
+		}
 	}
 }
