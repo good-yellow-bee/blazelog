@@ -283,17 +283,14 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		description = &trimmed
 	}
 
-	if err := h.storage.Projects().UpdateFields(ctx, id, name, description, time.Now()); err != nil {
+	project, err = h.storage.Projects().UpdateFields(ctx, id, name, description, time.Now())
+	if err != nil {
 		log.Printf("update project error: %v", err)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
 	}
-
-	// Answer with what is stored: another request may have changed the other field.
-	project, err = h.storage.Projects().GetByID(ctx, id)
-	if err != nil || project == nil {
-		log.Printf("update project error: read back: %v", err)
-		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+	if project == nil {
+		jsonError(w, http.StatusNotFound, errCodeNotFound, "project not found")
 		return
 	}
 

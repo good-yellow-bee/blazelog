@@ -126,7 +126,7 @@ func TestUserRepository_CRUD(t *testing.T) {
 	// Update
 	user.Username = "updated-user"
 	user.UpdatedAt = time.Now()
-	err = store.Users().Update(ctx, user)
+	_, err = store.Users().Update(ctx, user)
 	if err != nil {
 		t.Fatalf("update user: %v", err)
 	}

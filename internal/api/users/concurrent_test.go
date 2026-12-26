@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -41,7 +42,7 @@ func TestUsers_ConcurrentChanges(t *testing.T) {
 	setRole := func(role models.Role) func(*testing.T, *usersTestEnv, *models.User) {
 		return func(t *testing.T, env *usersTestEnv, u *models.User) {
 			u.Role = role
-			if err := env.store.Users().Update(context.Background(), u); err != nil {
+			if _, err := env.store.Users().Update(context.Background(), u); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -57,7 +58,7 @@ func TestUsers_ConcurrentChanges(t *testing.T) {
 	}
 	setEmail := func(t *testing.T, env *usersTestEnv, u *models.User) {
 		u.Email = "moved@test.com"
-		if err := env.store.Users().Update(context.Background(), u); err != nil {
+		if _, err := env.store.Users().Update(context.Background(), u); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -124,6 +125,10 @@ func TestUsers_ConcurrentChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if rec.Code == http.StatusOK && (!strings.Contains(rec.Body.String(), `"role":"`+string(tt.wantRole)+`"`) ||
+				!strings.Contains(rec.Body.String(), `"email":"`+tt.wantEmail+`"`)) {
+				t.Errorf("answer = %s, want %s and %s", rec.Body.String(), tt.wantRole, tt.wantEmail)
+			}
 			if got.Role != tt.wantRole || got.Email != tt.wantEmail {
 				t.Errorf("role, email = %s, %s; want %s, %s", got.Role, got.Email, tt.wantRole, tt.wantEmail)
 			}
@@ -131,5 +136,20 @@ func TestUsers_ConcurrentChanges(t *testing.T) {
 				t.Errorf("password is not %q", tt.wantPassword)
 			}
 		})
+	}
+}
+
+func TestUpdate_UserDeletedMeanwhileIsNotFound(t *testing.T) {
+	env := newUsersTestEnv(t)
+	admin := env.seedUser(t, "u-admin", "admin", "admin@test.com", "OldPassword123!", models.RoleAdmin)
+	target := env.seedUser(t, "u-target", "target", "target@test.com", "OldPassword123!", models.RoleViewer)
+	env.handler.storage = &hookedStorage{Storage: env.store, hook: func() {
+		if err := env.store.Users().Delete(context.Background(), target.ID); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	rec := env.do(http.MethodPut, "/users/u-target", admin.ID, admin.Username, admin.Role, `{"email":"new@test.com"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404; body: %s", rec.Code, rec.Body.String())
 	}
 }

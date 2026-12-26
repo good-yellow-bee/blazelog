@@ -109,7 +109,7 @@ blazelog parse auto /var/log/nginx/access.log
 blazelog parse magento /var/www/magento/var/log/system.log --limit 10 -o json
 ```
 
-`parse <format> <file>` reads one file and refuses more. Lines up to 16 MB are read, by `analyze` too, and as much of one multi-line entry: `parse` leaves out the rest, warns and sets the field `truncated`. `parse` refuses to write into the file it reads. Formats: `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, or `auto` to detect it from the first line.
+`parse <format> <file>` reads one file and refuses more. Lines up to 16 MB are read, by `analyze` too, and as much of one multi-line entry: `parse` leaves out the rest, warns and sets the field `truncated`. An empty file is not a failure. `parse` refuses to write into the file it reads. Formats: `nginx`, `nginx-access`, `nginx-error`, `apache`, `apache-access`, `apache-error`, `magento`, `prestashop`, `shopware`, `wordpress`, `woocommerce`, `php`, or `auto` to detect it from the first line.
 
 | Flag | Meaning |
 |------|---------|
@@ -134,7 +134,7 @@ Prints new lines until Ctrl+C.
 | `--alert-rules` | Check the lines against the rules of a file ([example](../configs/alerts.yaml)); needs `--parser` and a `--notify-*` flag |
 | `--notify-email`, `--notify-slack`, `--notify-teams` | Where matches are sent; need `--alert-rules`, see `blazelog tail --help` |
 
-Problems with a file are written to standard error. With `--follow=false` the command then exits with 1.
+Problems with a file are written to standard error. With `--follow=false` the command then exits with 1. One problem does not count when every argument names a file, without a wildcard: a directory that cannot be listed. The file in it is still read, and the command exits with 0.
 
 ### analyze
 
