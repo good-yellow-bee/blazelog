@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/storage"
@@ -18,6 +19,7 @@ import (
 type queryLogStorage struct {
 	mockLogStorage
 	mockLogRepo
+	more  bool
 	query func(*storage.LogFilter) []*storage.LogRecord
 	err   error
 }
@@ -28,7 +30,7 @@ func (m *queryLogStorage) Query(_ context.Context, filter *storage.LogFilter) (*
 	if m.err != nil {
 		return nil, m.err
 	}
-	return &storage.LogQueryResult{Entries: m.query(filter)}, nil
+	return &storage.LogQueryResult{HasMore: m.more, Entries: m.query(filter)}, nil
 }
 
 func logsRequest(ctx context.Context, path string) *http.Request {
@@ -81,7 +83,7 @@ func TestStreamLogs_SendsEachEntryOnce(t *testing.T) {
 	h := NewHandler(nil, store, nil, "csrf")
 
 	rec := httptest.NewRecorder()
-	h.StreamLogs(rec, logsRequest(ctx, "/logs/stream"))
+	serveStream(t, h.logStorage, rec, logsRequest(ctx, "/logs/stream"))
 
 	for _, id := range []string{"id-1", "id-2"} {
 		if got := strings.Count(rec.Body.String(), id); got != 1 {
@@ -121,7 +123,7 @@ func TestStreamLogs_StopsOnQueryTooLarge(t *testing.T) {
 
 	h := NewHandler(nil, &queryLogStorage{err: storage.ErrQueryTooLarge}, nil, "csrf")
 	rec := httptest.NewRecorder()
-	h.StreamLogs(rec, logsRequest(ctx, "/logs/stream"))
+	serveStream(t, h.logStorage, rec, logsRequest(ctx, "/logs/stream"))
 
 	if ctx.Err() != nil {
 		t.Fatal("stream did not stop on ErrQueryTooLarge")
@@ -227,4 +229,95 @@ func TestLogs_SayWhyTheStorageGivesNothing(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestStreamLogsSessionEnds(t *testing.T) {
+	for _, ttl := range []time.Duration{time.Hour, 1500 * time.Millisecond} {
+		synctest.Test(t, func(t *testing.T) {
+			sessions := session.NewStore(ttl)
+			defer sessions.Close()
+			sess, err := sessions.Create("u", "test", "admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			store := &queryLogStorage{query: func(*storage.LogFilter) []*storage.LogRecord {
+				calls++
+				if ttl == time.Hour {
+					sessions.Delete(sess.ID)
+				}
+				return nil
+			}}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, SessionContextKey, sess)
+			rec := httptest.NewRecorder()
+			(&Handler{logStorage: store, sessions: sessions}).StreamLogs(rec, httptest.NewRequestWithContext(ctx, "GET", "/logs/stream", nil))
+			if calls != 1 || !strings.Contains(rec.Body.String(), "unauthorized") {
+				t.Fatalf("ttl %s, calls %d, body %s", ttl, calls, rec.Body)
+			}
+		})
+	}
+}
+
+func TestStreamPageLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		calls := 0
+		store := &queryLogStorage{more: true}
+		store.query = func(f *storage.LogFilter) []*storage.LogRecord {
+			calls++
+			if calls > 6 {
+				t.Fatal("unbounded pages")
+			}
+			return []*storage.LogRecord{{ID: strings.Repeat("x", calls), Timestamp: time.Now()}}
+		}
+		rec := httptest.NewRecorder()
+		serveStream(t, store, rec, logsRequest(ctx, "/logs/stream"))
+		if calls != 5 || strings.Count(rec.Body.String(), "event: log") != 5 {
+			t.Fatalf("pages %d, body %s", calls, rec.Body)
+		}
+	})
+}
+
+func TestStreamReadFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		store := &queryLogStorage{err: errors.New("read failed")}
+		rec := httptest.NewRecorder()
+		serveStream(t, store, rec, logsRequest(ctx, "/logs/stream"))
+		if ctx.Err() != nil || !strings.Contains(rec.Body.String(), "event: close") {
+			t.Fatalf("stream did not close: %s", rec.Body)
+		}
+	})
+}
+
+type failedStreamWriter struct{ *httptest.ResponseRecorder }
+
+func (failedStreamWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+func TestStreamLogsWriteFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3500*time.Millisecond)
+		defer cancel()
+		calls := 0
+		store := &queryLogStorage{query: func(*storage.LogFilter) []*storage.LogRecord { calls++; return []*storage.LogRecord{{ID: "a"}} }}
+		serveStream(t, store, failedStreamWriter{httptest.NewRecorder()}, logsRequest(ctx, "/logs/stream"))
+		if calls != 1 {
+			t.Errorf("queries %d", calls)
+		}
+	})
+}
+
+func serveStream(t *testing.T, logs storage.LogStorage, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	sessions := session.NewStore(time.Hour)
+	defer sessions.Close()
+	sess, err := sessions.Create("u", "test", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(r.Context(), SessionContextKey, sess)
+	(&Handler{logStorage: logs, sessions: sessions}).StreamLogs(w, r.WithContext(ctx))
 }

@@ -26,7 +26,7 @@ import (
 )
 
 const maxFilterLength = 1000
-const maxStreamDuration = 30 * time.Minute
+const MaxStreamDuration = 30 * time.Minute
 
 func (h *Handler) ShowLogs(w http.ResponseWriter, r *http.Request) {
 	sess := GetSession(r)
@@ -685,111 +685,139 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 	lastHeartbeat := time.Now()
 
 	// Max stream duration timeout
-	streamTimeout := time.After(maxStreamDuration)
+	deadline := time.Now().Add(MaxStreamDuration)
+	streamTimeout := time.After(MaxStreamDuration)
 
+	const maxPagesPerTick = 5
+	failures := 0
+	pagesLeft := 0
 	for {
-		select {
-		case <-ctx.Done():
-			return
+		if pagesLeft == 0 {
+			select {
+			case <-ctx.Done():
+				return
 
-		case <-streamTimeout:
-			fmt.Fprintf(w, "event: timeout\ndata: {\"message\":\"stream max duration reached\"}\n\n")
+			case <-streamTimeout:
+			case <-ticker.C:
+				pagesLeft = maxPagesPerTick
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			fmt.Fprint(w, "event: timeout\ndata: {\"message\":\"stream max duration reached\"}\n\n")
 			flusher.Flush()
 			return
+		}
+		pagesLeft--
 
-		case <-ticker.C:
-			// Query new logs with refreshed account and project access
-			filter := *baseFilter
-			filter.StartTime = position.Timestamp
-			filter.After = &position
-			filter.EndTime = time.Now()
-			if h.storage != nil {
-				role := models.ParseRole(sess.Role)
-				if h.storage.Users() != nil {
-					user, userErr := h.storage.Users().GetByID(ctx, sess.UserID)
-					if userErr != nil {
-						if ctx.Err() != nil {
-							return
-						}
-						log.Printf("streaming logs user lookup error: %v", userErr)
-						fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"access_error\"}\n\n")
-						flusher.Flush()
-						return
-					}
-					if user == nil || user.Role != role || (user.TokenVersion > 0 && sess.TokenVersion != user.TokenVersion) {
-						fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"unauthorized\"}\n\n")
-						flusher.Flush()
-						return
-					}
-				}
-				access, accErr := middleware.GetProjectAccess(ctx, sess.UserID, role, h.storage)
-				if accErr != nil {
+		if _, ok := h.sessions.Get(sess.ID); !ok {
+			fmt.Fprint(w, "event: close\ndata: {\"reason\":\"unauthorized\"}\n\n")
+			flusher.Flush()
+			return
+		}
+		// Query new logs with refreshed account and project access
+		filter := *baseFilter
+		filter.StartTime = position.Timestamp
+		filter.After = &position
+		filter.EndTime = time.Now()
+		if h.storage != nil {
+			role := models.ParseRole(sess.Role)
+			if h.storage.Users() != nil {
+				user, userErr := h.storage.Users().GetByID(ctx, sess.UserID)
+				if userErr != nil {
 					if ctx.Err() != nil {
 						return
 					}
-					log.Printf("streaming logs project access error: %v", accErr)
+					log.Printf("streaming logs user lookup error: %v", userErr)
 					fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"access_error\"}\n\n")
 					flusher.Flush()
 					return
 				}
-				filter.ProjectID = ""
-				filter.ProjectIDs = nil
-				filter.IncludeUnassigned = false
-				if err := access.ApplyToLogFilter(&filter, projectID); err != nil {
-					fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"forbidden\"}\n\n")
+				if user == nil || user.Role != role || (user.TokenVersion > 0 && sess.TokenVersion != user.TokenVersion) {
+					fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"unauthorized\"}\n\n")
 					flusher.Flush()
 					return
 				}
 			}
-
-			result, err := h.logStorage.Logs().Query(ctx, &filter)
-			if err != nil {
+			access, accErr := middleware.GetProjectAccess(ctx, sess.UserID, role, h.storage)
+			if accErr != nil {
 				if ctx.Err() != nil {
 					return
 				}
-				log.Printf("streaming logs query error: %v", err)
-				if errors.Is(err, storage.ErrQueryTooLarge) {
-					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"query needs too much memory, choose a shorter time range\"}\n\n")
-					flusher.Flush()
+				log.Printf("streaming logs project access error: %v", accErr)
+				fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"access_error\"}\n\n")
+				flusher.Flush()
+				return
+			}
+			filter.ProjectID = ""
+			filter.ProjectIDs = nil
+			filter.IncludeUnassigned = false
+			if err := access.ApplyToLogFilter(&filter, projectID); err != nil {
+				fmt.Fprintf(w, "event: close\ndata: {\"reason\":\"forbidden\"}\n\n")
+				flusher.Flush()
+				return
+			}
+		}
+
+		result, err := h.logStorage.Logs().Query(ctx, &filter)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			pagesLeft = 0
+			failures++
+			log.Printf("streaming logs query error: %v", err)
+			if errors.Is(err, storage.ErrQueryTooLarge) {
+				fmt.Fprintf(w, "event: close\ndata: {\"message\":\"query needs too much memory, choose a shorter time range\"}\n\n")
+				flusher.Flush()
+				return
+			}
+			// The same filter would be refused again every second.
+			if errors.Is(err, storage.ErrFilter) {
+				fmt.Fprintf(w, "event: close\ndata: {\"message\":\"%s\"}\n\n", storage.ErrFilter)
+				flusher.Flush()
+				return
+			}
+			if failures >= 3 || !storage.Reachable(ctx, h.logStorage) {
+				if ctx.Err() != nil { // the ping was cut off, not refused
 					return
 				}
-				// The same filter would be refused again every second.
-				if errors.Is(err, storage.ErrFilter) {
-					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"%s\"}\n\n", storage.ErrFilter)
-					flusher.Flush()
-					return
-				}
-				if !storage.Reachable(ctx, h.logStorage) {
-					if ctx.Err() != nil { // the ping was cut off, not refused
-						return
-					}
-					fmt.Fprintf(w, "event: close\ndata: {\"message\":\"%s\"}\n\n", logStorageUnreachable)
-					flusher.Flush()
-					return
-				}
+				fmt.Fprintf(w, "event: close\ndata: {\"message\":\"%s\"}\n\n", logStorageUnreachable)
+				flusher.Flush()
+				return
+			}
+			continue
+		}
+
+		failures = 0
+		if !result.HasMore || len(result.Entries) == 0 {
+			pagesLeft = 0
+		}
+		// Send new logs
+		for _, entry := range result.Entries {
+			position = storage.LogPosition{Timestamp: entry.Timestamp, ID: entry.ID}
+
+			item := recordToLogItem(entry)
+			data, err := json.Marshal(item)
+			if err != nil {
+				log.Printf("streaming logs marshal error: %v", err)
 				continue
 			}
-
-			// Send new logs
-			for _, entry := range result.Entries {
-				position = storage.LogPosition{Timestamp: entry.Timestamp, ID: entry.ID}
-
-				item := recordToLogItem(entry)
-				data, err := json.Marshal(item)
-				if err != nil {
-					log.Printf("streaming logs marshal error: %v", err)
-					continue
-				}
-				fmt.Fprintf(w, "event: log\ndata: %s\n\n", data)
-				flusher.Flush()
+			if _, err := fmt.Fprintf(w, "event: log\ndata: %s\n\n", data); err != nil {
+				return
 			}
+			flusher.Flush()
+		}
 
-			// Heartbeat
-			if time.Since(lastHeartbeat) >= heartbeatInterval {
-				fmt.Fprintf(w, "event: heartbeat\ndata: {\"timestamp\":\"%s\"}\n\n", time.Now().Format(time.RFC3339))
-				flusher.Flush()
-				lastHeartbeat = time.Now()
+		// Heartbeat
+		if time.Since(lastHeartbeat) >= heartbeatInterval {
+			if _, err := fmt.Fprintf(w, "event: heartbeat\ndata: {\"timestamp\":\"%s\"}\n\n", time.Now().Format(time.RFC3339)); err != nil {
+				return
 			}
+			flusher.Flush()
+			lastHeartbeat = time.Now()
 		}
 	}
 }

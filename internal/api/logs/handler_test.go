@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/storage"
@@ -28,6 +29,7 @@ type mockLogRepository struct {
 	countError    error
 	statsError    error
 	lastFilter    *storage.LogFilter
+	more          bool
 	queryFunc     func(*storage.LogFilter) []*storage.LogRecord
 	lastAggFilter *storage.AggregationFilter
 	mu            sync.Mutex // protects lastAggFilter for concurrent Stats calls
@@ -43,7 +45,7 @@ func (m *mockLogRepository) Query(ctx context.Context, filter *storage.LogFilter
 		return nil, m.queryError
 	}
 	if m.queryFunc != nil {
-		return &storage.LogQueryResult{Entries: m.queryFunc(filter)}, nil
+		return &storage.LogQueryResult{HasMore: m.more, Entries: m.queryFunc(filter)}, nil
 	}
 	return &storage.LogQueryResult{
 		Entries: m.entries,
@@ -1260,4 +1262,40 @@ func TestQuery_LargePageWaitsForAPlace(t *testing.T) {
 	if code := query(); code != http.StatusGatewayTimeout || mockRepo.lastFilter != nil {
 		t.Errorf("status = %d, filter = %+v, want 504 and no query", code, mockRepo.lastFilter)
 	}
+}
+
+func TestStreamPageLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		calls := 0
+		store, repo := newMockLogStorage()
+		repo.more = true
+		repo.queryFunc = func(f *storage.LogFilter) []*storage.LogRecord {
+			calls++
+			if calls > 6 {
+				t.Fatal("unbounded pages")
+			}
+			return []*storage.LogRecord{{ID: strings.Repeat("x", calls), Timestamp: time.Now()}}
+		}
+		rec := httptest.NewRecorder()
+		NewHandlerWithStorageAndConfig(store, nil, HandlerConfig{StreamPollInterval: time.Second}).Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
+		if calls != 5 || strings.Count(rec.Body.String(), "event: log") != 5 {
+			t.Fatalf("pages %d, body %s", calls, rec.Body)
+		}
+	})
+}
+
+func TestStreamReadFailures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		store, repo := newMockLogStorage()
+		repo.queryError = errors.New("read failed")
+		rec := httptest.NewRecorder()
+		NewHandlerWithStorageAndConfig(store, nil, HandlerConfig{StreamPollInterval: time.Second}).Stream(rec, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/logs/stream", nil))
+		if ctx.Err() != nil || !strings.Contains(rec.Body.String(), "event: close") {
+			t.Fatalf("stream did not close: %s", rec.Body)
+		}
+	})
 }
