@@ -320,7 +320,8 @@ func showsOnly(text, allowed string) bool {
 		}
 	}
 	left := map[string]int{}
-	for _, word := range strings.FieldsFunc(allowed, notInWord) {
+	// A placeholder's word allows nothing.
+	for _, word := range strings.FieldsFunc(placeholders.Replace(allowed), notInWord) {
 		left[word]++
 	}
 	for _, word := range strings.FieldsFunc(placeholders.Replace(text), notInWord) {

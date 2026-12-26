@@ -202,3 +202,14 @@ func TestNamedValuesAreMaskedWithAutoDetection(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestAWordOfAPlaceholderAllowsNothing(t *testing.T) {
+	p, err := parser.NewCustomParser(&parser.CustomParserConfig{Name: "own", MessageField: "msg",
+		Pattern: `^(?P<msg>login password=(?P<password>\S+).*)$`}, &parser.Options{IncludeRaw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := masked(t, p, `login password="amber secret" ok`); strings.Contains(got, "amber") || strings.Contains(got, `secret\"`) {
+		t.Error(got)
+	}
+}

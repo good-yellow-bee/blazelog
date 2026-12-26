@@ -64,10 +64,10 @@ func (p *autoParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 			break
 		}
 	}
-	if reading == nil || !holdsSignIn(reading, first) {
+	if reading == nil || !holdsSignIn(reading, line) {
 		for _, member := range p.parsers {
 			// CanParse of a format does not say that it parses the line.
-			if m, ok := member.(SignInMasker); ok && member.CanParse(first) && holdsSignIn(m, first) {
+			if m, ok := member.(SignInMasker); ok && member.CanParse(first) && holdsSignIn(m, line) {
 				m.MaskSignIn(entry, line, with)
 				return
 			}

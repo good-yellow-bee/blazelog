@@ -447,7 +447,8 @@ func replaceSpans(line string, from, to int, spans []span) string {
 	return out.String()
 }
 
-// holdsSignIn reports whether line has a sign-in name where this format looks for it.
+// holdsSignIn reports whether line has a sign-in name where this format looks for it:
+// anywhere in a JSON record, else in the first line.
 func (p *CustomParser) holdsSignIn(line string) bool {
 	if p.config.JSONMode {
 		return reJSONSignIn.MatchString(line)
@@ -456,7 +457,8 @@ func (p *CustomParser) holdsSignIn(line string) bool {
 	if !ok {
 		return false
 	}
-	m := p.regex.FindStringSubmatch(line)
+	first, _, _ := strings.Cut(line, "\n")
+	m := p.regex.FindStringSubmatch(first)
 	return len(m) > 0 && isSignIn(m[group])
 }
 
