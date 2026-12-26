@@ -131,10 +131,15 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match) *Nam
 		message = append(message, inGroups...)
 		if len(groups) > 0 {
 			line := namedText{first, groups}
-			if p := jsonReader(entry, first, formats, hasJSON); p != nil {
-				found.fromJSON(line)
+			var places map[string]any
+			p := jsonReader(entry, first, formats, hasJSON)
+			if p != nil {
+				places = line.jsonPlaces()
+			}
+			if places != nil {
+				found.fromJSON(entry, places)
 				placed = true
-				if field, ok := found.fields[p.config.MessageField].(namedText); ok {
+				if field, ok := places[p.config.MessageField].(namedText); ok && field.text == entry.Message {
 					message = append(message, field.spans...)
 				}
 			} else {
@@ -215,24 +220,32 @@ func jsonReader(entry *models.LogEntry, first string, formats []match, hasJSON b
 }
 
 // fromJSON adds the fields of a JSON line, each by its place in it.
-func (v *NamedValues) fromJSON(line namedText) {
-	places, _ := (&jsonPlaces{json.NewDecoder(strings.NewReader(line.text)), line}).next().(map[string]any)
+func (v *NamedValues) fromJSON(entry *models.LogEntry, places map[string]any) {
 	for name, inner := range places {
-		if field, ok := inner.(namedText); ok {
-			v.addField(name, field.text, field.spans)
-		} else {
+		if field, ok := inner.(namedText); !ok {
 			v.setField(name, inner)
+		} else if entry.Fields[name] == field.text { // not the lines after the first
+			v.addField(name, field.text, field.spans)
 		}
 	}
 }
 
-type jsonPlaces struct {
+// jsonPlaces returns what to hide in the fields of a JSON line.
+func (t namedText) jsonPlaces() map[string]any {
+	// As the parser does.
+	from := len(t.text) - len(strings.TrimLeftFunc(t.text, unicode.IsSpace))
+	line := namedText{t.text[from:], clipSpans(t.spans, from, len(t.text))}
+	places, _ := (&jsonReading{json.NewDecoder(strings.NewReader(line.text)), line}).next().(map[string]any)
+	return places
+}
+
+type jsonReading struct {
 	*json.Decoder
 	line namedText
 }
 
 // next reads a value and returns what to hide in it, in the shape of NamedValues.fields.
-func (j *jsonPlaces) next() any {
+func (j *jsonReading) next() any {
 	from := int(j.InputOffset())
 	from += len(j.line.text[from:]) - len(strings.TrimLeft(j.line.text[from:], " \t\r\n:,"))
 	token, err := j.Token()

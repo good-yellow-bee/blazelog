@@ -280,6 +280,21 @@ func TestValuesOfNamedGroupsAreHiddenInEveryText(t *testing.T) {
 			},
 			`{"a@example.com":["violet"],"b@example.com":["x","y"]}`, `{"[email]":["[secret]"],"[email]":["x","y"]}`, "", nil,
 		},
+		"a JSON line after a space of another kind": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true, MessageField: "msg"},
+				{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+			},
+			"\u00a0{\"msg\":\"pin violet\"}", "\u00a0{\"msg\":\"pin [secret]\"}", "pin [secret]", map[string]string{"msg": "pin [secret]"},
+		},
+		"a trace in place of a JSON key": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true, MessageField: "stack_trace"},
+				{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+			},
+			`{"stack_trace":"pin a\u0000"}` + "\n\"remote_user\":\"jsmith\"", `{"stack_trace":"pin [secret]\u0000"}` + "\n\"remote_user\":\"[name]\"",
+			"pin [secret]", map[string]string{"stack_trace": `"remote_user":"[name]"`},
+		},
 		"a line that ends in the name": {
 			[]parser.CustomParserConfig{{JSONMode: true}},
 			`{"a":1,"remote_user":"jsmith`, `{"a":1,"remote_user":"[name]`, `{"a":1,"remote_user":"[name]`, nil,
