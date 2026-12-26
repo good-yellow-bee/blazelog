@@ -150,27 +150,53 @@ func (o *openEntry) hide(start string) {
 	}
 }
 
-// hideCrossed hides them in the texts of the masked entry. A text that shows words of one
-// in another form is hidden whole.
-func hideCrossed(entry *models.LogEntry, hidden []string) {
-	for _, start := range hidden {
-		words := strings.FieldsFunc(placeholders.Replace(start), notInWord)
-		hide := func(text string) string {
+// hideCrossed hides them in the texts of the masked entry, and reports whether it had to
+// cut one. A text that shows words of one in another form is hidden whole, and so is all
+// of an entry of a format that takes parts of words by their place.
+func hideCrossed(entry *models.LogEntry, hidden []string, placed bool, left int64) bool {
+	if len(hidden) == 0 {
+		return false
+	}
+	if placed {
+		entry.Raw, entry.Message, entry.Fields = privacy.Secret, privacy.Secret, map[string]any{}
+		return false
+	}
+	cut := false
+	hide := func(text string) string {
+		for _, start := range hidden {
+			words := strings.FieldsFunc(placeholders.Replace(start), notInWord)
 			text = strings.ReplaceAll(text, start, privacy.Secret)
 			if slices.ContainsFunc(strings.FieldsFunc(text, notInWord), func(word string) bool {
 				return slices.Contains(words, word)
 			}) {
 				return privacy.Secret
 			}
-			return text
 		}
-		entry.Raw, entry.Message = hide(entry.Raw), hide(entry.Message)
-		for key, value := range entry.Fields {
-			if text, ok := value.(string); ok {
-				entry.Fields[key] = hide(text)
+		if len(text) > MaxEntryBytes {
+			cut = true
+			text, _ = limitText(strings.TrimSuffix(text, cutMark(left)), left)
+		}
+		return text
+	}
+	var walk func(value any) any
+	walk = func(value any) any {
+		switch v := value.(type) {
+		case string:
+			return hide(v)
+		case map[string]any:
+			for key, item := range v {
+				v[key] = walk(item)
+			}
+		case []any:
+			for i, item := range v {
+				v[i] = walk(item)
 			}
 		}
+		return value
 	}
+	entry.Raw, entry.Message = hide(entry.Raw), hide(entry.Message)
+	walk(entry.Fields)
+	return cut
 }
 
 // add appends a line, as long as the entry has room.
@@ -252,7 +278,8 @@ func (j *joiner) entry(open *openEntry) joined {
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
 		keepHidden(j.masker, entry, before)
 	}
-	hideCrossed(entry, open.hidden)
+	_, placed := j.parser.(parser.SignInMasker)
+	wasCut = hideCrossed(entry, open.hidden, placed, left) || wasCut
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
 	entry.Position = &pos

@@ -58,6 +58,9 @@ func TestASignInNameCutAtTheEntryLimitIsMasked(t *testing.T) {
 	}{
 		"json": {parser.CustomParserConfig{JSONMode: true},
 			`{"pad":"` + pad(`{"pad":"","remote_user":"`) + `","remote_user":"jsmith","rest":"` + rest + `"}`},
+		"group inside a secret, name cut": {parser.CustomParserConfig{MessageField: "detail",
+			Pattern: `^(?P<password>(?P<detail>vio)let) x+(?: user=(?P<remote_user>\S+) end)?.*$`},
+			"violet " + pad("violet user=") + " user=jsmith end " + rest},
 		"name cut after a secret": {parser.CustomParserConfig{MessageField: "msg",
 			Pattern: `^(?P<msg>(?P<password>\S+) x+(?: user=(?P<remote_user>\S+) end)?.*)$`},
 			"violet " + pad("violet  user=") + " user=jsmith end " + rest},
@@ -75,7 +78,7 @@ func TestASignInNameCutAtTheEntryLimitIsMasked(t *testing.T) {
 		}
 		e := newJoiner(p, privacy.Default()).entry(&openEntry{lines: []string{test.line}}).entry
 		for _, text := range []string{e.Raw, e.Message} {
-			if strings.Contains(text, "jsm") || strings.Contains(text, "violet") {
+			if strings.Contains(text, "jsm") || strings.Contains(text, "violet") || text == "vio" {
 				t.Errorf("%s: the name is left: %.100q", name, text[strings.Index(text, "jsm")-20:])
 			}
 		}

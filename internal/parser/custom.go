@@ -380,9 +380,10 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 		spans = p.hiddenSpans(first, loc, with)
 	}
 	// A cut line may no longer show the pattern what it holds.
+	// A cut line may no longer show the pattern what it holds.
 	group, signIn := p.groupNames["remote_user"]
-	if line != entry.Raw && (len(spans) == 0 || signIn && loc[2*group] < 0) && p.maskCut(entry, line, with) {
-		return
+	if line != entry.Raw && (len(spans) == 0 || signIn && loc[2*group] < 0) {
+		spans = mergeSpans(append(spans, p.cutSpans(entry.Raw, line, with)...))
 	}
 	if len(spans) == 0 {
 		return
@@ -394,10 +395,10 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	}
 	// Other groups can hold a value too: a message around it, for example.
 	for name, i := range p.groupNames {
-		from, to := loc[2*i], loc[2*i+1]
-		if from < 0 {
+		if len(loc) == 0 || loc[2*i] < 0 {
 			continue
 		}
+		from, to := loc[2*i], loc[2*i+1]
 		masked := replaceSpans(first, from, to, spans)
 		if entry.Fields[name] == first[from:to] {
 			entry.Fields[name] = masked
@@ -408,40 +409,19 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	}
 }
 
-// maskCut masks a cut entry at the places found in the whole line, and reports whether
-// there are any.
-func (p *CustomParser) maskCut(entry *models.LogEntry, line, with string) bool {
+// cutSpans returns the places found in the whole line, as far as the cut entry keeps it.
+func (p *CustomParser) cutSpans(raw, line, with string) []span {
 	first, _, _ := strings.Cut(line, "\n")
 	loc := p.regex.FindStringSubmatchIndex(first)
-	end := strings.LastIndex(entry.Raw, CutMark)
+	end := strings.LastIndex(raw, CutMark)
 	if len(loc) == 0 || end < 0 {
-		return false
+		return nil
 	}
 	spans := p.hiddenSpans(first, loc, with)
-	if len(spans) == 0 {
-		return false
+	for i := range spans {
+		spans[i].from, spans[i].to = min(spans[i].from, end), min(spans[i].to, end)
 	}
-	body, mark := entry.Raw[:end], entry.Raw[end:]
-	rawFirst, _, _ := strings.Cut(entry.Raw, "\n")
-	rejected := entry.Message == rawFirst
-	entry.Raw = replaceSpans(body, 0, len(body), spans) + mark
-	// The texts parsed from the cut line hold the values, or their starts.
-	for _, s := range spans {
-		if s.from >= len(body) {
-			continue
-		}
-		value := body[s.from:min(s.to, len(body))]
-		entry.Message = strings.ReplaceAll(entry.Message, value, s.with)
-		for key, field := range entry.Fields {
-			if text, ok := field.(string); ok {
-				entry.Fields[key] = strings.ReplaceAll(text, value, s.with)
-			}
-		}
-	}
-	if rejected {
-		entry.Message, _, _ = strings.Cut(entry.Raw, "\n")
-	}
-	return true
+	return slices.DeleteFunc(spans, func(s span) bool { return s.from == s.to })
 }
 
 // span is a part of the first line and what stands for it.
@@ -465,13 +445,20 @@ func (p *CustomParser) hiddenSpans(line string, loc []int, with string) []span {
 			found = append(found, span{from, to, ph})
 		}
 	}
-	// Groups nest but do not cross: the outer of two comes first and covers the inner.
-	slices.SortFunc(found, func(a, b span) int { return cmp.Or(a.from-b.from, b.to-a.to, cmp.Compare(a.with, b.with)) })
-	kept := found[:0]
-	for _, s := range found {
-		if len(kept) == 0 || s.from >= kept[len(kept)-1].to {
-			kept = append(kept, s)
+	return mergeSpans(found)
+}
+
+// mergeSpans orders spans and joins those that overlap, under the name of the first.
+func mergeSpans(spans []span) []span {
+	// Of two that begin together the longer one comes first.
+	slices.SortFunc(spans, func(a, b span) int { return cmp.Or(a.from-b.from, b.to-a.to, cmp.Compare(a.with, b.with)) })
+	kept := spans[:0]
+	for _, s := range spans {
+		if n := len(kept); n > 0 && s.from < kept[n-1].to {
+			kept[n-1].to = max(kept[n-1].to, s.to)
+			continue
 		}
+		kept = append(kept, s)
 	}
 	return kept
 }

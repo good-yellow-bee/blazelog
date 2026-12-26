@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/parser"
 	"github.com/good-yellow-bee/blazelog/internal/privacy"
 	"github.com/good-yellow-bee/blazelog/internal/tailer"
@@ -71,6 +72,17 @@ func TestAPauseTakesNothingFromTheRestOfAnEntry(t *testing.T) {
 		t.Errorf("custom: %q", got)
 	}
 
+	part3, err := parser.NewCustomParser(&parser.CustomParserConfig{Name: "own", MessageField: "msg",
+		Pattern: `^(?P<msg>\w{3})\w+ done$`}, &parser.Options{IncludeRaw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range joinAll(t, part3, part("password=qua"), line("rtzowl done")) {
+		if strings.Contains(d.entry.Message, "rtz") {
+			t.Errorf("part of a word: %q", d.entry.Message)
+		}
+	}
+
 	const head = "[2026-12-26T10:00:00.000000+00:00] main.ERROR: boom [] []"
 	magento, ok := parser.New("magento", parser.DefaultParserOptions())
 	if !ok {
@@ -88,5 +100,19 @@ func TestAPauseTakesNothingFromTheRestOfAnEntry(t *testing.T) {
 	done := joinAll(t, auto, part("x password="), line(head), line("Stack trace:"), line("#0 a.php(1)"), line("#1 {main}"))
 	if len(done) != 2 {
 		t.Errorf("%d entries: %q", len(done), rawOf(done))
+	}
+}
+
+func TestWhatCrossesIsHiddenInNestedValuesAndWithinTheLimit(t *testing.T) {
+	entry := &models.LogEntry{Raw: strings.Repeat("x ", MaxEntryBytes/2), Fields: map[string]any{
+		"meta": map[string]any{"list": []any{"quartz-owl done"}},
+	}}
+	if !hideCrossed(entry, []string{"x "}, false, 0) || len(entry.Raw) > MaxEntryBytes {
+		t.Errorf("raw has %d bytes", len(entry.Raw))
+	}
+	hideCrossed(entry, []string{"quartz-owl"}, false, 0)
+	got := entry.Fields["meta"].(map[string]any)["list"].([]any)[0]
+	if got != "[secret] done" {
+		t.Errorf("nested value %q", got)
 	}
 }
