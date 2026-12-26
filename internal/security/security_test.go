@@ -139,6 +139,27 @@ func TestGenerateServerCert(t *testing.T) {
 	}
 }
 
+func TestFailedRenewalKeepsCertificateAndKeyTogether(t *testing.T) {
+	dir := t.TempDir()
+	if err := GenerateCA(dir, 1); err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(dir, "agent.crt")
+	if err := os.WriteFile(certPath, []byte("old certificate"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The key cannot be opened for writing.
+	if err := os.Mkdir(filepath.Join(dir, "agent.key"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := GenerateAgentCert(dir, "agent", dir, 1); err == nil {
+		t.Fatal("renewal succeeded")
+	}
+	if data, err := os.ReadFile(certPath); err != nil || string(data) != "old certificate" {
+		t.Errorf("certificate was changed: %q, %v", data, err)
+	}
+}
+
 func TestGenerateAgentCert(t *testing.T) {
 	tmpDir := t.TempDir()
 
