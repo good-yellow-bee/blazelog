@@ -27,9 +27,6 @@ const (
 	printRPersonalSuffix = `\]\s*=>\s*`
 	personalSuffix       = `(?:\]?\[\w*\])*\]?(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*`
 
-	// one name=value of an Authorization header; "==" is the padding of a credential
-	authParam = `[\w-]+[ \t]*=[ \t]*(?:\\?"[^"\\\r\n]*\\?"|[^\s,;="'<>\\][^\s,;"'<>\\]*)`
-
 	anyPersonalPattern = personalNamePattern + `|` + personalAddressPattern + `|` + personalPhonePattern + `|` + personalOrderPattern
 
 	upChars  = "A-ZÀ-ÖØ-ÞĄĆĘŁŃŚŹŻ"
@@ -65,10 +62,12 @@ var (
 
 	// 3b. An Authorization value with its scheme, whose credential may outlive rule 5
 	reAuthScheme = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?` +
-		`(?:basic|bearer|token|digest|oauth|api-?key|negotiate|ntlm|aws4-hmac-sha256|sharedkey|hmac|jwt|splunk|ssws|geniekey|hawk|signature)[ \t]`)
-	// The credential, quoted or not, or a list of name=value parameters
-	reAuthLeft = regexp.MustCompile(`(?i)(authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+)` +
-		`(` + authParam + `(?:[ \t]*,[ \t]*` + authParam + `)*|"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
+		`(?:basic|bearer|token|digest|oauth|api-?key|key|hoba|mutual|negotiate|ntlm|aws4-hmac-sha256|sharedkey|hmac|jwt|splunk|ssws|geniekey|hawk|signature)[ \t]`)
+	// What follows an Authorization scheme that rule 5 took for the value: a list of
+	// name=value parameters, or one credential
+	reAuthLeft = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+`)
+	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
+	reAuthOne  = regexp.MustCompile(`^(?:"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
 
 	// The rest of a URL query value behind an apostrophe, as in O'Keefe
 	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'+[\p{L}\p{N}][^&#\s"'<>]*)+`)
@@ -797,7 +796,7 @@ func maskSecretFields(text string, fields *keyed, late bool) string {
 			}
 		} else {
 			// For =, %3D, : — don't consume across newlines if value is empty on this line
-			if strings.Contains(prefix, "\n") && !(late && startsQuoted(rest)) {
+			if strings.Contains(prefix, "\n") && (!late || !startsQuoted(rest)) {
 				b.WriteString(text[cursor:end])
 				cursor = end
 				continue
@@ -929,13 +928,91 @@ func looksLikeNextArrowKey(rest string) bool {
 
 // maskAuthLeft replaces what follows the "[secret]" of an Authorization value.
 func maskAuthLeft(text string) string {
-	return reAuthLeft.ReplaceAllStringFunc(text, func(match string) string {
-		m := reAuthLeft.FindStringSubmatch(match)
-		if rePlaceholderExact.FindString(m[2]) == m[2] {
-			return match
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range reAuthLeft.FindAllStringIndex(text, -1) {
+		start := loc[1]
+		if start < cursor {
+			continue
 		}
-		return m[1] + Secret
-	})
+		rest := text[start:]
+		end := 0
+		if reAuthList.MatchString(rest) {
+			end = authListEnd(rest)
+		} else if one := reAuthOne.FindString(rest); rePlaceholderExact.FindString(one) != one {
+			end = len(one)
+		}
+		if end == 0 {
+			continue
+		}
+		b.WriteString(text[cursor:start])
+		b.WriteString(Secret)
+		cursor = start + end
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// authListEnd is the length of the parameters at the start of s: the rest of the line, or
+// up to the quote that closes a string around the header. A quote behind "=" opens a value,
+// which ends at the same quote with as many backslashes before it.
+func authListEnd(s string) int {
+	var last byte // the last byte that is no space or backslash
+	slashes := 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\r', '\n':
+			return i
+		case '\\':
+			if i+1 < len(s) && (s[i+1] == 'n' || s[i+1] == 'r') {
+				return i
+			}
+			slashes++
+			continue
+		case ' ', '\t':
+		case '"', '\'':
+			if last == '=' {
+				closing := closingQuote(s, i+1, c, slashes)
+				if closing < 0 {
+					return len(s[:i]) + lineEnd(s[i:])
+				}
+				i = closing
+			} else if i+1 == len(s) || strings.IndexByte(",}] \t\r\n", s[i+1]) >= 0 {
+				return i - slashes
+			}
+			last = c
+		default:
+			last = c
+		}
+		slashes = 0
+	}
+	return len(s)
+}
+
+// closingQuote finds quote from i on with slashes backslashes before it, or returns -1.
+func closingQuote(s string, i int, quote byte, slashes int) int {
+	run := 0
+	for ; i < len(s) && s[i] != '\n'; i++ {
+		if s[i] == quote && run == slashes {
+			return i
+		}
+		if s[i] == '\\' {
+			run++
+		} else {
+			run = 0
+		}
+	}
+	return -1
+}
+
+func lineEnd(s string) int {
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		return i
+	}
+	return len(s)
 }
 
 // --- Rule 7 & 8: Name before email & Emails ---
@@ -1322,7 +1399,7 @@ func maskPersonalFields(text string, late bool) string {
 		}
 
 		// A form value the query rule has masked is followed by the rest of a request line.
-		if late && strings.HasPrefix(text[end:], Query) {
+		if late && strings.HasPrefix(text[end:], Query+" HTTP/") {
 			b.WriteString(text[cursor:end])
 			cursor = end
 			continue
@@ -1379,7 +1456,7 @@ func isFormKey(text string, i int, key string) bool {
 // isFormSeparator reports what follows the key of a form field. "[phone]:" and "[phone] "
 // are how text goes on after a placeholder, and "==" is code.
 func isFormSeparator(s string) bool {
-	s = reFormIndexes.ReplaceAllString(s, "")
+	s = s[len(reFormIndexes.FindString(s)):]
 	if t := strings.TrimLeft(s, " \t"); strings.HasPrefix(t, "=") {
 		return !strings.HasPrefix(t, "==")
 	}
