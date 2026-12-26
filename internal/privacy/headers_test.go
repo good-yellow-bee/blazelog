@@ -29,6 +29,8 @@ func TestAuthorizationCredentialsAfterTheScheme(t *testing.T) {
 		`{"message":"Authorization: ApiKey \"VioletBird\""}`:                           `{"message":"Authorization: [secret] [secret]"}`,
 		"Authorization: ApiKey 'VioletBird":                                            "Authorization: [secret] [secret]",
 		`Authorization: ApiKey "Violet\"Bird"`:                                         "Authorization: [secret] [secret]",
+		"Authorization: ApiKey 'Violet\\'Bird'":                                        "Authorization: [secret] [secret]",
+		`{"message":"Authorization: ApiKey \\"Violet\\\\\\"Bird\\""}`:                  `{"message":"Authorization: [secret] [secret]"}`,
 		"Authorization: failed for user":                                               "Authorization: [secret] for user",
 		"Authorization: Basic authentication":                                          "Authorization: [secret] [token]",
 	})

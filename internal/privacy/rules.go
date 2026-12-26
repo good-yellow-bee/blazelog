@@ -67,9 +67,7 @@ var (
 	// name=value parameters, or one credential
 	reAuthLeft = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+`)
 	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
-	// One credential: quoted, quoted with escaped quotes, or bare, also behind a quote never closed
-	reAuthOne = regexp.MustCompile(`^(?:"(?:\\.|[^"\\\r\n])+"|"[^"\r\n]+"|'[^'\r\n]+'|` +
-		`\\+"[^"\r\n]+?\\+"|\\+'[^'\r\n]+?\\+'|(?:\\*["'])?[^\s,;"'<>\\]+)`)
+	reAuthOne  = regexp.MustCompile(`^[^\s,;"'<>\\]+`) // one credential without quotes
 
 	// What every form field of the later personal pass holds; that search is not cheap.
 	reFormLabel = regexp.MustCompile(`(?i)[\w\]]\[(?:address|phone|order)\]`)
@@ -933,8 +931,8 @@ func maskAuthLeft(text string) string {
 		end := 0
 		if reAuthList.MatchString(rest) {
 			end = authListEnd(rest)
-		} else if one := reAuthOne.FindString(rest); rePlaceholderExact.FindString(one) != one {
-			end = len(one)
+		} else {
+			end = authCredential(rest)
 		}
 		if end == 0 {
 			continue
@@ -948,6 +946,26 @@ func maskAuthLeft(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// authCredential is the length of the one credential at the start of s, or 0.
+func authCredential(s string) int {
+	slashes := len(s) - len(strings.TrimLeft(s, `\`))
+	if slashes == len(s) || s[slashes] != '"' && s[slashes] != '\'' {
+		if one := reAuthOne.FindString(s); rePlaceholderExact.FindString(one) != one {
+			return len(one)
+		}
+		return 0
+	}
+	// The closing quote has as many backslashes before it as the opening one.
+	value := slashes + 1
+	switch i := closingQuote(s, value, s[slashes], slashes); {
+	case i > value+slashes:
+		return i + 1
+	case i < 0 && value < len(s) && isWordByte(s[value]):
+		return lineEnd(s) // never closed
+	}
+	return 0
 }
 
 // authListEnd is the length of the parameters at the start of s: the rest of the line, or
