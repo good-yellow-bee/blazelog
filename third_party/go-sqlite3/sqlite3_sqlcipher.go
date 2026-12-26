@@ -67,7 +67,7 @@ static int _sqlcipher_read_file_header(const char *path, void *buf, int nBuf, in
 		return SQLITE_NOMEM;
 	}
 	rc = vfs->xFullPathname(vfs, path, maxPath, fullPath);
-	if (rc != SQLITE_OK) {
+	if (rc != SQLITE_OK && rc != SQLITE_OK_SYMLINK) {
 		free(fullPath);
 		return rc;
 	}

@@ -645,6 +645,27 @@ func TestSQLCipher_SanitizeKeyErrorAndSpecialPaths(t *testing.T) {
 		t.Fatalf("open special path: %v", err)
 	}
 	_ = reopen.Close()
+
+	// Database located inside a symlinked parent directory (e.g., macOS /var -> /private/var)
+	// must work (xFullPathname returns SQLITE_OK_SYMLINK).
+	realParent := filepath.Join(t.TempDir(), "realparent")
+	if err := os.MkdirAll(realParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := filepath.Join(t.TempDir(), "linkparent")
+	if err := os.Symlink(realParent, linkParent); err == nil {
+		symDirDB := filepath.Join(linkParent, "symparent.db")
+		s := NewSQLiteStorage(symDirDB, []byte("synthetic-master-key-32-bytes!!!"), secret)
+		if err := s.Init(); err != nil {
+			t.Fatalf("init under symlinked parent dir: %v", err)
+		}
+		_ = s.Close()
+		s2 := NewSQLiteStorage(symDirDB, []byte("synthetic-master-key-32-bytes!!!"), secret)
+		if err := s2.Open(); err != nil {
+			t.Fatalf("open under symlinked parent dir: %v", err)
+		}
+		_ = s2.Close()
+	}
 }
 
 func TestSQLCipher_KeySetBeforeFirstRead(t *testing.T) {
