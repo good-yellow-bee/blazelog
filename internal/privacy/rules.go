@@ -512,11 +512,12 @@ func scanQuotedString(text string, start int) int {
 // escaped twice: three backslashes before it, not one.
 func scanSecretString(text string, start int) int {
 	end := scanQuotedString(text, start)
-	for end >= 0 && text[start] == '\\' && isInnerQuote(text[:end]) {
+	for end >= 0 && end < len(text) && text[start] == '\\' && isInnerQuote(text[:end]) {
 		from := end - 2 // the quote and its backslash, read as an opening one
-		if end = scanQuotedString(text, from); end >= 0 {
-			start = from
+		if end = scanQuotedString(text, from); end < 0 {
+			return len(text) // cut off behind that quote: all the rest is the value
 		}
+		start = from
 	}
 	return end
 }
