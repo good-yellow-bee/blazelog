@@ -410,3 +410,34 @@ func TestLogBuffer_LegacyEntriesBypassByteBudget(t *testing.T) {
 		t.Fatalf("pendingBytes after close = %d, want 0", leftBytes)
 	}
 }
+
+func TestLogBuffer_ByteBudgetCountsDeeplyNestedFields(t *testing.T) {
+	repo := &fakeRepo{gate: make(chan struct{})}
+	b := NewLogBuffer(repo, &LogBufferConfig{BatchSize: 100, FlushInterval: time.Hour, MaxSize: 1000})
+	b.mu.Lock()
+	b.maxBytes = 16 << 10
+	b.flushBytes = 100 << 10
+	b.mu.Unlock()
+
+	nested := func(id string) []*LogRecord {
+		var leaf any = strings.Repeat("z", 10<<10)
+		for i := 0; i < 12; i++ {
+			leaf = map[string]any{"nested": leaf}
+		}
+		return []*LogRecord{{ID: id, Fields: map[string]any{"root": leaf}}}
+	}
+
+	first := b.AddBatch(nested("1"))
+	pendingResult(t, first)
+	if err := result(t, b.AddBatch(nested("2"))); !errors.Is(err, ErrBufferFull) {
+		t.Fatalf("second deeply nested batch = %v, want ErrBufferFull", err)
+	}
+
+	close(repo.gate)
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := result(t, first); err != nil {
+		t.Fatalf("first batch failed: %v", err)
+	}
+}
