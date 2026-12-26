@@ -1,0 +1,1312 @@
+{
+"for,json,0": [
+"field user: alice",
+"raw: alice"
+],
+"for,json,1": [
+"field user: alice",
+"raw: alice"
+],
+"for,json,2": [
+"field user: alice",
+"raw: alice"
+],
+"for,json,3": [
+"field pin: violet",
+"field user: alice",
+"raw: alice",
+"raw: violet"
+],
+"for,json,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"for,json,5": [
+"message: violet",
+"raw: violet"
+],
+"for,json,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"for,json,7": [
+"raw: jsmith"
+],
+"for,json,8": [
+"field stack_trace: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"for,json2,0": [
+"field user: alice",
+"message: jsmith",
+"raw: alice"
+],
+"for,json2,1": [
+"field user: alice",
+"raw: alice"
+],
+"for,json2,2": [
+"field user: alice",
+"raw: alice"
+],
+"for,json2,3": [
+"field pin: violet",
+"field user: alice",
+"message: jsmith",
+"raw: alice",
+"raw: violet"
+],
+"for,json2,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"for,json2,5": [
+"message: violet",
+"raw: violet"
+],
+"for,json2,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"for,json2,7": [
+"raw: jsmith"
+],
+"for,json2,8": [
+"field stack_trace: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"for,login,0": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"for,login,1": [
+"message: alice",
+"raw: alice"
+],
+"for,login,2": [
+"message: alice",
+"raw: alice"
+],
+"for,login,3": [
+"message: alice",
+"message: jsmith",
+"message: violet",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"for,login,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"for,login,5": [
+"field stack_trace: jsmith",
+"message: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"for,login,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"for,login,7": [
+"raw: jsmith"
+],
+"for,login,8": [
+"field stack_trace: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"for,pin,0": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"for,pin,1": [
+"message: alice",
+"raw: alice"
+],
+"for,pin,2": [
+"message: alice",
+"raw: alice"
+],
+"for,pin,3": [
+"field password: violet",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"for,pin,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"for,pin,5": [
+"field password: violet",
+"field stack_trace: jsmith",
+"raw: jsmith",
+"raw: violet"
+],
+"for,pin,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"for,pin,7": [
+"raw: jsmith"
+],
+"for,pin,8": [
+"field stack_trace: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"for,user,0": [
+"raw: jsmith"
+],
+"for,user,1": [],
+"for,user,2": [],
+"for,user,3": [
+"raw: jsmith",
+"raw: violet"
+],
+"for,user,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"for,user,5": [
+"field stack_trace: jsmith",
+"message: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"for,user,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"for,user,7": [
+"raw: jsmith"
+],
+"for,user,8": [
+"field stack_trace: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"json,for,0": [
+"field user: alice",
+"raw: alice"
+],
+"json,for,1": [
+"field user: alice",
+"raw: alice"
+],
+"json,for,2": [
+"field user: alice",
+"raw: alice"
+],
+"json,for,3": [
+"field pin: violet",
+"field user: alice",
+"raw: alice",
+"raw: violet"
+],
+"json,for,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json,for,5": [
+"message: violet",
+"raw: violet"
+],
+"json,for,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"json,for,7": [
+"raw: jsmith"
+],
+"json,for,8": [
+"field stack_trace: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"json,json2,0": [
+"field user: alice",
+"raw: alice"
+],
+"json,json2,1": [
+"field user: alice",
+"raw: alice"
+],
+"json,json2,2": [
+"field user: alice",
+"raw: alice"
+],
+"json,json2,3": [
+"field pin: violet",
+"field user: alice",
+"raw: alice",
+"raw: violet"
+],
+"json,json2,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json,json2,5": [
+"message: violet",
+"raw: violet"
+],
+"json,json2,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"json,json2,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"json,json2,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"json,login,0": [
+"field user: alice",
+"raw: alice"
+],
+"json,login,1": [
+"field user: alice",
+"raw: alice"
+],
+"json,login,2": [
+"field user: alice",
+"raw: alice"
+],
+"json,login,3": [
+"field pin: violet",
+"field user: alice",
+"raw: alice",
+"raw: violet"
+],
+"json,login,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json,login,5": [
+"message: violet",
+"raw: violet"
+],
+"json,login,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"json,login,7": [
+"field rest: alice",
+"message: alice",
+"raw: alice"
+],
+"json,login,8": [
+"field rest: alice",
+"field stack_trace: violet",
+"message: alice",
+"raw: alice",
+"raw: violet"
+],
+"json,pin,0": [
+"field user: alice",
+"raw: alice"
+],
+"json,pin,1": [
+"field user: alice",
+"raw: alice"
+],
+"json,pin,2": [
+"field user: alice",
+"raw: alice"
+],
+"json,pin,3": [
+"field pin: violet",
+"field user: alice",
+"raw: alice",
+"raw: violet"
+],
+"json,pin,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json,pin,5": [
+"field password: violet",
+"raw: violet"
+],
+"json,pin,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"json,pin,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"json,pin,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"json,user,0": [
+"field user: alice",
+"raw: alice"
+],
+"json,user,1": [
+"field user: alice"
+],
+"json,user,2": [
+"field user: alice"
+],
+"json,user,3": [
+"field pin: violet",
+"field user: alice",
+"raw: alice",
+"raw: violet"
+],
+"json,user,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json,user,5": [
+"message: violet",
+"raw: violet"
+],
+"json,user,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"json,user,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"json,user,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"json2,for,0": [
+"field user: alice",
+"message: jsmith",
+"raw: alice"
+],
+"json2,for,1": [
+"field user: alice",
+"raw: alice"
+],
+"json2,for,2": [
+"field user: alice",
+"raw: alice"
+],
+"json2,for,3": [
+"field pin: violet",
+"field user: alice",
+"message: jsmith",
+"raw: alice",
+"raw: violet"
+],
+"json2,for,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json2,for,5": [
+"message: violet",
+"raw: violet"
+],
+"json2,for,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"json2,for,7": [
+"raw: jsmith"
+],
+"json2,for,8": [
+"field stack_trace: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"json2,json,0": [
+"field user: alice",
+"message: jsmith",
+"raw: alice"
+],
+"json2,json,1": [
+"field user: alice",
+"raw: alice"
+],
+"json2,json,2": [
+"field user: alice",
+"raw: alice"
+],
+"json2,json,3": [
+"field pin: violet",
+"field user: alice",
+"message: jsmith",
+"raw: alice",
+"raw: violet"
+],
+"json2,json,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json2,json,5": [
+"message: violet",
+"raw: violet"
+],
+"json2,json,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"json2,json,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"json2,json,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"json2,login,0": [
+"field user: alice",
+"message: jsmith",
+"raw: alice"
+],
+"json2,login,1": [
+"field user: alice",
+"raw: alice"
+],
+"json2,login,2": [
+"field user: alice",
+"raw: alice"
+],
+"json2,login,3": [
+"field pin: violet",
+"field user: alice",
+"message: jsmith",
+"raw: alice",
+"raw: violet"
+],
+"json2,login,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json2,login,5": [
+"message: violet",
+"raw: violet"
+],
+"json2,login,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"json2,login,7": [
+"field rest: alice",
+"message: alice",
+"raw: alice"
+],
+"json2,login,8": [
+"field rest: alice",
+"field stack_trace: violet",
+"message: alice",
+"raw: alice",
+"raw: violet"
+],
+"json2,pin,0": [
+"field user: alice",
+"message: jsmith",
+"raw: alice"
+],
+"json2,pin,1": [
+"field user: alice",
+"raw: alice"
+],
+"json2,pin,2": [
+"field user: alice",
+"raw: alice"
+],
+"json2,pin,3": [
+"field pin: violet",
+"field user: alice",
+"message: jsmith",
+"raw: alice",
+"raw: violet"
+],
+"json2,pin,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json2,pin,5": [
+"field password: violet",
+"raw: violet"
+],
+"json2,pin,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"json2,pin,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"json2,pin,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"json2,user,0": [
+"field user: alice",
+"message: jsmith",
+"raw: alice"
+],
+"json2,user,1": [
+"field user: alice"
+],
+"json2,user,2": [
+"field user: alice"
+],
+"json2,user,3": [
+"field pin: violet",
+"field user: alice",
+"message: jsmith",
+"raw: alice",
+"raw: violet"
+],
+"json2,user,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"json2,user,5": [
+"message: violet",
+"raw: violet"
+],
+"json2,user,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"json2,user,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"json2,user,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"login,for,0": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"login,for,1": [
+"message: alice",
+"raw: alice"
+],
+"login,for,2": [
+"message: alice",
+"raw: alice"
+],
+"login,for,3": [
+"message: alice",
+"message: jsmith",
+"message: violet",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"login,for,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"login,for,5": [
+"field stack_trace: jsmith",
+"message: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"login,for,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"login,for,7": [
+"field rest: alice",
+"message: alice",
+"raw: alice"
+],
+"login,for,8": [
+"field rest: alice",
+"field stack_trace: violet",
+"message: alice",
+"raw: alice",
+"raw: violet"
+],
+"login,json,0": [
+"field user: alice",
+"raw: alice"
+],
+"login,json,1": [
+"field user: alice",
+"raw: alice"
+],
+"login,json,2": [
+"field user: alice",
+"raw: alice"
+],
+"login,json,3": [
+"field pin: violet",
+"field user: alice",
+"raw: alice",
+"raw: violet"
+],
+"login,json,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"login,json,5": [
+"message: violet",
+"raw: violet"
+],
+"login,json,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"login,json,7": [
+"field rest: alice",
+"message: alice",
+"raw: alice"
+],
+"login,json,8": [
+"field rest: alice",
+"field stack_trace: violet",
+"message: alice",
+"raw: alice",
+"raw: violet"
+],
+"login,json2,0": [
+"field user: alice",
+"message: jsmith",
+"raw: alice"
+],
+"login,json2,1": [
+"field user: alice",
+"raw: alice"
+],
+"login,json2,2": [
+"field user: alice",
+"raw: alice"
+],
+"login,json2,3": [
+"field pin: violet",
+"field user: alice",
+"message: jsmith",
+"raw: alice",
+"raw: violet"
+],
+"login,json2,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"login,json2,5": [
+"message: violet",
+"raw: violet"
+],
+"login,json2,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"login,json2,7": [
+"field rest: alice",
+"message: alice",
+"raw: alice"
+],
+"login,json2,8": [
+"field rest: alice",
+"field stack_trace: violet",
+"message: alice",
+"raw: alice",
+"raw: violet"
+],
+"login,pin,0": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"login,pin,1": [
+"message: alice",
+"raw: alice"
+],
+"login,pin,2": [
+"message: alice",
+"raw: alice"
+],
+"login,pin,3": [
+"field password: violet",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"login,pin,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"login,pin,5": [
+"field password: violet",
+"field stack_trace: jsmith",
+"raw: jsmith",
+"raw: violet"
+],
+"login,pin,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"login,pin,7": [
+"field rest: alice",
+"message: alice",
+"raw: alice"
+],
+"login,pin,8": [
+"field rest: alice",
+"field stack_trace: violet",
+"message: alice",
+"raw: alice",
+"raw: violet"
+],
+"login,user,0": [
+"raw: jsmith"
+],
+"login,user,1": [],
+"login,user,2": [],
+"login,user,3": [
+"raw: jsmith",
+"raw: violet"
+],
+"login,user,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"login,user,5": [
+"field stack_trace: jsmith",
+"message: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"login,user,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"login,user,7": [
+"field rest: alice",
+"message: alice",
+"raw: alice"
+],
+"login,user,8": [
+"field rest: alice",
+"field stack_trace: violet",
+"message: alice",
+"raw: alice",
+"raw: violet"
+],
+"pin,for,0": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"pin,for,1": [
+"message: alice",
+"raw: alice"
+],
+"pin,for,2": [
+"message: alice",
+"raw: alice"
+],
+"pin,for,3": [
+"field password: violet",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"pin,for,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"pin,for,5": [
+"field password: violet",
+"field stack_trace: jsmith",
+"raw: jsmith",
+"raw: violet"
+],
+"pin,for,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"pin,for,7": [
+"raw: jsmith"
+],
+"pin,for,8": [
+"field stack_trace: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"pin,json,0": [
+"field user: alice",
+"raw: alice"
+],
+"pin,json,1": [
+"field user: alice",
+"raw: alice"
+],
+"pin,json,2": [
+"field user: alice",
+"raw: alice"
+],
+"pin,json,3": [
+"field password: violet",
+"raw: alice",
+"raw: violet"
+],
+"pin,json,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"pin,json,5": [
+"field password: violet",
+"raw: violet"
+],
+"pin,json,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"pin,json,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"pin,json,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"pin,json2,0": [
+"field user: alice",
+"message: jsmith",
+"raw: alice"
+],
+"pin,json2,1": [
+"field user: alice",
+"raw: alice"
+],
+"pin,json2,2": [
+"field user: alice",
+"raw: alice"
+],
+"pin,json2,3": [
+"field password: violet",
+"raw: alice",
+"raw: violet"
+],
+"pin,json2,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"pin,json2,5": [
+"field password: violet",
+"raw: violet"
+],
+"pin,json2,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"pin,json2,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"pin,json2,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"pin,login,0": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"pin,login,1": [
+"message: alice",
+"raw: alice"
+],
+"pin,login,2": [
+"message: alice",
+"raw: alice"
+],
+"pin,login,3": [
+"field password: violet",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"pin,login,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"pin,login,5": [
+"field password: violet",
+"field stack_trace: jsmith",
+"raw: jsmith",
+"raw: violet"
+],
+"pin,login,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"pin,login,7": [
+"field rest: alice",
+"message: alice",
+"raw: alice"
+],
+"pin,login,8": [
+"field rest: alice",
+"field stack_trace: violet",
+"message: alice",
+"raw: alice",
+"raw: violet"
+],
+"pin,user,0": [
+"raw: jsmith"
+],
+"pin,user,1": [],
+"pin,user,2": [],
+"pin,user,3": [
+"field password: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"pin,user,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"pin,user,5": [
+"field password: violet",
+"field stack_trace: jsmith",
+"raw: jsmith",
+"raw: violet"
+],
+"pin,user,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"pin,user,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"pin,user,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"user,for,0": [
+"raw: jsmith"
+],
+"user,for,1": [],
+"user,for,2": [],
+"user,for,3": [
+"raw: jsmith",
+"raw: violet"
+],
+"user,for,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"user,for,5": [
+"field stack_trace: jsmith",
+"message: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"user,for,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"user,for,7": [
+"raw: jsmith"
+],
+"user,for,8": [
+"field stack_trace: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"user,json,0": [
+"raw: jsmith"
+],
+"user,json,1": [],
+"user,json,2": [],
+"user,json,3": [
+"raw: jsmith",
+"raw: violet"
+],
+"user,json,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"user,json,5": [
+"message: violet",
+"raw: violet"
+],
+"user,json,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"user,json,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"user,json,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"user,json2,0": [
+"raw: jsmith"
+],
+"user,json2,1": [],
+"user,json2,2": [],
+"user,json2,3": [
+"raw: jsmith",
+"raw: violet"
+],
+"user,json2,4": [
+"field stack_trace: alice",
+"raw: alice"
+],
+"user,json2,5": [
+"message: violet",
+"raw: violet"
+],
+"user,json2,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"user,json2,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"user,json2,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+],
+"user,login,0": [
+"raw: jsmith"
+],
+"user,login,1": [],
+"user,login,2": [],
+"user,login,3": [
+"raw: jsmith",
+"raw: violet"
+],
+"user,login,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"user,login,5": [
+"field stack_trace: jsmith",
+"message: violet",
+"raw: jsmith",
+"raw: violet"
+],
+"user,login,6": [
+"field stack_trace: alice",
+"message: violet",
+"raw: alice",
+"raw: violet"
+],
+"user,login,7": [
+"field rest: alice",
+"message: alice",
+"raw: alice"
+],
+"user,login,8": [
+"field rest: alice",
+"field stack_trace: violet",
+"message: alice",
+"raw: alice",
+"raw: violet"
+],
+"user,pin,0": [
+"raw: jsmith"
+],
+"user,pin,1": [],
+"user,pin,2": [],
+"user,pin,3": [
+"raw: jsmith",
+"raw: violet"
+],
+"user,pin,4": [
+"field stack_trace: alice",
+"field stack_trace: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"user,pin,5": [
+"field password: violet",
+"field stack_trace: jsmith",
+"raw: jsmith",
+"raw: violet"
+],
+"user,pin,6": [
+"field password: violet",
+"field stack_trace: alice",
+"raw: alice",
+"raw: violet"
+],
+"user,pin,7": [
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith"
+],
+"user,pin,8": [
+"field stack_trace: violet",
+"message: alice",
+"message: jsmith",
+"raw: alice",
+"raw: jsmith",
+"raw: violet"
+]
+}

@@ -332,61 +332,87 @@ func isSignIn(user string) bool { return user != "" && user != "-" && user != `"
 // MaskSignIn replaces the text of the remote_user group or JSON key, and of the other
 // groups that are masked by their name.
 func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
-	if p.config.JSONMode {
-		mask := func(text string) string {
-			return reJSONSignIn.ReplaceAllStringFunc(text, func(pair string) string {
-				m := reJSONSignIn.FindStringSubmatch(pair)
-				if !isSignIn(m[2]) && m[3] == "" {
-					return pair
+	maskSignIns(entry, line, with, []*CustomParser{p})
+}
+
+// maskSignIns hides what any of the formats names. Every place is found in line before
+// one of them is replaced, so no format changes what another one finds.
+func maskSignIns(entry *models.LogEntry, line, with string, formats []*CustomParser) {
+	first, rest, _ := strings.Cut(line, "\n")
+	var found []span
+	locs := make([][]int, len(formats))
+	// The message fields whose value the message was taken from.
+	var fromKeys []string
+	message := entry.Message
+	for i, p := range formats {
+		if p.config.JSONMode {
+			for _, m := range reJSONSignIn.FindAllStringSubmatchIndex(line, -1) {
+				if m[6] >= 0 || isSignIn(line[m[4]:m[5]]) {
+					found = append(found, span{m[3], m[1], `"` + with + `"`})
 				}
-				return m[1] + `"` + with + `"`
-			})
-		}
-		message := entry.Message
-		entry.Raw, entry.Message = mask(entry.Raw), mask(entry.Message)
-		// A message taken from a key has lost the name that would mask it.
-		key := p.config.MessageField
-		if value, ok := entry.Fields[key].(string); ok && value == message && isSignIn(value) {
-			if key == "remote_user" {
-				entry.Message = with
-			} else if ph := placeholderOf(key); ph != "" {
-				entry.Message = ph
 			}
+			key := p.config.MessageField
+			if value, ok := entry.Fields[key].(string); ok && value == message && isSignIn(value) {
+				fromKeys = append(fromKeys, key)
+			}
+		} else if locs[i] = p.regex.FindStringSubmatchIndex(first); locs[i] != nil {
+			found = append(found, p.hiddenSpans(first, locs[i], with)...)
 		}
-		maskSignInKeys(entry.Fields, with)
-		// The lines after the first of a JSON spread over several.
-		if trace, ok := entry.Fields["stack_trace"].(string); ok {
-			entry.Fields["stack_trace"] = mask(trace)
+	}
+	spans := mergeSpans(found)
+
+	if len(spans) > 0 {
+		entry.Raw = replaceSpans(entry.Raw, 0, len(entry.Raw), spans)
+		// The message of a rejected line is the whole first line.
+		if entry.Message == first {
+			entry.Message = replaceSpans(line, 0, len(first), spans)
 		}
-		return
+		// The lines after the first.
+		if trace, ok := entry.Fields["stack_trace"].(string); ok && trace == rest && rest != "" {
+			entry.Fields["stack_trace"] = replaceSpans(line, len(first)+1, len(line), spans)
+		}
 	}
 
-	first, _, _ := strings.Cut(line, "\n")
-	loc := p.regex.FindStringSubmatchIndex(first)
-	if len(loc) == 0 {
-		return
-	}
-	spans := p.hiddenSpans(first, loc, with)
-	if len(spans) == 0 {
-		return
-	}
-	entry.Raw = replaceSpans(entry.Raw, 0, len(entry.Raw), spans)
-	// The message of a rejected line is the whole first line.
-	if entry.Message == first {
-		entry.Message = replaceSpans(line, 0, len(first), spans)
-	}
-	// Other groups can hold a value too: a message around it, for example.
-	for name, i := range p.groupNames {
-		from, to := loc[2*i], loc[2*i+1]
-		if from < 0 {
+	for i, p := range formats {
+		if p.config.JSONMode {
+			mask := func(text string) string {
+				return reJSONSignIn.ReplaceAllStringFunc(text, func(pair string) string {
+					m := reJSONSignIn.FindStringSubmatch(pair)
+					if !isSignIn(m[2]) && m[3] == "" {
+						return pair
+					}
+					return m[1] + `"` + with + `"`
+				})
+			}
+			entry.Message = mask(entry.Message)
+			maskSignInKeys(entry.Fields, with)
+			if trace, ok := entry.Fields["stack_trace"].(string); ok {
+				entry.Fields["stack_trace"] = mask(trace)
+			}
 			continue
 		}
-		masked := replaceSpans(line, from, to, spans)
-		if entry.Fields[name] == line[from:to] {
-			entry.Fields[name] = masked
+		// Other groups can hold a value too: a message around it, for example.
+		for name, group := range p.groupNames {
+			if locs[i] == nil || locs[i][2*group] < 0 {
+				continue
+			}
+			from, to := locs[i][2*group], locs[i][2*group+1]
+			masked := replaceSpans(line, from, to, spans)
+			if entry.Fields[name] == line[from:to] {
+				entry.Fields[name] = masked
+			}
+			if name == p.config.MessageField && entry.Message == line[from:to] {
+				entry.Message = masked
+			}
 		}
-		if name == p.config.MessageField && entry.Message == line[from:to] {
-			entry.Message = masked
+	}
+
+	// A message taken from a key has lost the name that would mask it.
+	for _, key := range fromKeys {
+		if key == "remote_user" {
+			entry.Message = with
+		} else if ph := placeholderOf(key); ph != "" {
+			entry.Message = ph
 		}
 	}
 }
@@ -412,13 +438,20 @@ func (p *CustomParser) hiddenSpans(line string, loc []int, with string) []span {
 			found = append(found, span{from, to, ph})
 		}
 	}
-	// Groups nest but do not cross: the outer of two comes first and covers the inner.
-	slices.SortFunc(found, func(a, b span) int { return cmp.Or(a.from-b.from, b.to-a.to, cmp.Compare(a.with, b.with)) })
-	kept := found[:0]
-	for _, s := range found {
-		if len(kept) == 0 || s.from >= kept[len(kept)-1].to {
-			kept = append(kept, s)
+	return mergeSpans(found)
+}
+
+// mergeSpans orders spans and joins those that overlap, under the name of the first.
+func mergeSpans(spans []span) []span {
+	// Of two that begin together the longer one comes first.
+	slices.SortFunc(spans, func(a, b span) int { return cmp.Or(a.from-b.from, b.to-a.to, cmp.Compare(a.with, b.with)) })
+	kept := spans[:0]
+	for _, s := range spans {
+		if n := len(kept); n > 0 && s.from < kept[n-1].to {
+			kept[n-1].to = max(kept[n-1].to, s.to)
+			continue
 		}
+		kept = append(kept, s)
 	}
 	return kept
 }
@@ -445,21 +478,6 @@ func replaceSpans(line string, from, to int, spans []span) string {
 	}
 	out.WriteString(line[from:to])
 	return out.String()
-}
-
-// holdsSignIn reports whether line has a sign-in name where this format looks for it:
-// anywhere in a JSON record, else in the first line.
-func (p *CustomParser) holdsSignIn(line string) bool {
-	if p.config.JSONMode {
-		return reJSONSignIn.MatchString(line)
-	}
-	group, ok := p.groupNames["remote_user"]
-	if !ok {
-		return false
-	}
-	first, _, _ := strings.Cut(line, "\n")
-	m := p.regex.FindStringSubmatch(first)
-	return len(m) > 0 && isSignIn(m[group])
 }
 
 // maskSignInKeys replaces the sign-in names a JSON line holds at any depth.

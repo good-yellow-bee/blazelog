@@ -48,39 +48,27 @@ func (p *autoParser) ParseWithContext(ctx context.Context, line string) (*models
 	return nil, rejected
 }
 
-// MaskSignIn asks one format: the one that reads the line if it finds a sign-in name
-// there, else another that matches the line and finds one.
+// MaskSignIn asks the format that reads the line and then every other that matches it:
+// each may name values the others do not.
 func (p *autoParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	first, _, _ := strings.Cut(line, "\n")
-	var reading SignInMasker
-	// First the one that reads it: another may match the line and reject its time.
+	var formats []*CustomParser
+	reading := -1
 	for _, member := range p.parsers {
-		m, ok := member.(SignInMasker)
+		m, ok := member.(*CustomParser)
 		if !ok || !member.CanParse(first) {
 			continue
 		}
-		if _, err := member.Parse(first); err == nil {
-			reading = m
-			break
+		// Another may match the line and reject its time.
+		if _, err := member.Parse(first); err == nil && reading < 0 {
+			reading = len(formats)
 		}
+		formats = append(formats, m)
 	}
-	if reading == nil || !holdsSignIn(reading, line) {
-		for _, member := range p.parsers {
-			// CanParse of a format does not say that it parses the line.
-			if m, ok := member.(SignInMasker); ok && member.CanParse(first) && holdsSignIn(m, line) {
-				m.MaskSignIn(entry, line, with)
-				return
-			}
-		}
+	if reading > 0 {
+		formats[0], formats[reading] = formats[reading], formats[0]
 	}
-	if reading != nil {
-		reading.MaskSignIn(entry, line, with)
-	}
-}
-
-func holdsSignIn(m SignInMasker, line string) bool {
-	custom, ok := m.(*CustomParser)
-	return ok && custom.holdsSignIn(line)
+	maskSignIns(entry, line, with, formats)
 }
 
 // Name returns the parser name.
