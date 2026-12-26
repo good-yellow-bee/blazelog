@@ -95,15 +95,34 @@ func TestAnalyzeFailsOnUnreadableDirectoryUnderWildcard(t *testing.T) {
 		t.Skip("this user can read any directory")
 	}
 	for _, name := range []string{"access.log", "*.log"} {
-		// The wildcard may also stand further up than the closed directory.
-		_, stderr, err := runStderr(t, "analyze", filepath.Join(filepath.Dir(root), "*", "*", name), "-o", "plain")
-		if err == nil || !strings.Contains(stderr, closed) {
-			t.Errorf("two levels up, %s: err = %v, stderr = %q", name, err, stderr)
-		}
-		_, stderr, err = runStderr(t, "analyze", filepath.Join(root, "*", name), "-o", "plain")
+		_, stderr, err := runStderr(t, "analyze", filepath.Join(root, "*", name), "-o", "plain")
 		if err == nil || !strings.Contains(stderr, closed) {
 			t.Errorf("%s: err = %v, stderr = %q", name, err, stderr)
 		}
+	}
+}
+
+func TestAnalyzeFailsOnUnreadableDirectoryFurtherUp(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"open/logs", "closed/logs"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "access.log"), []byte(accessLine("/a")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := filepath.Join(root, "closed")
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	if _, err := os.ReadDir(closed); err == nil {
+		t.Skip("this user can read any directory")
+	}
+	_, stderr, err := runStderr(t, "analyze", filepath.Join(root, "*", "*", "access.log"), "-o", "plain")
+	if err == nil || !strings.Contains(stderr, closed) {
+		t.Errorf("err = %v, stderr = %q", err, stderr)
 	}
 }
 
