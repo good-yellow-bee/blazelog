@@ -152,6 +152,18 @@ func checkSQLiteIntegrity(ctx context.Context, db *sql.DB) error {
 // PRAGMA integrity_check, PRAGMA foreign_key_check (with controlled handling of pre-migration-6
 // project_id orphans and optional --allow-existing-fk-orphans), and optional SSH credential decryption.
 func validateBlazeLogSchema(ctx context.Context, db *sql.DB, masterKey []byte, allowExistingFKOrphans bool, checkCipher bool) (*SchemaValidationResult, error) {
+	result, err := validateDatabaseStructure(ctx, db, allowExistingFKOrphans, checkCipher)
+	if err != nil {
+		return nil, err
+	}
+	result.SSHCredentialsOK, err = verifySSHCredentials(ctx, db, masterKey)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func validateDatabaseStructure(ctx context.Context, db *sql.DB, allowExistingFKOrphans, checkCipher bool) (*SchemaValidationResult, error) {
 	if checkCipher {
 		if err := checkCipherIntegrity(ctx, db); err != nil {
 			return nil, err
@@ -246,16 +258,10 @@ func validateBlazeLogSchema(ctx context.Context, db *sql.DB, masterKey []byte, a
 		return nil, err
 	}
 
-	sshCount, err := verifySSHCredentials(ctx, db, masterKey)
-	if err != nil {
-		return nil, err
-	}
-
 	return &SchemaValidationResult{
 		SchemaVersion:      schemaVersion,
 		FKViolationsDigest: fkDigest,
 		FKViolationCounts:  fkCounts,
-		SSHCredentialsOK:   sshCount,
 	}, nil
 }
 

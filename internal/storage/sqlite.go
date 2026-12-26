@@ -651,7 +651,7 @@ func copyDBSetForReadOnlyCheckIn(absPath, baseTmp string) (copyDBPath string, cl
 			return "", nil, fmt.Errorf("check free space in %s: %w", baseTmp, serr)
 		}
 		if space.AvailBytes < totalNeeded {
-			return "", nil, fmt.Errorf("%w: need %d bytes in %s to validate database recovery copy, only %d bytes available (set BLAZELOG_TEMP_DIR to a filesystem with enough space)",
+			return "", nil, fmt.Errorf("%w: need %d bytes in %s to validate database recovery copy, only %d bytes available (free space in this directory or choose a larger work directory)",
 				ErrDatabaseInsufficientSpace, totalNeeded, baseTmp, space.AvailBytes)
 		}
 

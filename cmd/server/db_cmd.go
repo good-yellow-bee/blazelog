@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/good-yellow-bee/blazelog/internal/dbcmd"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 )
 
@@ -102,6 +103,7 @@ func newServerDBCmd() *cobra.Command {
 		newServerDBRollbackCmd(),
 		newServerDBVerifyCmd(),
 	)
+	dbcmd.AddInstallationCommands(dbCmd)
 	return dbCmd
 }
 

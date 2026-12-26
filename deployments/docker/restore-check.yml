@@ -1,0 +1,12 @@
+# Add to docker-compose.yml only for a recovery rehearsal.
+services:
+  server:
+    ports: !reset []
+    restart: "no"
+  clickhouse:
+    restart: "no"
+networks:
+  blazelog:
+    internal: true
+  database:
+    internal: true

@@ -10,10 +10,12 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/good-yellow-bee/blazelog/internal/dbcmd"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 )
 
 func init() {
+	dbcmd.AddInstallationCommands(dbCmd)
 	dbCmd.AddCommand(newDBConvertCmd())
 	dbCmd.AddCommand(newDBRotateKeyCmd())
 	dbCmd.AddCommand(newDBResumeCmd())

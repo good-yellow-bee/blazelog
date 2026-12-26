@@ -148,12 +148,21 @@ func TestSetupAddsAdminPassword(t *testing.T) {
 		write(t, filepath.Join(dir, "config", "server.yaml"), "")
 		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
 		write(t, filepath.Join(dir, ".env"), "BLAZELOG_HTTP_PORT=8081\n")
+		if err := os.MkdirAll(filepath.Join(dir, "certs/server"), 0700); err != nil {
+			t.Fatal(err)
+		}
 		if installed {
 			write(t, filepath.Join(dir, "certs", "ca", "ca.key"), "key")
 		}
-		write(t, filepath.Join(dir, "bin", "docker"), "#!/bin/sh\n")
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$1 $2" in
+"compose config") echo "name: blazelog" ;;
+"compose run") echo /data/blazelog.db ;;
+"volume inspect") echo "no such volume" >&2; exit 1 ;;
+esac
+`)
 		out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
-		if err != nil {
+		if (err != nil) != installed {
 			t.Fatalf("%s: %v: %s", name, err, out)
 		}
 		added := strings.Contains(read(t, filepath.Join(dir, ".env")), "\nBLAZELOG_BOOTSTRAP_ADMIN_PASSWORD=")
@@ -174,6 +183,8 @@ func TestSetupRefusesMissingDBKeyWhenDBExists(t *testing.T) {
 		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
+"compose config") echo "name: blazelog" ;;
+"compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
 "run --rm") echo exists; exit 0 ;;
 esac
@@ -199,6 +210,8 @@ exit 0
 		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
+"compose config") echo "name: blazelog" ;;
+"compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
 "run --rm") echo "pull failed" >&2; exit 125 ;;
 esac
@@ -222,6 +235,8 @@ exit 0
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 echo "$*" >> `+log+`
 case "$1 $2" in
+"compose config") echo "name: blazelog" ;;
+"compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo "Error response from daemon: get blazelog-data: no such volume" >&2; exit 1 ;;
 "run --rm") echo "unexpected docker run" >&2; exit 99 ;;
 esac
@@ -243,6 +258,8 @@ exit 0
 		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
+"compose config") echo "name: blazelog" ;;
+"compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
 esac
 exit 0
@@ -262,6 +279,10 @@ exit 0
 			yaml string
 			want string
 		}{
+			{"multiline flow", "database: {\n path: /data/multi.db\n}\n", "DB_PATH=/data/multi.db"},
+			{"quoted keys", "'database':\n  'path': /data/quoted.db\n", "DB_PATH=/data/quoted.db"},
+			{"embedded hash", "database:\n  path: /data/a#1.db\n", "DB_PATH=/data/a#1.db"},
+			{"comment", "database: { # path: /data/comment.db\n path: /data/right.db }\n", "DB_PATH=/data/right.db"},
 			{
 				name: "block yaml",
 				yaml: "database:\n  path: \"/data/custom.sqlite\" # custom location\n",
@@ -289,12 +310,21 @@ exit 0
 				write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 echo "$*" >> `+log+`
 case "$1 $2" in
+"compose config") echo "name: blazelog" ;;
+"compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
 "run --rm") echo exists; exit 0 ;;
 esac
 exit 0
 `)
-				out, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
+				var cfg struct{ Database struct{ Path string } }
+				if err := yaml.Unmarshal([]byte(tc.yaml), &cfg); err != nil {
+					t.Fatal(err)
+				}
+				if cfg.Database.Path == "" {
+					cfg.Database.Path = "/data/blazelog.db"
+				}
+				out, err := run(dir, []string{"TEST_DB=" + cfg.Database.Path, withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh")
 				if err == nil {
 					t.Fatalf("setup.sh succeeded despite existing DB at custom path:\n%s", out)
 				}
@@ -306,29 +336,57 @@ exit 0
 	})
 }
 
+func TestSetupExistingModesNeverInitialize(t *testing.T) {
+	for _, mode := range []string{"--restore", "--update"} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$1 $2" in
+"compose config") echo "name: blazelog" ;;
+"compose run") echo /data/blazelog.db ;;
+"volume inspect") echo "no such volume" >&2; exit 1 ;;
+esac
+`)
+		if _, err := run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh", mode); err == nil {
+			t.Fatal("missing keys accepted")
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".env")); !os.IsNotExist(err) {
+			t.Fatal("unexpected .env")
+		}
+	}
+}
+
 // The backup commands of the guide archive the volumes of the project in use.
 func TestBackupCommandsUseProjectName(t *testing.T) {
-	_, section, _ := strings.Cut(read(t, "../docs/DEPLOYMENT.md"), "\n## Backup\n")
-	_, block, _ := strings.Cut(section, "```sh\n")
-	block, _, ok := strings.Cut(block, "```")
-	if !ok {
-		t.Fatal("no commands under Backup")
-	}
-	bin := t.TempDir()
-	log := filepath.Join(bin, "log")
-	write(t, filepath.Join(bin, "docker"), `#!/bin/sh
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	write(t, filepath.Join(dir, "installation.sh"), read(t, "../deployments/docker/installation.sh"))
+	write(t, filepath.Join(dir, "docker"), `#!/bin/sh
 case "$1 $2" in
-"compose config") printf 'name: shop\nvolumes:\n  data:\n    name: shop-data\n' ;;
+"compose config") echo '{"name":"shop","services":{"server":{"image":"test","environment":{"BLAZELOG_MASTER_KEY":"test-master","BLAZELOG_DB_KEY":"test-db"}}},"volumes":{"data":{"name":"shop-data"},"clickhouse-data":{"name":"shop-clickhouse-data"}}}' ;;
 "run --rm") echo "$*" >> `+log+` ;;
 esac
 `)
-	if out, err := run(bin, []string{withPath(bin), "HOME=" + bin}, "bash", "-euc", block); err != nil {
+	env := []string{withPath(dir), "BLAZELOG_BACKUP_KEY=test-archive"}
+	if out, err := run(dir, env, "bash", "installation.sh", "backup", t.TempDir(), "1", "1", "1"); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	for _, volume := range []string{"shop-data", "shop-clickhouse-data"} {
-		if !strings.Contains(read(t, log), "-v "+volume+":/from:ro") {
-			t.Errorf("%s is not archived:\n%s", volume, read(t, log))
+	args := read(t, log)
+	for _, binding := range []string{"shop-data:/sqlite:ro", "shop-clickhouse-data:/var/lib/clickhouse:ro", "/certs:ro", "--network none"} {
+		if !strings.Contains(args, binding) {
+			t.Errorf("missing %s", binding)
 		}
+	}
+	for _, secret := range []string{"test-master", "test-db", "test-archive"} {
+		if strings.Contains(args, secret) {
+			t.Error("secret in arguments")
+		}
+	}
+	if _, err := run(dir, env, "bash", "installation.sh", "restore", t.TempDir(), "1", "1", "1"); err == nil {
+		t.Fatal("existing project accepted")
+	}
+	if read(t, log) != args {
+		t.Fatal("mounted existing project during restore")
 	}
 }
 

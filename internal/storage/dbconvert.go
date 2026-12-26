@@ -2493,7 +2493,7 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 
 	switch rec.Step {
 	case StepColdCopyVerified, StepTrialRestoreVerified:
-		if err := verifySourceSetMatchesRecord(rec, false); err != nil {
+		if err := verifySourceSetMatchesRecord(rec); err != nil {
 			return nil, sanitizeKeyError(err, allKeys...)
 		}
 	case StepOriginalCheckpointStarted:
@@ -2528,7 +2528,7 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 	return executeFromRecord(ctx, rec, nil, opts.OldDBKey, opts.NewDBKey, opts.BackupKey, opts.MasterKey, opts.Warnf, opts.hooks)
 }
 
-func verifySourceSetMatchesRecord(rec *OperationRecord, allowNewSidecars bool) error {
+func verifySourceSetMatchesRecord(rec *OperationRecord) error {
 	dbDir := filepath.Dir(rec.DBPath)
 	recorded := make(map[string]bool, len(rec.SourceFiles))
 	for _, sf := range rec.SourceFiles {
@@ -2540,25 +2540,23 @@ func verifySourceSetMatchesRecord(rec *OperationRecord, allowNewSidecars bool) e
 		if _, exists, err := statRegularOptional(p); err != nil {
 			return fmt.Errorf("stat source file %s: %w", p, err)
 		} else if !exists {
-			return fmt.Errorf("source file %s missing; refusing to resume — use 'blazelog db rollback'", p)
+			return fmt.Errorf("source file %s missing; refusing to resume — use 'blazelog db abort' to keep a valid live database", p)
 		}
 		gotSHA, gotSize, err := hashRegularFile(p)
 		if err != nil {
-			return fmt.Errorf("source file %s missing or unreadable (%w); refusing to resume — use 'blazelog db rollback'", p, err)
+			return fmt.Errorf("source file %s missing or unreadable (%w); refusing to resume — use 'blazelog db abort' to keep a valid live database", p, err)
 		}
 		if gotSize != sf.Size || gotSHA != sf.SHA256 {
-			return fmt.Errorf("source file %s changed since cold copy (expected %s, got %s); refusing to resume — use 'blazelog db rollback'", p, shortHash(sf.SHA256), shortHash(gotSHA))
+			return fmt.Errorf("source file %s changed since cold copy (expected %s, got %s); refusing to resume — use 'blazelog db abort' to keep a valid live database", p, shortHash(sf.SHA256), shortHash(gotSHA))
 		}
 	}
-	if !allowNewSidecars {
-		for _, side := range sidecarPaths(rec.DBPath) {
-			if _, err := os.Lstat(side); err == nil {
-				if !recorded[filepath.Base(side)] {
-					return fmt.Errorf("unexpected sidecar %s appeared after cold copy; refusing to resume — use 'blazelog db rollback'", side)
-				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("stat sidecar %s: %w", side, err)
+	for _, side := range sidecarPaths(rec.DBPath) {
+		if _, err := os.Lstat(side); err == nil {
+			if !recorded[filepath.Base(side)] {
+				return fmt.Errorf("unexpected sidecar %s appeared after cold copy; refusing to resume — use 'blazelog db abort' to keep a valid live database", side)
 			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stat sidecar %s: %w", side, err)
 		}
 	}
 	return nil
@@ -2603,14 +2601,27 @@ func AbortDatabaseOperation(ctx context.Context, opts AbortOptions) error {
 			return fmt.Errorf("cannot abort: original database check failed: %w", err)
 		}
 	case StepColdCopyVerified, StepTrialRestoreVerified:
-		if err := verifySourceSetMatchesRecord(rec, true); err != nil {
+		// No live file has been changed by the operation yet. Recover the current WAL only on a copy.
+		if _, _, _, err := checkSourceRegularSet(absDB); err != nil {
 			return fmt.Errorf("cannot abort: %w", err)
 		}
-		// Ensure any newly created sidecars are regular files (never symlinks) before clearing the marker.
-		for _, side := range sidecarPaths(rec.DBPath) {
-			if _, _, err := statRegularOptional(side); err != nil {
-				return fmt.Errorf("cannot abort: %w", err)
-			}
+		if rec.Operation == OpRotateKey && len(opts.OldDBKey) == 0 {
+			return errors.New("BLAZELOG_OLD_DB_KEY is required to verify the original database")
+		}
+		probe, cleanup, err := copyDBSetForReadOnlyCheckIn(absDB, filepath.Dir(rec.WorkDir))
+		if err != nil {
+			return fmt.Errorf("cannot abort: %w", err)
+		}
+		defer cleanup()
+		db, closeFn, err := openSourceDB(probe, rec.Operation, opts.OldDBKey, false)
+		if err != nil {
+			return sanitizeKeyError(fmt.Errorf("cannot abort: %w", err), opts.OldDBKey)
+		}
+		// An unchanged source may have been rejected precisely because of existing orphans.
+		allowOrphans := rec.AllowExistingFKOrphans || verifySourceSetMatchesRecord(rec) == nil
+		_, checkErr := validateDatabaseStructure(ctx, db, allowOrphans, rec.Operation == OpRotateKey)
+		if err := errors.Join(checkErr, closeFn()); err != nil {
+			return sanitizeKeyError(fmt.Errorf("cannot abort: %w", err), opts.OldDBKey)
 		}
 	case StepOriginalCheckpointStarted:
 		if rec.Operation == OpRotateKey && len(opts.OldDBKey) == 0 {
@@ -2818,7 +2829,7 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 			if activeErr == nil && activeRec.OpID == manifest.OpID {
 				switch activeRec.Step {
 				case StepColdCopyVerified, StepTrialRestoreVerified:
-					if verifySourceSetMatchesRecord(activeRec, false) == nil {
+					if verifySourceSetMatchesRecord(activeRec) == nil {
 						preSwapConfirmed = true
 					} else {
 						return nil, errors.New("refusing simple rollback: source database or sidecars changed after cold backup (pass --accept-data-loss only with explicit operator acceptance)")

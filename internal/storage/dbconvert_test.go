@@ -2042,3 +2042,78 @@ func TestDBConvert_WindowsRefusalAndVerify(t *testing.T) {
 		t.Fatalf("VerifyDatabase on Windows failed: %v", err)
 	}
 }
+
+func TestAbortLiveSource(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("offline conversion")
+	}
+	for _, step := range []DBOperationStep{StepColdCopyVerified, StepTrialRestoreVerified} {
+		for _, change := range []string{"main", "wal", "checkpoint", "damaged", "foreign"} {
+			t.Run(string(step)+"/"+change, func(t *testing.T) {
+				ctx := t.Context()
+				path := filepath.Join(t.TempDir(), "live.db")
+				createRichPlainDB(t, path, len(migrations), change == "wal" || change == "checkpoint")
+				stop := errors.New("stop")
+				_, err := ConvertDatabase(ctx, &ConvertOptions{DBPath: path, BackupDir: t.TempDir(), WorkDir: t.TempDir(), NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey), hooks: &convertHooks{afterStep: func(s DBOperationStep) error {
+					if s == step {
+						return stop
+					}
+					return nil
+				}}})
+				if !errors.Is(err, stop) {
+					t.Fatal(err)
+				}
+				if change == "damaged" {
+					if err := os.Truncate(path, 64); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					drv := &sqlite3.SQLiteDriver{KeyHook: func(c *sqlite3.SQLiteConn) error { return c.SetNoCkptOnClose(change == "wal") }}
+					db := sql.OpenDB(&sqlCipherConnector{dsn: "file:" + path, drv: drv})
+					query := "PRAGMA user_version=741"
+					if change == "foreign" {
+						query = "CREATE TABLE unrelated(x)"
+					}
+					if _, err := db.ExecContext(ctx, query); err != nil {
+						t.Fatal(err)
+					}
+					if err := db.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := os.Stat(path + "-wal"); (change == "wal" && err != nil) || (change == "checkpoint" && !os.IsNotExist(err)) {
+						t.Fatalf("unexpected WAL state: %v", err)
+					}
+				}
+				before, _, err := hashRegularFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ResumeDatabaseOperation(ctx, &ResumeOptions{DBPath: path, NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey)}); err == nil {
+					t.Fatal("resumed changed source")
+				}
+				err = AbortDatabaseOperation(ctx, AbortOptions{DBPath: path})
+				bad := change == "damaged" || change == "foreign"
+				if (err != nil) != bad {
+					t.Fatalf("abort: %v", err)
+				}
+				if _, err := os.Stat(opStateMarkerPath(path)); (bad && err != nil) || (!bad && !os.IsNotExist(err)) {
+					t.Fatalf("marker: %v", err)
+				}
+				if after, _, err := hashRegularFile(path); err != nil || before != after {
+					t.Fatal("source changed")
+				}
+				if !bad {
+					db, err := sql.Open("sqlite3", "file:"+path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer db.Close()
+					var version int
+					if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != 741 {
+						t.Fatalf("new write: %d %v", version, err)
+					}
+				}
+			})
+		}
+	}
+}
