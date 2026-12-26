@@ -308,21 +308,22 @@ func keepHidden(m *privacy.Masker, entry *models.LogEntry, original map[string]s
 	}
 }
 
-var placeholderWords = map[string]bool{"email": true, "ip": true, "token": true, "secret": true, "card": true,
-	"name": true, "address": true, "phone": true, "order": true, "query": true}
+var placeholders = strings.NewReplacer(privacy.Email, " ", privacy.IP, " ", privacy.Token, " ", privacy.Secret, " ",
+	privacy.Card, " ", privacy.Name, " ", privacy.Address, " ", privacy.Phone, " ", privacy.Order, " ", privacy.Query, " ")
 
 // showsOnly reports whether each word of text, placeholders aside, is in allowed at
 // least as often. The mark on cut text is not compared.
 func showsOnly(text, allowed string) bool {
-	text, _, _ = strings.Cut(text, " [cut by blazelog: ")
+	if strings.HasSuffix(text, cutMarkEnd) {
+		if i := strings.LastIndex(text, " [cut by blazelog: "); i >= 0 {
+			text = text[:i]
+		}
+	}
 	left := map[string]int{}
 	for _, word := range strings.FieldsFunc(allowed, notInWord) {
 		left[word]++
 	}
-	for _, word := range strings.FieldsFunc(text, notInWord) {
-		if placeholderWords[word] {
-			continue
-		}
+	for _, word := range strings.FieldsFunc(placeholders.Replace(text), notInWord) {
 		if left[word] == 0 {
 			return false
 		}

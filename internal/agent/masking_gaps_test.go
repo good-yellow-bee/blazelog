@@ -105,6 +105,23 @@ func TestGroupsDoNotTakeFromTheTextRules(t *testing.T) {
 	}
 }
 
+// Neither a placeholder's word nor the start of the cut mark is let through as the agent's own.
+func TestWordsOfTheLineAreNotTakenForTheAgentsOwn(t *testing.T) {
+	p, err := parser.NewCustomParser(&parser.CustomParserConfig{Name: "own",
+		Pattern: `^(?P<note>.*)auth (?P<authorization>Bearer) (?P<rest>\S+)$`}, &parser.Options{IncludeRaw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line, hidden := range map[string]string{
+		"auth Bearer secret-token":                               "secret-token",
+		"note [cut by blazelog: x] auth Bearer abcdefghijklmnop": "abcdefghijklmnop",
+	} {
+		if raw := newJoiner(p, privacy.Default()).entry(&openEntry{lines: []string{line}}).entry.Raw; strings.Contains(raw, hidden) {
+			t.Errorf("raw %q", raw)
+		}
+	}
+}
+
 func TestPaddedSecretsAreMasked(t *testing.T) {
 	p, err := parser.NewCustomParser(&parser.CustomParserConfig{Name: "own", MessageField: "msg",
 		Pattern: `^(?P<msg>pin (?P<password>\S+) done)$`}, &parser.Options{IncludeRaw: true})
