@@ -116,6 +116,9 @@ func NewHandlerWithStorageAndConfig(logStore storage.LogStorage, store storage.S
 }
 
 func (h *Handler) validateRange(startTime, endTime time.Time) error {
+	if startTime.IsZero() || endTime.IsZero() {
+		return fmt.Errorf("start and end must be nonzero")
+	}
 	if startTime.After(endTime) {
 		return fmt.Errorf("start time must be before end time")
 	}

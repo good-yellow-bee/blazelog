@@ -14,6 +14,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/ext"
+	"github.com/good-yellow-bee/blazelog/internal/query"
 	"github.com/google/uuid"
 )
 
@@ -639,6 +640,12 @@ type recordKey struct {
 // It sorts only the keys and then loads the rows of the page, because sorting full rows takes far more memory.
 // These are two queries: a subquery may see newer rows than the query around it, which would shorten the page.
 func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where clause, order string, limit, offset int) ([]*LogRecord, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, maxReadTime)
+	defer cancel()
+	return r.readPage(ctx, prewhere, where, order, limit, offset, true)
+}
+
+func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause, order string, limit, offset int, retry bool) ([]*LogRecord, bool, error) {
 	query := fmt.Sprintf("SELECT timestamp, id FROM logs%s%s ORDER BY %s LIMIT %d OFFSET %d",
 		prewhere.sql("PREWHERE"), where.sql("WHERE"), order, limit+1, max(offset, 0))
 
@@ -665,12 +672,12 @@ func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where claus
 		keys, tuples = keys[:limit], tuples[:limit]
 	}
 
-	// Only the project and time range apply again: a filter with now() could drop rows it has just selected.
-	prewhere.add("(timestamp, id) IN (" + strings.Join(tuples, ",") + ")")
+	rowsFilter := prewhere
+	rowsFilter.add("(timestamp, id) IN (" + strings.Join(tuples, ",") + ")")
 	records, err := r.queryRecords(ctx, `SELECT id, project_id, timestamp, level, message, source, type,
 		agent_id, file_path, line_number, fields, labels,
 		http_status, http_method, uri
-		FROM logs`+prewhere.sql("PREWHERE"), prewhere.args)
+		FROM logs`+rowsFilter.sql("PREWHERE"), rowsFilter.args)
 	if err != nil {
 		return nil, false, fmt.Errorf("load rows: %w", err)
 	}
@@ -680,9 +687,11 @@ func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where claus
 	}
 	entries := make([]*LogRecord, 0, len(keys))
 	for _, key := range keys {
-		// A row can be gone by now, when its retention just ended.
 		if record, ok := byKey[key]; ok {
 			entries = append(entries, record)
+		} else if retry {
+			// A deletion between the two reads can make a full page look like the last one.
+			return r.readPage(ctx, prewhere, where, order, limit, offset, false)
 		}
 	}
 	return entries, hasMore, nil
@@ -718,7 +727,7 @@ func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQ
 	var total int64
 	if hasMore || (offset > 0 && len(entries) == 0) {
 		// Always get actual count for accurate pagination
-		total, err = r.Count(ctx, filter)
+		total, err = r.count(ctx, filter, prewhere, where)
 		if err != nil {
 			return nil, fmt.Errorf("count: %w", err)
 		}
@@ -740,10 +749,14 @@ func (r *clickhouseLogRepo) Count(ctx context.Context, filter *LogFilter) (int64
 	if err != nil {
 		return 0, err
 	}
+	return r.count(ctx, filter, prewhere, where)
+}
+
+func (r *clickhouseLogRepo) count(ctx context.Context, filter *LogFilter, prewhere, where clause) (int64, error) {
 	query := "SELECT count() FROM logs" + prewhere.sql("PREWHERE") + where.sql("WHERE")
 
 	var count int64
-	err = r.readWithPolicy(ctx, query, slices.Concat(prewhere.args, where.args), where.omitQueryLog, func(rows *sql.Rows) error {
+	err := r.readWithPolicy(ctx, query, slices.Concat(prewhere.args, where.args), where.omitQueryLog, func(rows *sql.Rows) error {
 		return rows.Scan(&count)
 	})
 	if err != nil {
@@ -797,6 +810,12 @@ func (r *clickhouseLogRepo) buildConditions(filter *LogFilter) (prewhere, where 
 	where.omitQueryLog = filter.FilterSQL != "" || filter.MessageContains != ""
 	if filter.FilterSQL != "" {
 		where.add("("+filter.FilterSQL+")", filter.FilterArgs...)
+		now := time.Now().UnixMilli()
+		for i, arg := range where.args {
+			if _, ok := arg.(query.CurrentTime); ok {
+				where.args[i] = now
+			}
+		}
 	} else {
 		// Use flat filters (backward compatibility)
 

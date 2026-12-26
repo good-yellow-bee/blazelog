@@ -170,12 +170,12 @@ func parseLogFilter(q url.Values) (*storage.LogFilter, error) {
 		return nil, errors.New("start time is required")
 	}
 	startTime, err := time.Parse(time.RFC3339, q.Get("start"))
-	if err != nil {
+	if err != nil || startTime.IsZero() {
 		return nil, errors.New("invalid start time format")
 	}
 	endTime := time.Now()
 	if endStr := q.Get("end"); endStr != "" {
-		if endTime, err = time.Parse(time.RFC3339, endStr); err != nil {
+		if endTime, err = time.Parse(time.RFC3339, endStr); err != nil || endTime.IsZero() {
 			return nil, errors.New("invalid end time format")
 		}
 	}

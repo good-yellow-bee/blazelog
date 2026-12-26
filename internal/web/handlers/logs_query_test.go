@@ -321,3 +321,12 @@ func serveStream(t *testing.T, logs storage.LogStorage, w http.ResponseWriter, r
 	ctx := context.WithValue(r.Context(), SessionContextKey, sess)
 	(&Handler{logStorage: logs, sessions: sessions}).StreamLogs(w, r.WithContext(ctx))
 }
+
+func TestZeroRange(t *testing.T) {
+	if _, err := parseLogFilter(url.Values{"start": {"0001-01-01T00:00:00Z"}}); err == nil {
+		t.Error("accepted zero start")
+	}
+	if _, err := parseLogFilter(url.Values{"start": {"2025-01-01T00:00:00Z"}, "end": {"0001-01-01T00:00:00Z"}}); err == nil {
+		t.Error("accepted zero end")
+	}
+}

@@ -1299,3 +1299,15 @@ func TestStreamReadFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestZeroRange(t *testing.T) {
+	store, _ := newMockLogStorage()
+	h := NewHandler(store)
+	for _, serve := range []http.HandlerFunc{h.Query, h.Stats} {
+		rec := httptest.NewRecorder()
+		serve(rec, httptest.NewRequest("GET", "/?start=0001-01-01T00:00:00Z&end=0001-01-01T00:00:00Z", nil))
+		if rec.Code != 400 {
+			t.Errorf("status %d", rec.Code)
+		}
+	}
+}
