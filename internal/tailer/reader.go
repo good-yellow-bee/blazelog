@@ -159,6 +159,7 @@ func (r *reader) open(fromEnd bool) error {
 			for i := range futureNotes {
 				if !have[futureNotes[i].Path] {
 					start = append(start, futureNotes[i])
+					r.seen[futureNotes[i].Path] = futureNotes[i].Seen
 					have[futureNotes[i].Path] = true
 				}
 			}
@@ -975,9 +976,8 @@ func (r *reader) missedFiles() []file {
 						if matchedBase != "" {
 							return
 						}
-						cand := filepath.Join(dir, baseName)
-						if matchesAnyPattern(patterns, cand) {
-							matchedBase = cand
+						if matchesAnyName(patterns, baseName) {
+							matchedBase = filepath.Join(dir, baseName)
 						}
 					})
 					if matchedBase == "" {
@@ -1019,9 +1019,11 @@ func (r *reader) missedFiles() []file {
 	return files
 }
 
-func matchesAnyPattern(patterns []string, path string) bool {
+// matchesAnyName matches a name in a directory that the patterns were expanded to.
+// The directory is left out: its path is clean, that of a pattern may not be.
+func matchesAnyName(patterns []string, name string) bool {
 	for _, pattern := range patterns {
-		if matched, _ := filepath.Match(pattern, path); matched {
+		if matched, _ := filepath.Match(filepath.Base(pattern), name); matched {
 			return true
 		}
 	}
@@ -1855,10 +1857,10 @@ func (r *reader) wildcardCutoff(baseTime time.Time) (time.Time, []position.Posit
 		for _, found := range r.listFiles(dir, func(name string) bool { return !compressedName.MatchString(name) }) {
 			modTime := found.info.ModTime()
 			forEachRotatedBaseName(filepath.Base(found.at), func(baseName string) {
-				base := filepath.Join(dir, baseName)
-				if !matchesAnyPattern(patterns, base) {
+				if !matchesAnyName(patterns, baseName) {
 					return
 				}
+				base := filepath.Join(dir, baseName)
 				if modTime.After(maxClockSkew) {
 					if modTime.After(future[base]) {
 						future[base] = modTime
