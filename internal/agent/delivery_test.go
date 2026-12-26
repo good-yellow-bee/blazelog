@@ -189,6 +189,7 @@ func newTestAgent(t *testing.T, addr string) *testAgent {
 func (a *testAgent) start(t *testing.T) {
 	t.Helper()
 	cfg := a.cfg
+	cfg.Sources = slices.Clone(a.cfg.Sources)
 	agent, err := New(&cfg)
 	if err != nil {
 		t.Fatal(err)
