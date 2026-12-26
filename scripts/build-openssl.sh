@@ -128,16 +128,18 @@ case "${GOOS}/${GOARCH}" in
                 echo "  perl: $(command -v perl || echo none) ($(perl -e 'print $^O' || true))"
                 echo "  make: $(command -v make || echo none), gmake: $(command -v gmake || echo none), mingw32-make: $(command -v mingw32-make || echo none)"
 
-                # Match Perl OS flavor with the corresponding make binary so Makefile syntax matches.
-                if [ -x /c/msys64/usr/bin/make.exe ] && [ -x /c/msys64/usr/bin/perl.exe ]; then
-                    PERL_BIN="/c/msys64/usr/bin/perl.exe"
-                    MAKE_BIN="/c/msys64/usr/bin/make.exe"
-                elif command -v make >/dev/null 2>&1 && perl -e 'exit($^O eq "msys" ? 0 : 1)'; then
+                # OpenSSL's mingw64 target requires a Unix-path Perl (MSYS/Cygwin, e.g. Git Bash's /usr/bin/perl).
+                if command -v perl >/dev/null 2>&1 && perl -e 'exit(($^O eq "msys" || $^O eq "cygwin") ? 0 : 1)'; then
                     PERL_BIN="$(command -v perl)"
+                elif [ -x /usr/bin/perl ]; then
+                    PERL_BIN="/usr/bin/perl"
+                elif [ -x /c/msys64/usr/bin/perl.exe ]; then
+                    PERL_BIN="/c/msys64/usr/bin/perl.exe"
+                fi
+                if [ -x /c/msys64/usr/bin/make.exe ]; then
+                    MAKE_BIN="/c/msys64/usr/bin/make.exe"
+                elif command -v make >/dev/null 2>&1; then
                     MAKE_BIN="$(command -v make)"
-                elif [ -x /c/Strawberry/perl/bin/perl.exe ] && command -v gmake >/dev/null 2>&1; then
-                    PERL_BIN="/c/Strawberry/perl/bin/perl.exe"
-                    MAKE_BIN="$(command -v gmake)"
                 elif command -v mingw32-make >/dev/null 2>&1; then
                     MAKE_BIN="$(command -v mingw32-make)"
                 fi

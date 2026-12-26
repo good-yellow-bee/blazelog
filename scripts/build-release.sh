@@ -48,10 +48,10 @@ if [ -n "$tags" ]; then
 fi
 
 CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "dist/blazelog-agent-${suffix}" ./cmd/agent
-CGO_ENABLED=1 go build -trimpath "${tag_args[@]}" -ldflags "$cgo_ldflags" -o "dist/blazelog-${suffix}" ./cmd/blazectl
+CGO_ENABLED=1 go build -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags "$cgo_ldflags" -o "dist/blazelog-${suffix}" ./cmd/blazectl
 
 if [ "$GOOS" = "linux" ]; then
-    CGO_ENABLED=1 go build -trimpath "${tag_args[@]}" -ldflags "$cgo_ldflags" -o "dist/blazelog-server-${suffix}" ./cmd/server
+    CGO_ENABLED=1 go build -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags "$cgo_ldflags" -o "dist/blazelog-server-${suffix}" ./cmd/server
 
     for binary in dist/*-"$suffix"; do
         headers=$(readelf -lW "$binary")
