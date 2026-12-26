@@ -16,10 +16,11 @@ import (
 
 // mockLogStorage implements storage.LogStorage for testing
 type mockLogStorage struct {
-	errorRates *storage.ErrorRateResult
-	topSources []*storage.SourceCount
-	volume     []*storage.VolumePoint
-	httpStats  *storage.HTTPStatsResult
+	errorRates      *storage.ErrorRateResult
+	topSources      []*storage.SourceCount
+	volume          []*storage.VolumePoint
+	httpStats       *storage.HTTPStatsResult
+	httpStatsFilter *storage.AggregationFilter
 }
 
 func (m *mockLogStorage) Open() error                         { return nil }
@@ -64,6 +65,7 @@ func (r *mockLogRepo) GetLogVolume(ctx context.Context, filter *storage.Aggregat
 }
 
 func (r *mockLogRepo) GetHTTPStats(ctx context.Context, filter *storage.AggregationFilter) (*storage.HTTPStatsResult, error) {
+	r.mock.httpStatsFilter = filter
 	return r.mock.httpStats, nil
 }
 
@@ -287,5 +289,39 @@ func TestGetDashboardStats_DailyVolumeIncludesDatesAndEmptyDays(t *testing.T) {
 		if resp.Volume[i] != w {
 			t.Errorf("volume[%d] = %+v, want %+v", i, resp.Volume[i], w)
 		}
+	}
+}
+
+func TestGetDashboardStats_SkipsTopURIs(t *testing.T) {
+	logStore := &mockLogStorage{
+		httpStats: &storage.HTTPStatsResult{
+			Total2xx: 100,
+			Total3xx: 10,
+			Total4xx: 5,
+			Total5xx: 2,
+		},
+	}
+	h := NewHandler(nil, logStore, nil, "csrf")
+	sess := &session.Session{UserID: "u1", Username: "admin", Role: "admin"}
+
+	req := httptest.NewRequestWithContext(context.WithValue(context.Background(), SessionContextKey, sess), "GET", "/dashboard/stats?range=24h", nil)
+	rec := httptest.NewRecorder()
+	h.GetDashboardStats(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if logStore.httpStatsFilter == nil {
+		t.Fatal("expected GetHTTPStats to be called")
+	}
+	if !logStore.httpStatsFilter.SkipTopURIs {
+		t.Errorf("SkipTopURIs = false, want true")
+	}
+
+	var resp DashboardStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.HTTPStats == nil || resp.HTTPStats.Total2xx != 100 || resp.HTTPStats.Total5xx != 2 {
+		t.Errorf("http_stats = %+v, want 2xx=100 5xx=2", resp.HTTPStats)
 	}
 }
