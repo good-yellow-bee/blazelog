@@ -70,6 +70,9 @@ var (
 	reAuthLeft = regexp.MustCompile(`(?i)(authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+)` +
 		`(` + authParam + `(?:[ \t]*,[ \t]*` + authParam + `)*|"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
 
+	// The rest of a URL query value behind an apostrophe, as in O'Keefe
+	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'[^&#\s"'<>,;)\]}][^&#\s"'<>]*)+`)
+
 	reFormIndexes = regexp.MustCompile(`^(?:\[\w*\]){1,9}`)
 
 	// 4. user:pass@ in URL
@@ -421,6 +424,26 @@ func applyBuiltinRules(text string) string {
 	// Fields of a form, billing[phone], that rule 14 takes for labels like "[phone]:".
 	if fieldSep && strings.IndexByte(text, ']') >= 0 && maybePersonalField(text) {
 		text = maskPersonalFields(text, true)
+	}
+
+	// Apostrophes in query values, then what the quick checks above are too narrow for. Here,
+	// so that no rule before reads a text another way.
+	if h&(hintQuery|hintEq) == (hintQuery|hintEq) && strings.IndexByte(text, '\'') >= 0 {
+		text = reQueryTail.ReplaceAllString(text, "${1}"+Query)
+	}
+	if h&hintDigit != 0 && !maybeEnglishStreet(text) && houseNumberStarts(text, 0) >= 0 {
+		text = englishStreets.replaceAll(text, Address)
+	}
+	odd := foldsBeyondASCII(text)
+	if odd || strings.IndexByte(text, '\f') >= 0 {
+		text = reAuthHeader.ReplaceAllString(text, "${1}${2}"+Token)
+	}
+	// (?i) takes these letters for ASCII ones, which the word search does not.
+	if odd && fieldSep && !maybeSecretField(text) {
+		if strings.Contains(text, "=>") && strings.Contains(text, "[") {
+			text = maskPrintRSecrets(text)
+		}
+		text = maskSecretFields(text, &secretFields, false)
 	}
 
 	// Credentials left after an authorization scheme that rule 5 took for the value.
