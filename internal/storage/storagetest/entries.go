@@ -11,7 +11,7 @@ import (
 // Entries is a log table in memory.
 type Entries []*storage.LogRecord
 
-// Page answers a query of a live stream as ClickHouse does: oldest first, whole seconds in the time range.
+// Page answers a query of a live stream as ClickHouse does: oldest first, each key once, whole seconds in the time range.
 func (e Entries) Page(filter *storage.LogFilter) *storage.LogQueryResult {
 	after := storage.LogKey{Millis: filter.After.Timestamp.UnixMilli(), ID: filter.After.ID}
 	if after.ID == "" {
@@ -28,6 +28,7 @@ func (e Entries) Page(filter *storage.LogFilter) *storage.LogQueryResult {
 		}
 	}
 	slices.SortFunc(page, func(a, b *storage.LogRecord) int { return keyOf(a).Compare(keyOf(b)) })
+	page = slices.CompactFunc(page, func(a, b *storage.LogRecord) bool { return keyOf(a) == keyOf(b) })
 	hasMore := len(page) > filter.Limit
 	return &storage.LogQueryResult{Entries: page[:min(len(page), filter.Limit)], HasMore: hasMore}
 }

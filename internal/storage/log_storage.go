@@ -209,7 +209,7 @@ type LogFilter struct {
 	// After keeps only entries that follow this position in (timestamp, id) order.
 	After *LogPosition
 
-	// Skip leaves these entries out before the page is cut; the total still counts them.
+	// Skip leaves these entries out before the page is cut. For use with SkipTotal: a total would count them.
 	Skip map[LogKey]struct{}
 
 	// Pagination.
