@@ -73,6 +73,14 @@ var (
 	// The rest of a URL query value behind an apostrophe, as in O'Keefe
 	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'[^&#\s"'<>,;)\]}][^&#\s"'<>]*)+`)
 
+	// What is glued to the "[secret]" of a password
+	reGluedSecret = regexp.MustCompile(`(?i)((?:pass(?:word|wd)?|pwd)(?:\]?(?:\[\w*\]){0,9})(?:\\?["'])?[ \t]*` +
+		`(?:=>|=|%3D|:)[ \t]*\[secret\])([^\s&,;"'}<>\\]+)`)
+
+	// An e-mail address in any alphabet, and one of which rule 8 took only the end
+	reUnicodeEmail = regexp.MustCompile(`(?i)[\p{L}\p{M}\p{N}_.+-]+(?:@|%40)[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)+`)
+	reEmailStart   = regexp.MustCompile(`[\p{L}\p{M}\p{N}_.+-]*[\p{L}\p{M}]\[email\]`)
+
 	reFormIndexes = regexp.MustCompile(`^(?:\[\w*\]){1,9}`)
 
 	// 4. user:pass@ in URL
@@ -444,6 +452,14 @@ func applyBuiltinRules(text string) string {
 			text = maskPrintRSecrets(text)
 		}
 		text = maskSecretFields(text, &secretFields, false)
+	}
+
+	// The rest of a value that begins with "[secret]", and of an address beyond ASCII.
+	if fieldSep && strings.Contains(text, Secret) {
+		text = reGluedSecret.ReplaceAllStringFunc(text, maskGlued)
+	}
+	if h&hintNonASCII != 0 {
+		text = maskUnicodeEmails(text)
 	}
 
 	// Credentials left after an authorization scheme that rule 5 took for the value.
@@ -975,6 +991,33 @@ func maskEmails(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// maskGlued drops what follows "[secret]" at once, unless it only closes or punctuates.
+func maskGlued(match string) string {
+	m := reGluedSecret.FindStringSubmatch(match)
+	rest := strings.TrimRight(m[2], "]).:!?|")
+	if rest == "" {
+		return match
+	}
+	return m[1] + m[2][len(rest):]
+}
+
+// maskUnicodeEmails masks the addresses rule 8 passes over or cuts, for their other letters.
+func maskUnicodeEmails(text string) string {
+	if strings.Contains(text, Email) {
+		text = reEmailStart.ReplaceAllStringFunc(text, func(match string) string {
+			// The letter before the marker is not ASCII where rule 8 began inside a word.
+			if r, _ := utf8.DecodeLastRuneInString(strings.TrimSuffix(match, Email)); r < utf8.RuneSelf {
+				return match
+			}
+			return Email
+		})
+	}
+	if strings.Contains(text, "@") || strings.Contains(text, "%40") {
+		text = reUnicodeEmail.ReplaceAllString(text, Email)
+	}
+	return text
 }
 
 // --- Rule 9: Phones & Extensions ---

@@ -1,0 +1,29 @@
+package privacy
+
+import "testing"
+
+func TestTextGluedToASecretMarkerInAPassword(t *testing.T) {
+	t.Parallel()
+	masks(t, map[string]string{
+		"password=[secret]violet&x=1": "password=[secret]&x=[query]",
+		"pwd: [secret]violet done":    "pwd: [secret] done",
+		"password=[secret][token]x":   "password=[secret]",
+		"password=[secret] done":      "password=[secret] done",
+		"password=[secret].":          "password=[secret].",
+		"(password=[secret])":         "(password=[secret])",
+		"token=[secret]violet":        "token=[secret]violet",
+	})
+}
+
+func TestWholeUnicodeEmailAddresses(t *testing.T) {
+	t.Parallel()
+	masks(t, map[string]string{
+		"from jan@żółw-test.pl sent":      "from [email] sent",
+		"from żaneta.wójcik@example.com":  "from [email]",
+		"from żaneta@żółw.pl, ok":         "from [email], ok",
+		"to=zofia%40łąka.example.pl&a=1":  "to=[email]&a=[query]",
+		"from jan@example.com — received": "from [email] — received",
+		"adres: jan@example.com, Łódź":    "adres: [email], Łódź",
+		"nazwa@żółw bez domeny":           "nazwa@żółw bez domeny",
+	})
+}
