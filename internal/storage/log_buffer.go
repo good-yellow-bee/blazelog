@@ -16,6 +16,8 @@ var (
 	ErrBufferStopped = errors.New("log buffer is stopped")
 	// ErrBufferFull is the result of a batch added while storing cannot keep up.
 	ErrBufferFull = errors.New("log buffer is full")
+	// ErrStorageFailed is the result sent to waiting agents when a flush to log storage fails.
+	ErrStorageFailed = errors.New("log storage failed, see the server log")
 )
 
 const (
@@ -354,7 +356,7 @@ func (b *LogBuffer) giveBack(failed []*pendingBatch, err error) {
 			pendingBytes += batch.bytes
 			continue
 		}
-		batch.result <- err
+		batch.result <- ErrStorageFailed
 		returned += len(batch.records)
 	}
 	b.queue = kept

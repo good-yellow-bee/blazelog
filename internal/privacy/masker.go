@@ -4,8 +4,10 @@ package privacy
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -80,7 +82,7 @@ func New(patterns []CustomPattern) (*Masker, error) {
 // MaskText masks personal data and secrets in text while preserving leading
 // [request_id:<20 hex>] tags, class names, file paths, versions, SQL codes, and times.
 func (m *Masker) MaskText(text string) string {
-	if len(text) < 4 {
+	if len(text) < 4 && len(m.custom) == 0 {
 		return sanitizeText(text)
 	}
 	text = sanitizeText(text)
@@ -176,7 +178,9 @@ func (m *Masker) MaskValue(value any) any {
 		return v
 	case map[string]any:
 		out := make(map[string]any, len(v))
-		for k, val := range v {
+		// In order, so that of keys masked to the same text the same one stays.
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			val := v[k]
 			mk := m.MaskText(k)
 			if s, ok := val.(string); ok && k == "prestashop_version" && reShopVersion.MatchString(s) {
 				out[mk] = s // four numbers look like an IP address
@@ -233,7 +237,8 @@ func (m *Masker) MaskLabels(labels map[string]string) map[string]string {
 		return labels
 	}
 	out := make(map[string]string, len(labels))
-	for k, v := range labels {
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		v := labels[k]
 		mk := m.MaskText(k)
 		if IsSecretKey(k) {
 			out[mk] = Secret

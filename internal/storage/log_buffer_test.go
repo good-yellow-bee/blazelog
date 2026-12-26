@@ -126,8 +126,8 @@ func TestLogBuffer_FailedInsertGivesEntriesBack(t *testing.T) {
 	repo.gate <- struct{}{}
 
 	for _, ch := range []<-chan error{inserting, waiting} {
-		if err := result(t, ch); !errors.Is(err, down) {
-			t.Errorf("result = %v, want the insert error", err)
+		if err := result(t, ch); !errors.Is(err, ErrStorageFailed) {
+			t.Errorf("result = %v, want ErrStorageFailed", err)
 		}
 	}
 	if s := b.Stats(); s.Pending != 0 {
@@ -219,6 +219,40 @@ func TestLogBuffer_FailedFlushSaysWhetherEntriesAreLost(t *testing.T) {
 	}
 	if got := run([]*LogRecord{{Message: "old agent"}}); strings.Contains(got, "nothing is lost") || strings.Contains(got, "stored again") || !strings.Contains(got, "ERROR: 1 entries") {
 		t.Errorf("entries lost at the stop: %s", got)
+	}
+}
+
+func TestLogBuffer_FailedInsertHidesDriverErrorFromAgents(t *testing.T) {
+	const secretDetail = "dial tcp 10.99.0.5:9000: internal-marker"
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	repo := &fakeRepo{err: errors.New(secretDetail), gate: make(chan struct{})}
+	b := NewLogBuffer(repo, &LogBufferConfig{BatchSize: 1, FlushInterval: time.Hour})
+
+	inFlight := b.AddBatch(batchOf("agent-a-1"))
+	for queued := 1; queued > 0; time.Sleep(time.Millisecond) {
+		b.mu.Lock()
+		queued = len(b.queue)
+		b.mu.Unlock()
+	}
+	queuedOther := b.AddBatch(batchOf("agent-b-1"))
+	repo.gate <- struct{}{}
+
+	for name, ch := range map[string]<-chan error{"inFlight": inFlight, "queuedOther": queuedOther} {
+		err := result(t, ch)
+		if !errors.Is(err, ErrStorageFailed) {
+			t.Fatalf("%s: result = %v, want ErrStorageFailed", name, err)
+		}
+		if strings.Contains(err.Error(), secretDetail) {
+			t.Errorf("%s: agent received raw driver error: %v", name, err)
+		}
+	}
+	close(repo.gate)
+	b.Close()
+	if !strings.Contains(logged.String(), secretDetail) {
+		t.Errorf("server log missing underlying error detail: %s", logged.String())
 	}
 }
 
@@ -334,8 +368,8 @@ func TestLogBuffer_ByteBudgetInFlightChargedAndReleased(t *testing.T) {
 	repo.gate <- struct{}{}
 
 	for _, ch := range []<-chan error{third, fourth} {
-		if err := result(t, ch); !errors.Is(err, down) {
-			t.Errorf("failed batch result = %v, want %v", err, down)
+		if err := result(t, ch); !errors.Is(err, ErrStorageFailed) {
+			t.Errorf("failed batch result = %v, want ErrStorageFailed", err)
 		}
 	}
 	b.mu.Lock()

@@ -49,12 +49,14 @@ func setupBenchmarkData(b *testing.B, store *ClickHouseStorage, count int) {
 				URI:        fmt.Sprintf("/api/v1/resource/%d", rand.Intn(100)),
 			}
 		}
-		store.Logs().InsertBatch(ctx, entries)
+		if err := store.Logs().InsertBatch(ctx, entries); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkInsertBatch_1000(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -70,12 +72,14 @@ func BenchmarkInsertBatch_1000(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().InsertBatch(ctx, entries)
+		if err := store.Logs().InsertBatch(ctx, entries); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkInsertBatch_5000(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -91,12 +95,14 @@ func BenchmarkInsertBatch_5000(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().InsertBatch(ctx, entries)
+		if err := store.Logs().InsertBatch(ctx, entries); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkQuery_LastHour(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -111,12 +117,14 @@ func BenchmarkQuery_LastHour(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().Query(ctx, filter)
+		if _, err := store.Logs().Query(ctx, filter); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkQuery_Last24Hours(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -131,12 +139,14 @@ func BenchmarkQuery_Last24Hours(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().Query(ctx, filter)
+		if _, err := store.Logs().Query(ctx, filter); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkQuery_Last7Days(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -151,12 +161,14 @@ func BenchmarkQuery_Last7Days(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().Query(ctx, filter)
+		if _, err := store.Logs().Query(ctx, filter); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkQuery_WithLevelFilter(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -172,12 +184,14 @@ func BenchmarkQuery_WithLevelFilter(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().Query(ctx, filter)
+		if _, err := store.Logs().Query(ctx, filter); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkSearch_Token(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -194,12 +208,14 @@ func BenchmarkSearch_Token(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().Query(ctx, filter)
+		if _, err := store.Logs().Query(ctx, filter); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkSearch_Substring(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -216,12 +232,14 @@ func BenchmarkSearch_Substring(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().Query(ctx, filter)
+		if _, err := store.Logs().Query(ctx, filter); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkSearch_Phrase(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -238,12 +256,14 @@ func BenchmarkSearch_Phrase(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().Query(ctx, filter)
+		if _, err := store.Logs().Query(ctx, filter); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkAggregation_ErrorRates(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -257,12 +277,14 @@ func BenchmarkAggregation_ErrorRates(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().GetErrorRates(ctx, filter)
+		if _, err := store.Logs().GetErrorRates(ctx, filter); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkAggregation_TopSources(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -276,12 +298,14 @@ func BenchmarkAggregation_TopSources(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().GetTopSources(ctx, filter, 10)
+		if _, err := store.Logs().GetTopSources(ctx, filter, 10); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkAggregation_LogVolume(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -295,12 +319,14 @@ func BenchmarkAggregation_LogVolume(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().GetLogVolume(ctx, filter, "hour")
+		if _, err := store.Logs().GetLogVolume(ctx, filter, "hour"); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 func BenchmarkAggregation_HTTPStats(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -314,14 +340,16 @@ func BenchmarkAggregation_HTTPStats(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		store.Logs().GetHTTPStats(ctx, filter)
+		if _, err := store.Logs().GetHTTPStats(ctx, filter); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 // BenchmarkQuery_Concurrent measures Query performance under parallel load.
 // Tests the immutable filter pattern (local copy instead of input mutation).
 func BenchmarkQuery_Concurrent(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -338,7 +366,10 @@ func BenchmarkQuery_Concurrent(b *testing.B) {
 			Limit:     100,
 		}
 		for pb.Next() {
-			store.Logs().Query(ctx, filter)
+			if _, err := store.Logs().Query(ctx, filter); err != nil {
+				b.Error(err)
+				return
+			}
 		}
 	})
 }
@@ -347,7 +378,7 @@ func BenchmarkQuery_Concurrent(b *testing.B) {
 // Before the fix, filter.Limit would be mutated during Query execution.
 // This benchmark ensures the same filter object works correctly across calls.
 func BenchmarkQuery_FilterReuse(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -373,14 +404,16 @@ func BenchmarkQuery_FilterReuse(b *testing.B) {
 			b.Fatalf("filter.Limit mutated: expected 50, got %d", filter.Limit)
 		}
 		// Verify HasMore works correctly with limit+1 optimization
-		_ = result.HasMore
+		if !result.HasMore {
+			b.Fatal("expected another page")
+		}
 	}
 }
 
 // BenchmarkQuery_LimitPlusOneOptimization measures the limit+1 optimization.
 // Compares performance of queries that trigger HasMore detection.
 func BenchmarkQuery_LimitPlusOneOptimization(b *testing.B) {
-	store, cleanup := setupClickHouseTest(&testing.T{})
+	store, cleanup := setupClickHouseTest(b)
 	defer cleanup()
 
 	setupBenchmarkData(b, store, 10000)
@@ -397,10 +430,12 @@ func BenchmarkQuery_LimitPlusOneOptimization(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		result, _ := store.Logs().Query(ctx, filter)
-		// Ensure we're actually testing the limit+1 path
-		if result != nil && !result.HasMore && len(result.Entries) == 10 {
-			// This is fine - just means we hit exactly the limit
+		result, err := store.Logs().Query(ctx, filter)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if !result.HasMore {
+			b.Fatal("expected another page")
 		}
 	}
 }

@@ -187,8 +187,9 @@ type LogFilter struct {
 	After *LogPosition
 
 	// Pagination.
-	Limit  int
-	Offset int
+	SkipTotal bool // Return entries and HasMore only.
+	Limit     int
+	Offset    int
 
 	// Sorting (default: timestamp DESC).
 	OrderBy   string // "timestamp", "level"
@@ -214,6 +215,7 @@ type LogQueryResult struct {
 
 // AggregationFilter defines parameters for aggregation queries.
 type AggregationFilter struct {
+	SkipTopURIs       bool
 	ProjectID         string   // Single project filter.
 	ProjectIDs        []string // Multiple projects filter.
 	IncludeUnassigned bool     // Include logs where project_id = ''.
@@ -263,14 +265,15 @@ type URICount struct {
 
 // ContextFilter defines parameters for fetching logs surrounding a target log.
 type ContextFilter struct {
-	TargetID     string    // Anchor log UUID
-	ProjectID    string    // For access filtering
-	AgentID      string    // Group by same agent
-	Timestamp    time.Time // Anchor timestamp
-	Before       int       // Count before (max 50)
-	After        int       // Count after (max 50)
-	BeforeCursor string    // Optional: timestamp:id for pagination
-	AfterCursor  string    // Optional: timestamp:id for pagination
+	Target       *LogRecord // Already authorized by the caller, when available.
+	TargetID     string     // Anchor log UUID
+	ProjectID    string     // For access filtering
+	AgentID      string     // Group by same agent
+	Timestamp    time.Time  // Anchor timestamp
+	Before       int        // Count before (max 50)
+	After        int        // Count after (max 50)
+	BeforeCursor string     // Optional: timestamp:id for pagination
+	AfterCursor  string     // Optional: timestamp:id for pagination
 }
 
 // ContextResult contains logs surrounding a target log entry.

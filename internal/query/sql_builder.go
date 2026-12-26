@@ -26,6 +26,9 @@ func NewSQLBuilder(fields map[string]FieldDef) *SQLBuilder {
 	return &SQLBuilder{fields: fields}
 }
 
+// CurrentTime is bound once per storage query, including all its page and count reads.
+type CurrentTime struct{}
+
 // BuildResult contains the generated SQL and parameters.
 type BuildResult struct {
 	SQL  string
@@ -400,7 +403,8 @@ func (v *sqlVisitor) visitCall(n *ast.CallNode) (string, error) {
 
 	switch callee.Value {
 	case "now":
-		return "now()", nil
+		v.args = append(v.args, CurrentTime{})
+		return "fromUnixTimestamp64Milli(toInt64(?))", nil
 
 	case "duration":
 		if len(n.Arguments) != 1 {
@@ -518,6 +522,9 @@ func (v *sqlVisitor) handleStringMethod(n *ast.BinaryNode) (string, error) {
 		return "", err
 	}
 
+	if _, literal := n.Right.(*ast.StringNode); !literal && n.Operator != "matches" {
+		right = "lowerUTF8(" + right + ")"
+	}
 	switch n.Operator {
 	case "contains":
 		return fmt.Sprintf("position(lowerUTF8(%s), %s) > 0", left, right), nil

@@ -129,6 +129,9 @@ func (a *Agent) sendOver(ctx context.Context, l *lane, client *Client) error {
 				if len(sent) == 0 {
 					overdue.Reset(ackTimeout)
 				}
+				for i, data := range batch.Entries {
+					batch.Entries[i] = fitDepth(data) // stored by an agent without this limit
+				}
 				var sendTimedOut atomic.Bool
 				sendTimer := time.AfterFunc(ackTimeout, func() {
 					sendTimedOut.Store(true)

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const lowerIndex = ", INDEX idx_message_lower lowerUTF8(message) TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4"
@@ -105,25 +107,20 @@ func TestClickHouseStorage_SearchIndexOnFilledTable_Integration(t *testing.T) {
 	t.Log(plan.String())
 }
 
-// A ClickHouse user with rights on its own database only can still delete, and
-// an earlier table still gets the index.
+// A ClickHouse user with rights on its own database only still gets the search index
+// on an earlier table, while deletions are refused until SELECT ON system.mutations is granted.
 func TestClickHouseStorage_SearchIndexWithoutSystemGrants_Integration(t *testing.T) {
 	admin, cleanup := setupClickHouseTest(t)
 	defer cleanup()
 	ctx := context.Background()
-	for _, statement := range []string{
-		"CREATE USER IF NOT EXISTS blazelog_limited IDENTIFIED WITH no_password",
-		"GRANT ALL ON blazelog_test.* TO blazelog_limited",
-		"ALTER TABLE logs DROP INDEX idx_message_lower",
-	} {
-		if _, err := admin.db.ExecContext(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	defer admin.db.ExecContext(ctx, "DROP USER blazelog_limited")
+	name := "limited_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	mustExec(t, admin, "CREATE USER "+name+" IDENTIFIED WITH no_password")
+	defer mustExec(t, admin, "DROP USER "+name)
+	mustExec(t, admin, "GRANT ALL ON blazelog_test.* TO "+name)
+	mustExec(t, admin, "ALTER TABLE logs DROP INDEX idx_message_lower")
 
 	config := *admin.config
-	config.Username = "blazelog_limited"
+	config.Username = name
 	store := NewClickHouseStorage(&config)
 	if err := store.Open(); err != nil {
 		t.Fatalf("open: %v", err)
@@ -140,7 +137,7 @@ func TestClickHouseStorage_SearchIndexWithoutSystemGrants_Integration(t *testing
 	if !strings.Contains(create, "idx_message_lower") {
 		t.Errorf("no search index: %s", create)
 	}
-	if _, err := store.Logs().DeleteByProjectText(ctx, "shop", "request"); err != nil {
-		t.Errorf("delete: %v", err)
+	if _, err := store.Logs().DeleteByProjectText(ctx, "shop", "request"); !errors.Is(err, ErrMutationsUnreadable) {
+		t.Errorf("delete = %v, want ErrMutationsUnreadable", err)
 	}
 }
