@@ -642,37 +642,18 @@ func (c *clause) sql(keyword string) string {
 	return " " + keyword + " " + strings.Join(c.conditions, " AND ")
 }
 
-// recordKey identifies a log row and places it on a page.
-type recordKey struct {
-	millis int64
-	id     string
-}
-
 // queryPage returns one page of full log rows, and whether more follow.
+// Rows in skip are left out and take no place on the page.
 // It sorts only the keys and then loads the rows of the page, because sorting full rows takes far more memory.
 // These are two queries: a subquery may see newer rows than the query around it, which would shorten the page.
-func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where clause, order string, limit, offset int) ([]*LogRecord, bool, error) {
+func (r *clickhouseLogRepo) queryPage(ctx context.Context, prewhere, where clause, order string, limit, offset int, skip map[LogKey]struct{}) ([]*LogRecord, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, maxReadTime)
 	defer cancel()
-	return r.readPage(ctx, prewhere, where, order, limit, offset, true)
+	return r.readPage(ctx, prewhere, where, order, limit, offset, skip, true)
 }
 
-func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause, order string, limit, offset int, retry bool) ([]*LogRecord, bool, error) {
-	query := fmt.Sprintf("SELECT timestamp, id FROM logs%s%s ORDER BY %s LIMIT %d OFFSET %d",
-		prewhere.sql("PREWHERE"), where.sql("WHERE"), order, limit+1, max(offset, 0))
-
-	var keys []recordKey
-	var tuples []string
-	err := r.readWithPolicy(ctx, query, slices.Concat(prewhere.args, where.args), where.omitQueryLog, func(rows *sql.Rows) error {
-		var ts time.Time
-		var id string
-		if err := rows.Scan(&ts, &id); err != nil {
-			return err
-		}
-		keys = append(keys, recordKey{ts.UnixMilli(), id})
-		tuples = append(tuples, fmt.Sprintf("('%s','%s')", ts.UTC().Format("2006-01-02 15:04:05.000"), id))
-		return nil
-	})
+func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause, order string, limit, offset int, skip map[LogKey]struct{}, retry bool) ([]*LogRecord, bool, error) {
+	keys, err := r.readKeys(ctx, prewhere, where, order, limit, offset, skip)
 	if err != nil {
 		return nil, false, fmt.Errorf("select keys: %w", err)
 	}
@@ -681,7 +662,11 @@ func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause
 	}
 	hasMore := len(keys) > limit
 	if hasMore {
-		keys, tuples = keys[:limit], tuples[:limit]
+		keys = keys[:limit]
+	}
+	tuples := make([]string, len(keys))
+	for i, key := range keys {
+		tuples[i] = fmt.Sprintf("('%s','%s')", time.UnixMilli(key.Millis).UTC().Format("2006-01-02 15:04:05.000"), key.ID)
 	}
 
 	rowsFilter := prewhere
@@ -693,9 +678,9 @@ func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause
 	if err != nil {
 		return nil, false, fmt.Errorf("load rows: %w", err)
 	}
-	byKey := make(map[recordKey]*LogRecord, len(records))
+	byKey := make(map[LogKey]*LogRecord, len(records))
 	for _, record := range records {
-		byKey[recordKey{record.Timestamp.UnixMilli(), record.ID}] = record
+		byKey[LogKey{record.Timestamp.UnixMilli(), record.ID}] = record
 	}
 	entries := make([]*LogRecord, 0, len(keys))
 	for _, key := range keys {
@@ -703,10 +688,43 @@ func (r *clickhouseLogRepo) readPage(ctx context.Context, prewhere, where clause
 			entries = append(entries, record)
 		} else if retry {
 			// A deletion between the two reads can make a full page look like the last one.
-			return r.readPage(ctx, prewhere, where, order, limit, offset, false)
+			return r.readPage(ctx, prewhere, where, order, limit, offset, skip, false)
 		}
 	}
 	return entries, hasMore, nil
+}
+
+// readKeys returns the keys of a page and of the row after it. With skip, a key comes once.
+func (r *clickhouseLogRepo) readKeys(ctx context.Context, prewhere, where clause, order string, limit, offset int, skip map[LogKey]struct{}) ([]LogKey, error) {
+	for wanted := limit + 1 + len(skip); ; wanted *= 2 {
+		query := fmt.Sprintf("SELECT timestamp, id FROM logs%s%s ORDER BY %s LIMIT %d OFFSET %d",
+			prewhere.sql("PREWHERE"), where.sql("WHERE"), order, wanted, max(offset, 0))
+
+		var keys []LogKey
+		found := 0
+		err := r.readWithPolicy(ctx, query, slices.Concat(prewhere.args, where.args), where.omitQueryLog, func(rows *sql.Rows) error {
+			var ts time.Time
+			var id string
+			if err := rows.Scan(&ts, &id); err != nil {
+				return err
+			}
+			found++
+			key := LogKey{ts.UnixMilli(), id}
+			if _, ok := skip[key]; ok {
+				return nil
+			}
+			// Rows of one key follow each other.
+			if skip != nil && len(keys) > 0 && keys[len(keys)-1] == key {
+				return nil
+			}
+			keys = append(keys, key)
+			return nil
+		})
+		// Entries that are stored twice can fill the read: then the page needs a longer one.
+		if err != nil || skip == nil || len(keys) > limit || found < wanted {
+			return keys, err
+		}
+	}
 }
 
 func normalizePage(limit, offset int) (int, int) {
@@ -728,7 +746,7 @@ func (r *clickhouseLogRepo) Query(ctx context.Context, filter *LogFilter) (*LogQ
 	if err != nil {
 		return nil, err
 	}
-	entries, hasMore, err := r.queryPage(ctx, prewhere, where, orderOf(filter), limit, offset)
+	entries, hasMore, err := r.queryPage(ctx, prewhere, where, orderOf(filter), limit, offset, filter.Skip)
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", filterError(filter, err))
 	}
@@ -1187,7 +1205,7 @@ func (r *clickhouseLogRepo) GetContext(ctx context.Context, filter *ContextFilte
 		prewhere.add("project_id = ?", filter.ProjectID)
 		where.add("agent_id = ?", filter.AgentID)
 		where.add("(timestamp, id) "+comparison+" "+positionParam, positionArgs(cursor)...)
-		return r.queryPage(ctx, prewhere, where, order, limit, 0)
+		return r.queryPage(ctx, prewhere, where, order, limit, 0, nil)
 	}
 
 	// Query BEFORE logs (older than anchor)

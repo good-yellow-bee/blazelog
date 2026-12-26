@@ -71,6 +71,7 @@ type Handler struct {
 	queryTimeout       time.Duration
 	streamMaxDuration  time.Duration
 	streamPollInterval time.Duration
+	logFlushInterval   time.Duration
 }
 
 // HandlerConfig configures API safety limits for logs handlers.
@@ -79,6 +80,7 @@ type HandlerConfig struct {
 	QueryTimeout       time.Duration
 	StreamMaxDuration  time.Duration
 	StreamPollInterval time.Duration
+	LogFlushInterval   time.Duration
 }
 
 // NewHandler creates a new logs handler.
@@ -112,6 +114,7 @@ func NewHandlerWithStorageAndConfig(logStore storage.LogStorage, store storage.S
 		queryTimeout:       cfg.QueryTimeout,
 		streamMaxDuration:  cfg.StreamMaxDuration,
 		streamPollInterval: cfg.StreamPollInterval,
+		logFlushInterval:   cfg.LogFlushInterval,
 	}
 }
 
@@ -799,8 +802,7 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	// Create SSE writer
 	sse := NewSSEWriter(w, flusher)
 
-	// Position of the last sent entry
-	position := storage.LogPosition{Timestamp: startTime}
+	tail := storage.NewLogTail(startTime, h.logFlushInterval)
 
 	// Heartbeat interval
 	heartbeatInterval := 15 * time.Second
@@ -838,11 +840,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Build filter with time range and refresh account/project access
+		// Refresh account/project access
 		filter := *baseFilter
-		filter.StartTime = position.Timestamp
-		filter.After = &position
-		filter.EndTime = time.Now()
 		if h.store != nil && userID != "" {
 			role := middleware.GetRole(ctx)
 			if h.store.Users() != nil {
@@ -883,7 +882,7 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 
 		// Query for new logs
 		queryCtx, cancel := h.newQueryContext(ctx)
-		result, err := h.logStorage.Logs().Query(queryCtx, &filter)
+		entries, hasMore, err := tail.Next(queryCtx, h.logStorage.Logs(), &filter)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -909,18 +908,16 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		}
 
 		failures = 0
-		if !result.HasMore || len(result.Entries) == 0 {
+		if !hasMore || len(entries) == 0 {
 			pagesLeft = 0
 		}
 		// Send new logs
-		for _, entry := range result.Entries {
+		for _, entry := range entries {
 			resp := recordToResponse(entry)
 			data, _ := json.Marshal(resp)
 			if err := sse.SendEvent("log", string(data)); err != nil {
 				return // Client disconnected
 			}
-
-			position = storage.LogPosition{Timestamp: entry.Timestamp, ID: entry.ID}
 		}
 
 		// Send heartbeat if needed

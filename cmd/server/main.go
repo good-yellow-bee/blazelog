@@ -401,6 +401,13 @@ func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStora
 	if err != nil {
 		return nil, fmt.Errorf("parse api.stream_poll_interval: %w", err)
 	}
+	var logFlushInterval time.Duration
+	if cfg.ClickHouse.Enabled {
+		logFlushInterval, err = time.ParseDuration(cfg.ClickHouse.FlushInterval)
+		if err != nil {
+			return nil, fmt.Errorf("parse flush_interval: %w", err)
+		}
+	}
 
 	apiConfig := &api.Config{
 		Address:            cfg.Server.HTTPAddress,
@@ -422,6 +429,7 @@ func initAPIServer(cfg *Config, store storage.Storage, logStore storage.LogStora
 		QueryTimeout:       queryTimeout,
 		StreamMaxDuration:  streamMaxDuration,
 		StreamPollInterval: streamPollInterval,
+		LogFlushInterval:   logFlushInterval,
 		Verbose:            cfg.Verbose,
 	}
 

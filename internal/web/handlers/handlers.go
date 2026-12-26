@@ -21,6 +21,8 @@ type Handler struct {
 	lockoutTracker *auth.LockoutTracker
 	exportLimiter  *rate.Limiter
 	secureCookies  bool
+
+	logFlushInterval time.Duration
 }
 
 // HandlerConfig contains configuration for the web handler.
@@ -32,6 +34,7 @@ type HandlerConfig struct {
 	LockoutThreshold int
 	LockoutDuration  time.Duration
 	SecureCookies    bool
+	LogFlushInterval time.Duration
 }
 
 func NewHandler(storage storage.Storage, logStorage storage.LogStorage, sessions *session.Store, csrfKey string) *Handler {
@@ -62,6 +65,8 @@ func NewHandlerWithConfig(cfg HandlerConfig) *Handler {
 		lockoutTracker: auth.NewLockoutTracker(cfg.LockoutThreshold, cfg.LockoutDuration),
 		exportLimiter:  rate.NewLimiter(rate.Every(6*time.Second), 10),
 		secureCookies:  cfg.SecureCookies,
+
+		logFlushInterval: cfg.LogFlushInterval,
 	}
 }
 
