@@ -52,6 +52,8 @@ type ProjectRepository interface {
 	GetByID(ctx context.Context, id string) (*models.Project, error)
 	GetByName(ctx context.Context, name string) (*models.Project, error)
 	Update(ctx context.Context, project *models.Project) error
+	// UpdateFields writes only what is given: an empty name and a nil description keep the stored ones.
+	UpdateFields(ctx context.Context, id, name string, description *string, updatedAt time.Time) error
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context) ([]*models.Project, error)
 	AddUser(ctx context.Context, projectID, userID string, role models.Role) error

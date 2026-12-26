@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
@@ -22,6 +23,10 @@ func (m *mockProjectRepo) GetByID(ctx context.Context, id string) (*models.Proje
 func (m *mockProjectRepo) GetByName(ctx context.Context, name string) (*models.Project, error) {
 	return nil, nil
 }
+func (m *mockProjectRepo) UpdateFields(context.Context, string, string, *string, time.Time) error {
+	return nil
+}
+
 func (m *mockProjectRepo) Update(ctx context.Context, project *models.Project) error { return nil }
 func (m *mockProjectRepo) Delete(ctx context.Context, id string) error               { return nil }
 func (m *mockProjectRepo) List(ctx context.Context) ([]*models.Project, error)       { return nil, nil }
