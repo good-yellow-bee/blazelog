@@ -46,9 +46,9 @@ type Config struct {
 
 // Agent is the main BlazeLog agent with reliability features.
 type Agent struct {
-	config      *Config
-	connMgr     *ConnManager
-	heartbeater *Heartbeater
+	config       *Config
+	connMgr      *ConnManager
+	heartbeater  *Heartbeater
 	lanes        []*lane
 	positions    *position.Store
 	collectorsMu sync.Mutex
@@ -130,7 +130,7 @@ func New(cfg *Config) (*Agent, error) {
 	// A crash can come between writing entries and saving their read positions.
 	// Per lane: the last note of one can be older than the last of another.
 	laneEnds := make([][]position.Position, len(lanes))
-	laneEarliestNote := make([]int, len(lanes))
+	laneNeededNotes := make([][]bool, len(lanes))
 	var restoreErr error
 	for i, l := range lanes {
 		rawNotes := l.buffer.Notes()
@@ -142,9 +142,9 @@ func New(cfg *Config) (*Agent, error) {
 			}
 			noteEnds[j] = noted
 		}
-		ends, earliest := lastEndsFromNotes(noteEnds)
+		ends, needed := lastEndsFromNotes(noteEnds)
 		laneEnds[i] = ends
-		laneEarliestNote[i] = earliest
+		laneNeededNotes[i] = needed
 		if err := positions.Commit(ends...); err != nil && restoreErr == nil {
 			restoreErr = err
 		}
@@ -155,9 +155,7 @@ func New(cfg *Config) (*Agent, error) {
 			if len(laneEnds[i]) == 0 {
 				continue
 			}
-			if laneEarliestNote[i] > 0 {
-				l.buffer.AdvanceFirstNote(laneEarliestNote[i])
-			}
+			l.buffer.NeedNotes(laneNeededNotes[i])
 			notes, err := encodeEndsBounded(laneEnds[i], maxRecoveryNoteBytes)
 			if err != nil {
 				return fail(fmt.Errorf("encode restored read positions: %w", err))

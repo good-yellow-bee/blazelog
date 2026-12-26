@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	blazelogv1 "github.com/good-yellow-bee/blazelog/internal/proto/blazelog/v1"
@@ -740,6 +741,16 @@ func TestDiskBuffer_FailedCompactBoundsPhysicalFile(t *testing.T) {
 	}
 }
 
+// failGrowth makes shrinking fail as on a full disk when it writes past size.
+func failGrowth(b *DiskBuffer, size int64) {
+	b.failShrinkWrite = func(off int64, data []byte) error {
+		if off+int64(len(data)) > size {
+			return syscall.ENOSPC
+		}
+		return nil
+	}
+}
+
 func TestDiskBuffer_ShrinkToNoteCrashAtEveryStep(t *testing.T) {
 	type diskOp struct {
 		truncate bool
@@ -764,6 +775,7 @@ func TestDiskBuffer_ShrinkToNoteCrashAtEveryStep(t *testing.T) {
 		setup      func(t *testing.T, b *DiskBuffer)
 		keepNotes  [][]byte
 		partialAck bool
+		diskFull   bool // the file cannot grow
 		wantTokens []string
 	}{
 		{
@@ -851,6 +863,51 @@ func TestDiskBuffer_ShrinkToNoteCrashAtEveryStep(t *testing.T) {
 			keepNotes:  [][]byte{combined},
 			wantTokens: []string{string(note1)},
 		},
+		{
+			name: "disk_full_one_large_entry",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Write(bigEntries(1), note2); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keepNotes:  [][]byte{combined},
+			diskFull:   true,
+			wantTokens: []string{string(note1), string(note2)},
+		},
+		{
+			name: "disk_full_after_partial_ack",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Write(bigEntries(3), note2); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keepNotes:  [][]byte{note1, note2},
+			partialAck: true,
+			diskFull:   true,
+			wantTokens: []string{string(note1), string(note2)},
+		},
+		{
+			name: "disk_full_many_small_writes",
+			setup: func(t *testing.T, b *DiskBuffer) {
+				if err := b.Write([][]byte{[]byte("tiny")}, note1); err != nil {
+					t.Fatal(err)
+				}
+				for range 12 {
+					if err := b.Write([][]byte{[]byte(strings.Repeat("s", 40)), []byte("t")}, note2); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			keepNotes:  [][]byte{combined},
+			diskFull:   true,
+			wantTokens: []string{string(note1), string(note2)},
+		},
 	}
 
 	assertRecovers := func(t *testing.T, label string, raw []byte, wantTokens []string) {
@@ -882,6 +939,7 @@ func TestDiskBuffer_ShrinkToNoteCrashAtEveryStep(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			b := open(t, Config{Dir: t.TempDir()})
 			tc.setup(t, b)
 			b.Release()
@@ -906,6 +964,9 @@ func TestDiskBuffer_ShrinkToNoteCrashAtEveryStep(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			if tc.diskFull {
+				failGrowth(b, int64(len(preShrink)))
+			}
 			var ops []diskOp
 			b.onShrinkWrite = func(off int64, data []byte) {
 				ops = append(ops, diskOp{off: off, data: append([]byte(nil), data...)})
@@ -1080,7 +1141,7 @@ func TestDiskBuffer_KeepNotesFinishesShrinkAfterBackupHeaderCrash(t *testing.T) 
 	}
 }
 
-func TestDiskBuffer_AdvanceFirstNoteAvoidsBackupGrowth(t *testing.T) {
+func TestDiskBuffer_NeedNotesAvoidsBackupGrowth(t *testing.T) {
 	b := open(t, Config{Dir: t.TempDir()})
 	note1 := []byte(strings.Repeat("a", 120))
 	note2 := []byte(strings.Repeat("b", 120))
@@ -1099,7 +1160,7 @@ func TestDiskBuffer_AdvanceFirstNoteAvoidsBackupGrowth(t *testing.T) {
 	if len(notes) != 2 {
 		t.Fatalf("Notes() = %d, want 2", len(notes))
 	}
-	b.AdvanceFirstNote(1)
+	b.NeedNotes([]bool{false, true})
 	if err := b.KeepNotes([][]byte{note2}); err != nil {
 		t.Fatal(err)
 	}
@@ -1121,7 +1182,7 @@ func TestDiskBuffer_AdvanceFirstNoteAvoidsBackupGrowth(t *testing.T) {
 	}
 	reopened := reopen(t, b)
 	if got := reopened.Notes(); len(got) != 1 || !bytes.Equal(got[0], note2) {
-		t.Fatalf("reopened Notes mismatch after AdvanceFirstNote shrink")
+		t.Fatalf("reopened Notes mismatch after NeedNotes shrink")
 	}
 }
 
@@ -1163,5 +1224,175 @@ func TestDiskBuffer_KeepNotesRejectsAndPreservesOnOversizedNote(t *testing.T) {
 	got := string(bytes.Join(reopened.Notes(), []byte(",")))
 	if got != "note-1,note-2" {
 		t.Fatalf("reopened Notes = %q, want %q", got, "note-1,note-2")
+	}
+}
+
+// drained returns a buffer with a small first write and then the given ones, all
+// acknowledged, that is to shrink to kept without growing.
+func drained(t *testing.T, kept []byte, needed []bool, writes func(b *DiskBuffer)) *DiskBuffer {
+	t.Helper()
+	b := open(t, Config{Dir: t.TempDir()})
+	if err := b.Write([][]byte{[]byte("tiny")}, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	writes(b)
+	b = reopen(t, b)
+	b.Notes()
+	b.NeedNotes(needed)
+	batch, err := b.Next(1000, 1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.KeepNote([]byte("not yet"))
+	b.count++ // leaves the shrinking to the test
+	if err := b.Ack(batch); err != nil {
+		t.Fatal(err)
+	}
+	b.count--
+	b.KeepNote(kept)
+	failGrowth(b, b.end-b.base)
+	return b
+}
+
+func expectOnlyNote(t *testing.T, b *DiskBuffer, note []byte) {
+	t.Helper()
+	b = reopen(t, b)
+	defer b.Close()
+	if got := b.Notes(); len(got) != 1 || !bytes.Equal(got[0], note) || b.Len() != 0 {
+		t.Fatalf("got notes %q and %d entries, want only %q", got, b.Len(), note)
+	}
+	if info, err := os.Stat(b.path); err != nil || info.Size() != headerSize+recordHeaderSize+int64(len(note)) {
+		t.Fatalf("file is %d bytes, %v", info.Size(), err)
+	}
+}
+
+func TestDiskBuffer_FullDiskShrinkGoesOnAfterCrash(t *testing.T) {
+	kept := []byte("first|" + strings.Repeat("k", 200))
+	b := drained(t, kept, nil, func(b *DiskBuffer) {
+		for range 12 {
+			if err := b.Write([][]byte{[]byte(strings.Repeat("s", 40))}, []byte("later")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	var states [][]byte
+	snapshot := func() {
+		raw, err := os.ReadFile(b.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		states = append(states, raw)
+	}
+	b.onShrinkWrite = func(int64, []byte) { snapshot() }
+	b.onShrinkTruncate = func(int64) { snapshot() }
+	if err := b.Shrink(); err != nil {
+		t.Fatal(err)
+	}
+	expectOnlyNote(t, b, kept)
+
+	for i, raw := range states {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "buffer.dat"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		b := open(t, Config{Dir: dir})
+		if !bytes.Contains(bytes.Join(b.Notes(), nil), []byte("first")) {
+			t.Fatalf("step %d: first note is lost", i)
+		}
+		b.KeepNote(kept)
+		failGrowth(b, int64(len(raw)))
+		for b.Len() > 0 {
+			batch, err := b.Next(3, 1024)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Ack(batch); err != nil {
+				t.Fatalf("step %d: %v", i, err)
+			}
+		}
+		if err := b.Shrink(); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		expectOnlyNote(t, b, kept)
+	}
+}
+
+func TestDiskBuffer_FullDiskShrinkGoesOnAfterError(t *testing.T) {
+	kept := []byte("first|" + strings.Repeat("k", 200))
+	for failAt := 0; ; failAt++ {
+		b := drained(t, kept, nil, func(b *DiskBuffer) {
+			if err := b.Write([][]byte{[]byte(strings.Repeat("s", 1000))}, []byte("later")); err != nil {
+				t.Fatal(err)
+			}
+		})
+		noGrowth := b.failShrinkWrite
+		n := 0
+		b.failShrinkWrite = func(off int64, data []byte) error {
+			if err := noGrowth(off, data); err != nil {
+				return err
+			}
+			n++
+			if n > failAt {
+				return syscall.EIO
+			}
+			return nil
+		}
+		err := b.Shrink()
+		if err == nil {
+			if failAt < 4 {
+				t.Fatalf("shrinking took only %d writes", failAt)
+			}
+			b.Close()
+			return
+		}
+
+		// An entry written now must be there after a restart, whatever the header leads to.
+		pending := b.staged != nil
+		b.failShrinkWrite = noGrowth
+		if err := b.Write([][]byte{[]byte("new")}, []byte("newest")); err != nil {
+			t.Fatal(err)
+		}
+		b = reopen(t, b)
+		notes := string(bytes.Join(b.Notes(), []byte(",")))
+		if !strings.Contains(notes, "first") || !strings.HasSuffix(notes, "newest") {
+			t.Fatalf("failed at write %d: got notes %q", failAt, notes)
+		}
+		var last []byte
+		for batch, err := b.Next(1, 1024); batch.Size > 0; batch, err = b.Next(1, 1024) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			last = batch.Entries[0]
+		}
+		if string(last) != "new" {
+			t.Fatalf("failed at write %d (pending %v): last entry is %q", failAt, pending, last)
+		}
+		b.Close()
+	}
+}
+
+func TestDiskBuffer_FullDiskShrinkUsesRepeatedNotes(t *testing.T) {
+	kept := []byte("first|" + strings.Repeat("k", 300))
+	writes := func(b *DiskBuffer) {
+		for range 4 {
+			if err := b.Write([][]byte{[]byte("s")}, []byte(strings.Repeat("n", 250))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	b := drained(t, kept, []bool{true, false, false, false, true}, writes)
+	if err := b.Shrink(); err != nil {
+		t.Fatal(err)
+	}
+	expectOnlyNote(t, b, kept)
+
+	// Without room for a copy everything stays as it was.
+	b = drained(t, kept, nil, writes)
+	if err := b.Shrink(); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("shrinking without room for a copy: %v", err)
+	}
+	b = reopen(t, b)
+	if got := b.Notes(); len(got) != 5 || string(got[0]) != "first" {
+		t.Fatalf("got notes %q, want all 5", got)
 	}
 }
