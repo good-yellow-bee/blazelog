@@ -18,7 +18,11 @@ const (
 	personalPhonePattern   = `tele?phone(?:_?number)?|phone(?:_?number)?|mobile_?(?:phone|number)|fax|telefon`
 	personalOrderPattern   = `order_?(?:id|no|number|increment_?id)|increment_?id|numer_?zam[oó]wienia`
 
-	secretSuffix         = `(?:(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*|\]?(?:\[\w*\]){0,9}\s*(?:=|%3D)[ \t]*)`
+	secretSuffix = `(?:(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*|\]?(?:\[\w*\]){0,9}\s*(?:=|%3D)[ \t]*)`
+	// lateSecretSuffix is what secretSuffix lacks: a bracket before the closing quote
+	// ("login[password]":), and a separator and its quoted value on different lines.
+	lateSecretSuffix = `(?:(?:\]|(?:\[\w*\]){1,9}\]?)\\?["']\s*(?:=>|=|:)\s*|` +
+		`\\?["']?(?:[^\S\n]*\n\s*(?:=|%3D|:)\s*|\s*(?:=|%3D|:)[^\S\n]*\n\s*))`
 	printRSecretSuffix   = `(?::protected|:[\w\\]+:private)?\]\s*=>[ \t]*`
 	printRPersonalSuffix = `\]\s*=>\s*`
 	personalSuffix       = `(?:\]?\[\w*\])*\]?(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*`
@@ -65,6 +69,10 @@ var (
 	// 5b. Generic secret field prefix: name=val, name: val, "name": "val", \"name\":\"val\", 'name' => 'val', login[name]=val
 	reSecretFieldPrefix = regexp.MustCompile(
 		`(?i)((?:\\?["'])?[\w-]*?(?:` + secretNamesPattern + `)` + secretSuffix + `)`,
+	)
+
+	reLateSecretFieldPrefix = regexp.MustCompile(
+		`(?i)((?:\\?["'])?[\w-]*?(?:` + secretNamesPattern + `)` + lateSecretSuffix + `)`,
 	)
 
 	// 6. Known key prefixes
@@ -128,6 +136,10 @@ var (
 	// 20. URL query values
 	reURLQuery = regexp.MustCompile(`([?&])([^=&#\s"'<>]+=)([^&#\s"'<>]+)`)
 
+	// 21. Calls that PHP traces print with a password among the arguments
+	rePasswordCall = regexp.MustCompile(`(?:\b(?:PDO|mysqli|wpdb)->__construct|\bmysqli->real_connect|` +
+		`\b(?:_getPDO|mysqli_connect|mysqli_real_connect|password_verify|password_hash))\(`)
+
 	// Helper regexes for block/value parsing
 	reExported    = regexp.MustCompile(`(?i)^(?:(?:\(object\)\s*)?array\s*\(|[\w\\]+::__set_state\()`)
 	rePrintRBlock = regexp.MustCompile(`^(?:Array|[\w\\]+ (?:Object|Enum(?::\w+)?))\s*\(`)
@@ -146,6 +158,7 @@ var (
 		"tel", "phone", "mobile", "fax", "order", "increment", "numer")
 
 	secretFields   = newKeyed(reSecretFieldPrefix, secretWords, secretNamesPattern, secretSuffix)
+	lateSecrets    = newKeyed(reLateSecretFieldPrefix, secretWords, secretNamesPattern, lateSecretSuffix)
 	printRSecrets  = newKeyed(rePrintRSecret, secretWords, secretNamesPattern, printRSecretSuffix)
 	personalFields = newKeyed(rePersonalFieldPrefix, personalWords, anyPersonalPattern, personalSuffix)
 	printRPersonal = newKeyed(rePrintRPersonal, personalWords, anyPersonalPattern, printRPersonalSuffix)
@@ -274,7 +287,11 @@ func applyBuiltinRules(text string) string {
 		if h&hintEq != 0 && strings.Contains(text, "=>") && strings.Contains(text, "[") {
 			text = maskPrintRSecrets(text)
 		}
-		text = maskSecretFields(text)
+		text = maskSecretFields(text, &secretFields, false)
+		// A second pass, so that nothing the first one masks is read another way.
+		if strings.IndexByte(text, '\n') >= 0 || strings.IndexByte(text, ']') >= 0 {
+			text = maskSecretFields(text, &lateSecrets, true)
+		}
 	}
 
 	// 6. Keys with known prefixes (sk-, pk-, rk-, gh*_, xox*-, AKIA)
@@ -378,6 +395,11 @@ func applyBuiltinRules(text string) string {
 	// 20. URL query values
 	if h&(hintQuery|hintEq) == (hintQuery | hintEq) {
 		text = maskURLQueries(text)
+	}
+
+	// 21. Password arguments, last: the whole list goes, with what other rules left of it
+	if maybePasswordCall(text) {
+		text = maskPasswordCalls(text)
 	}
 
 	return text
@@ -637,12 +659,14 @@ func maskPrintRSecrets(text string) string {
 
 // --- Rule 5b: Generic secret fields ---
 
-func maskSecretFields(text string) string {
+// late is the pass for lateSecrets: none of its matches is a label like "[session]:", and
+// a value on another line is taken only if quoted.
+func maskSecretFields(text string, fields *keyed, late bool) string {
 	var b strings.Builder
 	cursor := 0
 	odd := foldsBeyondASCII(text)
 	for cursor < len(text) {
-		loc := secretFields.find(text, cursor, odd)
+		loc := fields.find(text, cursor, odd)
 		if loc == nil {
 			break
 		}
@@ -665,8 +689,15 @@ func maskSecretFields(text string) string {
 		prefix := text[start:end]
 		rest := text[end:]
 
+		// The "[secret]" an earlier rule wrote is no key; "login[secret]" is one.
+		if late && isPlaceholderKey(text, keyStart) {
+			b.WriteString(text[cursor:end])
+			cursor = end
+			continue
+		}
+
 		// Do not match "[session]: user logged in" (bracketed label with colon)
-		if start > 0 && text[start-1] == '[' && strings.HasSuffix(strings.TrimSpace(prefix), ":") {
+		if !late && start > 0 && text[start-1] == '[' && strings.HasSuffix(strings.TrimSpace(prefix), ":") {
 			b.WriteString(text[cursor:end])
 			cursor = end
 			continue
@@ -698,7 +729,7 @@ func maskSecretFields(text string) string {
 			}
 		} else {
 			// For =, %3D, : — don't consume across newlines if value is empty on this line
-			if strings.Contains(prefix, "\n") {
+			if strings.Contains(prefix, "\n") && !(late && startsQuoted(rest)) {
 				b.WriteString(text[cursor:end])
 				cursor = end
 				continue
@@ -729,7 +760,7 @@ func maskSecretFields(text string) string {
 			continue
 		}
 
-		if rest[0] == '"' || rest[0] == '\'' || (len(rest) >= 2 && rest[0] == '\\' && (rest[1] == '"' || rest[1] == '\'')) {
+		if startsQuoted(rest) {
 			if qEnd := scanQuotedString(text, end); qEnd >= 0 {
 				valEnd = qEnd
 			} else {
@@ -770,6 +801,19 @@ func maskSecretFields(text string) string {
 	}
 	b.WriteString(text[cursor:])
 	return b.String()
+}
+
+// isPlaceholderKey reports that the key at text[i] is inside a placeholder of its own.
+func isPlaceholderKey(text string, i int) bool {
+	return i > 0 && text[i-1] == '[' && (i == 1 || !isWordByte(text[i-2])) && rePlaceholderExact.MatchString(text[i-1:])
+}
+
+// startsQuoted reports a quote or an escaped quote at the start of s.
+func startsQuoted(s string) bool {
+	if len(s) >= 2 && s[0] == '\\' {
+		s = s[1:]
+	}
+	return s != "" && (s[0] == '"' || s[0] == '\'')
 }
 
 func isSecretWordStop(c byte) bool {
@@ -1507,6 +1551,47 @@ func maskURLQueries(text string) string {
 		b.WriteString(text[cursor:loc[6]])
 		b.WriteString(Query)
 		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
+}
+
+// --- Rule 21: Password arguments of PHP calls ---
+
+func maybePasswordCall(text string) bool {
+	return strings.Contains(text, "__construct(") || strings.Contains(text, "mysqli") ||
+		strings.Contains(text, "password_") || strings.Contains(text, "_getPDO(")
+}
+
+// maskPasswordCalls replaces the argument list of a call up to the last ")" of its line, or
+// the rest of a line that was cut off. A trace escaped into one line has "\n#" between its
+// frames. Quotes are not followed: a trace does not escape those inside an argument.
+func maskPasswordCalls(text string) string {
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range rePasswordCall.FindAllStringIndex(text, -1) {
+		open := loc[1]
+		if open < cursor || open >= len(text) || text[open] == ')' {
+			continue
+		}
+		args := text[open:]
+		if i := strings.IndexByte(args, '\n'); i >= 0 {
+			args = args[:i]
+		}
+		if i := strings.Index(args, `\n#`); i >= 0 {
+			args = args[:i]
+		}
+		if i := strings.LastIndexByte(args, ')'); i >= 0 {
+			args = args[:i]
+		} else {
+			args = strings.TrimRight(args, "\r")
+		}
+		b.WriteString(text[cursor:open])
+		b.WriteString(Secret)
+		cursor = open + len(args)
 	}
 	if cursor == 0 {
 		return text
