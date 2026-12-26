@@ -136,15 +136,6 @@ func isLogLevelColon(s string, colonIdx int) bool {
 	return false
 }
 
-func containsAnyFold(s string, needles ...string) bool {
-	for _, n := range needles {
-		if containsFoldASCII(s, n) {
-			return true
-		}
-	}
-	return false
-}
-
 func containsAnyExact(s string, needles ...string) bool {
 	for _, n := range needles {
 		if strings.Contains(s, n) {
@@ -154,20 +145,21 @@ func containsAnyExact(s string, needles ...string) bool {
 	return false
 }
 
-func maybeSecretField(s string) bool {
-	return containsAnyFold(s,
-		"pass", "pwd", "secret", "token", "key", "auth", "session",
-		"cookie", "sig", "phpsessid", "frontend", "adminhtml",
-	)
-}
-
-func maybePersonalField(s string) bool {
-	return containsAnyFold(s,
-		"name", "imi", "nazwisk", "street", "address", "post", "zip",
+var (
+	secretHints = newWords("pass", "pwd", "secret", "token", "key", "auth", "session",
+		"cookie", "sig", "phpsessid", "frontend", "adminhtml")
+	personalHints = newWords("name", "imi", "nazwisk", "street", "address", "post", "zip",
 		"city", "ulic", "miast", "kod", "phone", "mobile", "fax",
-		"telef", "order_", "orderid", "orderno", "ordernu", "orderin", "increment", "zam",
-	)
-}
+		"telef", "order_", "orderid", "orderno", "ordernu", "orderin", "increment", "zam")
+	labelledPhoneHints = newWords("tel", "phone", "mobile", "kom", "fax")
+	orderHints         = newWords("order", "zam", "increment")
+	authHints          = newWords("bearer", "basic", "token")
+	streetHints        = newWords("ulica", "aleja", "aleje", "osiedle", "plac")
+)
+
+func maybeSecretField(s string) bool { return secretHints.in(s) }
+
+func maybePersonalField(s string) bool { return personalHints.in(s) }
 
 // maybeKnownKeyPrefix checks in one pass for sk-/pk-/rk-/gh*_/xox*-/AKIA.
 func maybeKnownKeyPrefix(s string) bool {
@@ -198,19 +190,15 @@ func maybeKnownKeyPrefix(s string) bool {
 	return false
 }
 
-func maybeLabelledPhone(s string) bool {
-	return containsAnyFold(s, "tel", "phone", "mobile", "kom", "fax")
-}
+func maybeLabelledPhone(s string) bool { return labelledPhoneHints.in(s) }
 
-func maybeOrderWord(s string) bool {
-	return containsAnyFold(s, "order", "zam", "increment")
-}
+func maybeOrderWord(s string) bool { return orderHints.in(s) }
 
 func maybePolishStreet(s string, h textHints) bool {
 	if h&hintDot != 0 && containsAnyExact(s, "ul.", "al.", "os.", "pl.") {
 		return true
 	}
-	return containsAnyFold(s, "ulica", "aleja", "aleje", "osiedle", "plac")
+	return streetHints.in(s)
 }
 
 // maybeEnglishStreet checks if s has a house number followed by a capitalised word (e.g. "221B Baker").

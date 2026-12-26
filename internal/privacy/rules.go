@@ -18,6 +18,11 @@ const (
 	personalPhonePattern   = `tele?phone(?:_?number)?|phone(?:_?number)?|mobile_?(?:phone|number)|fax|telefon`
 	personalOrderPattern   = `order_?(?:id|no|number|increment_?id)|increment_?id|numer_?zam[oó]wienia`
 
+	secretSuffix         = `(?:(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*|\]?(?:\[\w*\]){0,9}\s*(?:=|%3D)[ \t]*)`
+	printRSecretSuffix   = `(?::protected|:[\w\\]+:private)?\]\s*=>[ \t]*`
+	printRPersonalSuffix = `\]\s*=>\s*`
+	personalSuffix       = `(?:\]?\[\w*\])*\]?(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*`
+
 	anyPersonalPattern = personalNamePattern + `|` + personalAddressPattern + `|` + personalPhonePattern + `|` + personalOrderPattern
 
 	upChars  = "A-ZÀ-ÖØ-ÞĄĆĘŁŃŚŹŻ"
@@ -55,11 +60,11 @@ var (
 	reURLCreds = regexp.MustCompile(`://([^/\s:@]+:[^/\s@]+)@`)
 
 	// 5a. print_r secret field: [password] => ...
-	rePrintRSecret = regexp.MustCompile(`(?i)\[[\w-]*?(?:` + secretNamesPattern + `)(?::protected|:[\w\\]+:private)?\]\s*=>[ \t]*`)
+	rePrintRSecret = regexp.MustCompile(`(?i)\[[\w-]*?(?:` + secretNamesPattern + `)` + printRSecretSuffix)
 
 	// 5b. Generic secret field prefix: name=val, name: val, "name": "val", \"name\":\"val\", 'name' => 'val', login[name]=val
 	reSecretFieldPrefix = regexp.MustCompile(
-		`(?i)((?:\\?["'])?[\w-]*?(?:` + secretNamesPattern + `)(?:(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*|\]?(?:\[\w*\]){0,9}\s*(?:=|%3D)[ \t]*))`,
+		`(?i)((?:\\?["'])?[\w-]*?(?:` + secretNamesPattern + `)` + secretSuffix + `)`,
 	)
 
 	// 6. Known key prefixes
@@ -87,11 +92,11 @@ var (
 	reIPv6Port = regexp.MustCompile(`^:\d{1,5}(?::?$|:?[^\w:])`)
 
 	// 14a. print_r personal field: [street] => ...
-	rePrintRPersonal = regexp.MustCompile(`(?i)\[(?P<key>[\w-]*?(?:` + anyPersonalPattern + `))\]\s*=>\s*`)
+	rePrintRPersonal = regexp.MustCompile(`(?i)\[(?P<key>[\w-]*?(?:` + anyPersonalPattern + `))` + printRPersonalSuffix)
 
 	// 14b. Generic personal field prefix
 	rePersonalFieldPrefix = regexp.MustCompile(
-		`(?i)((?:\\?["'])?(?P<key>[\w-]*?(?:` + anyPersonalPattern + `))(?:\]?\[\w*\])*\]?(?:\\?["'])?\s*(?:=>|=|%3D|:)\s*)`,
+		`(?i)((?:\\?["'])?(?P<key>[\w-]*?(?:` + anyPersonalPattern + `))` + personalSuffix + `)`,
 	)
 
 	// 15. Magento invalid value message
@@ -130,6 +135,27 @@ var (
 	reReasonWord  = regexp.MustCompile(`^(?:not|is|must|cannot|invalid|failed|already|too|was|should|missing|required|empty)\b`)
 	reNextPersKey = regexp.MustCompile(`(?i)^[\w-]*?(?:` + anyPersonalPattern + `)\s*(?:=|%3D|:)`)
 	rePlainTail   = regexp.MustCompile(`^[^\s\d]*\d\S*(?:\s+[^\s\d]*\d\S*)*`)
+)
+
+var (
+	// Every name in the patterns above begins with one of these words: one without is never found.
+	secretWords = newWords("pass", "pwd", "secret", "token", "api", "access", "auth", "session",
+		"cookie", "sig", "private", "client", "key", "phpsessid", "frontend", "adminhtml", "form_key")
+	personalWords = newWords("first", "last", "middle", "full", "sur", "customer", "contact", "imi", "nazwisko",
+		"street", "address", "post", "zip", "city", "ulica", "miasto", "kod",
+		"tel", "phone", "mobile", "fax", "order", "increment", "numer")
+
+	secretFields   = newKeyed(reSecretFieldPrefix, secretWords, secretNamesPattern, secretSuffix)
+	printRSecrets  = newKeyed(rePrintRSecret, secretWords, secretNamesPattern, printRSecretSuffix)
+	personalFields = newKeyed(rePersonalFieldPrefix, personalWords, anyPersonalPattern, personalSuffix)
+	printRPersonal = newKeyed(rePrintRPersonal, personalWords, anyPersonalPattern, printRPersonalSuffix)
+
+	labelledPhones = newStartsAt(reLabelledPhone, 0, wordStarts(labelledPhoneHints))
+	nationalPhones = newStartsAt(reNationalPhone, 24, nationalPhoneStarts)
+	orderWords     = newStartsAt(reOrderWord, 0, wordStarts(orderHints))
+	englishStreets = newStartsAt(reEnglishStreet, 0, houseNumberStarts)
+	ukPostcodes    = newStartsAt(reUKPostcode, 0, ukPostcodeStarts)
+	urlQueries     = newStartsAt(reURLQuery, 0, queryStarts)
 )
 
 // IsSecretKey returns true if key names a secret field (password, token, api_key, etc.).
@@ -234,7 +260,7 @@ func applyBuiltinRules(text string) string {
 	}
 
 	// 3. Authorization bearer/basic/token
-	if h&hintSpace != 0 && (containsFoldASCII(text, "bearer") || containsFoldASCII(text, "basic") || containsFoldASCII(text, "token")) {
+	if h&hintSpace != 0 && authHints.in(text) {
 		text = reAuthHeader.ReplaceAllString(text, "${1}${2}"+Token)
 	}
 
@@ -324,7 +350,7 @@ func applyBuiltinRules(text string) string {
 			text = maskPolishStreets(text)
 		}
 		if h&(hintDigit|hintSpaceUpper) == (hintDigit|hintSpaceUpper) && maybeEnglishStreet(text) {
-			text = reEnglishStreet.ReplaceAllString(text, Address)
+			text = englishStreets.replaceAll(text, Address)
 		}
 	}
 
@@ -334,7 +360,7 @@ func applyBuiltinRules(text string) string {
 			text = maskPolishPostcodes(text)
 		}
 		if h&(hintUpper|hintSpace) == (hintUpper|hintSpace) && maybeUKPostcode(text) {
-			text = reUKPostcode.ReplaceAllString(text, Address)
+			text = ukPostcodes.replaceAll(text, Address)
 		}
 	}
 
@@ -567,12 +593,13 @@ func closingLineEnd(text string, cursor int) int {
 func maskPrintRSecrets(text string) string {
 	var b strings.Builder
 	cursor := 0
+	odd := foldsBeyondASCII(text)
 	for cursor < len(text) {
-		loc := rePrintRSecret.FindStringIndex(text[cursor:])
+		loc := printRSecrets.find(text, cursor, odd)
 		if loc == nil {
 			break
 		}
-		end := cursor + loc[1]
+		end := loc[1]
 		rest := text[end:]
 
 		// Skip empty line or already masked placeholder alone on the line
@@ -613,13 +640,13 @@ func maskPrintRSecrets(text string) string {
 func maskSecretFields(text string) string {
 	var b strings.Builder
 	cursor := 0
+	odd := foldsBeyondASCII(text)
 	for cursor < len(text) {
-		loc := reSecretFieldPrefix.FindStringIndex(text[cursor:])
+		loc := secretFields.find(text, cursor, odd)
 		if loc == nil {
 			break
 		}
-		start := cursor + loc[0]
-		end := cursor + loc[1]
+		start, end := loc[0], loc[1]
 
 		// Check boundary before key name: (?<![\w-])
 		keyStart := start
@@ -869,7 +896,7 @@ func maskIntlPhones(text string) string {
 }
 
 func maskLabelledPhones(text string) string {
-	locs := reLabelledPhone.FindAllStringSubmatchIndex(text, -1)
+	locs := labelledPhones.findAll(text)
 	if len(locs) == 0 {
 		return text
 	}
@@ -921,7 +948,7 @@ func numBoundaryOK(text string, start, end int) bool {
 }
 
 func maskNationalPhones(text string) string {
-	locs := reNationalPhone.FindAllStringIndex(text, -1)
+	locs := nationalPhones.findAll(text)
 	if len(locs) == 0 {
 		return text
 	}
@@ -949,7 +976,7 @@ func stripPhoneExtensions(text string) string {
 // --- Rule 13: IPv6 ---
 
 func maskIPv6(text string) string {
-	locs := reIPv6.FindAllStringIndex(text, -1)
+	locs := findIPv6(text)
 	if len(locs) == 0 {
 		return text
 	}
@@ -1009,13 +1036,14 @@ func maskIPv6(text string) string {
 func maskPrintRPersonal(text string) string {
 	var b strings.Builder
 	cursor := 0
+	odd := foldsBeyondASCII(text)
 	for cursor < len(text) {
-		loc := rePrintRPersonal.FindStringSubmatchIndex(text[cursor:])
+		loc := printRPersonal.find(text, cursor, odd)
 		if loc == nil {
 			break
 		}
-		end := cursor + loc[1]
-		key := text[cursor+loc[2] : cursor+loc[3]]
+		end := loc[1]
+		key := text[loc[2]:loc[3]]
 		ph := PersonalPlaceholder(key)
 		if ph == "" {
 			b.WriteString(text[cursor:end])
@@ -1059,14 +1087,14 @@ func maskPrintRPersonal(text string) string {
 func maskPersonalFields(text string) string {
 	var b strings.Builder
 	cursor := 0
+	odd := foldsBeyondASCII(text)
 	for cursor < len(text) {
-		loc := rePersonalFieldPrefix.FindStringSubmatchIndex(text[cursor:])
+		loc := personalFields.find(text, cursor, odd)
 		if loc == nil {
 			break
 		}
-		start := cursor + loc[0]
-		end := cursor + loc[1]
-		key := text[cursor+loc[4] : cursor+loc[5]]
+		start, end := loc[0], loc[1]
+		key := text[loc[4]:loc[5]]
 		ph := PersonalPlaceholder(key)
 		if ph == "" {
 			b.WriteString(text[cursor:end])
@@ -1310,7 +1338,7 @@ func maskInvalidValue(text string) string {
 // --- Rule 16: Order numbers ---
 
 func maskOrderNumbers(text string) string {
-	locs := reOrderWord.FindAllStringSubmatchIndex(text, -1)
+	locs := orderWords.findAll(text)
 	if len(locs) == 0 {
 		return text
 	}
@@ -1466,15 +1494,23 @@ func maskRoleNames(text string) string {
 // --- Rule 20: URL query values ---
 
 func maskURLQueries(text string) string {
-	return reURLQuery.ReplaceAllStringFunc(text, func(m string) string {
-		eq := strings.IndexByte(m, '=')
-		if eq < 0 {
-			return m
+	locs := urlQueries.findAll(text)
+	if len(locs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, loc := range locs {
+		if val := text[loc[6]:loc[7]]; rePlaceholderExact.FindString(val) == val {
+			continue
 		}
-		val := m[eq+1:]
-		if rePlaceholderExact.FindString(val) == val {
-			return m
-		}
-		return m[:eq+1] + Query
-	})
+		b.WriteString(text[cursor:loc[6]])
+		b.WriteString(Query)
+		cursor = loc[1]
+	}
+	if cursor == 0 {
+		return text
+	}
+	b.WriteString(text[cursor:])
+	return b.String()
 }
