@@ -24,7 +24,8 @@ func TestEndOfDayWhenTheClockChanges(t *testing.T) {
 	for _, c := range []struct{ zone, day, next string }{
 		{"Europe/Warsaw", "2026-03-29", "2026-03-30"},
 		{"Europe/Warsaw", "2026-10-25", "2026-10-26"},
-		{"America/Santiago", "2026-09-05", "2026-09-06"}, // midnight is skipped
+		{"America/Santiago", "2026-09-05", "2026-09-06"}, // the midnight after it is skipped
+		{"America/Santiago", "2026-09-06", "2026-09-07"}, // its own midnight is skipped
 		{"America/Santiago", "2026-04-04", "2026-04-05"}, // the hour before midnight is repeated
 	} {
 		zone, err := time.LoadLocation(c.zone)
