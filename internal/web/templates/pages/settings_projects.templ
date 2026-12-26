@@ -435,6 +435,7 @@ templ ProjectsScript(cspNonce string) {
 					const project = this.selectedProject;
 					this.loadingMembers = true;
 					this.membersLoaded = false;
+					this.memberUserId = ''; // the options are rebuilt, so no choice stays visible
 					try {
 						const res = await request(`/api/v1/projects/${project.id}/users`);
 						const members = (await res.json()).data || [];
@@ -458,7 +459,10 @@ templ ProjectsScript(cspNonce string) {
 					}
 
 					const url = '/api/v1/projects' + (this.selectedProject ? '/' + this.selectedProject.id : '');
-					const body = { name: this.formName, description: this.formDescription };
+					// On edit send only what was changed, so a stale form does not undo another admin's change.
+					const body = {};
+					if (this.formName !== this.selectedProject?.name) body.name = this.formName;
+					if (this.formDescription !== (this.selectedProject?.description || '')) body.description = this.formDescription;
 					if (await this.submit(url, this.selectedProject ? 'PUT' : 'POST', body)) {
 						this.showFormModal = false;
 						this.loadProjects();
