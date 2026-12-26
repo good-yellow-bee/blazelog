@@ -27,13 +27,13 @@ type Server struct {
 
 func NewServer(storage storage.Storage, logStorage storage.LogStorage, csrfKey string, _ []string) *Server {
 	sessions := session.NewStore(24 * time.Hour)
-	return NewServerWithSessions(storage, logStorage, csrfKey, nil, sessions, false, 0, 0)
+	return NewServerWithSessions(storage, logStorage, csrfKey, nil, sessions, false, 0, 0, 0)
 }
 
 // NewServerWithSessions creates a new server with a provided session store.
 // This allows sharing the session store with the API server.
 // Note: trustedOrigins parameter is deprecated due to vulnerability GO-2025-3884.
-func NewServerWithSessions(storage storage.Storage, logStorage storage.LogStorage, csrfKey string, _ []string, sessions *session.Store, useSecureCookies bool, lockoutThreshold int, lockoutDuration time.Duration) *Server {
+func NewServerWithSessions(storage storage.Storage, logStorage storage.LogStorage, csrfKey string, _ []string, sessions *session.Store, useSecureCookies bool, lockoutThreshold int, lockoutDuration, logFlushInterval time.Duration) *Server {
 	return &Server{
 		handler: handlers.NewHandlerWithConfig(handlers.HandlerConfig{
 			Storage:          storage,
@@ -43,6 +43,7 @@ func NewServerWithSessions(storage storage.Storage, logStorage storage.LogStorag
 			LockoutThreshold: lockoutThreshold,
 			LockoutDuration:  lockoutDuration,
 			SecureCookies:    useSecureCookies,
+			LogFlushInterval: logFlushInterval,
 		}),
 		storage:          storage,
 		sessions:         sessions,

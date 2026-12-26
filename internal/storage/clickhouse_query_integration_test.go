@@ -369,3 +369,59 @@ func TestClickHouseStorage_Query_LargestExport_Integration(t *testing.T) {
 		t.Errorf("got %d entries of %d, want 10000 of %d", len(result.Entries), result.Total, len(want))
 	}
 }
+
+func TestLogTail_SendsEachEntryOnce_Integration(t *testing.T) {
+	store, cleanup := setupClickHouseTest(t)
+	defer cleanup()
+
+	// More entries in one second than the tail remembers: it has to forget them in the order of ClickHouse.
+	second := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	tail := NewLogTail(second.Add(-time.Minute), 0)
+	var got []*LogRecord
+	read := func() {
+		for more := true; more; {
+			var entries []*LogRecord
+			var err error
+			entries, more, err = tail.Next(t.Context(), store.Logs(), &LogFilter{Limit: 500, SkipTotal: true, OrderBy: "timestamp"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, entries...)
+		}
+	}
+
+	want := insertAt(t, store, slices.Repeat([]time.Time{second}, maxTailSent+1000)...)
+	read()
+	assertEachOnce(t, want, got)
+
+	next := second.Add(20 * time.Second)
+	for range 3 {
+		want = append(want, insertAt(t, store, slices.Repeat([]time.Time{next}, 50)...)...)
+		read()
+		read()
+	}
+	assertEachOnce(t, want, got)
+}
+
+func TestLogTail_AdvancesPastRepeatedRows_Integration(t *testing.T) {
+	store, cleanup := setupClickHouseTest(t)
+	defer cleanup()
+
+	second := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	want := insertAt(t, store, slices.Repeat([]time.Time{second}, 300)...)
+	if err := store.Logs().(*clickhouseLogRepo).insert(t.Context(), want); err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, insertAt(t, store, second.Add(time.Second))...)
+
+	tail := NewLogTail(second.Add(-time.Minute), 0)
+	var got []*LogRecord
+	for range 6 {
+		entries, _, err := tail.Next(t.Context(), store.Logs(), &LogFilter{Limit: 100, SkipTotal: true, OrderBy: "timestamp"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, entries...)
+	}
+	assertEachOnce(t, want, got)
+}

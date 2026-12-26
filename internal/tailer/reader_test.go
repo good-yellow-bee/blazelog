@@ -80,7 +80,10 @@ func (d *logDir) tail(pattern string, fromEnd bool, change func(*Options)) *tail
 	if change != nil {
 		change(opts)
 	}
-	mt, err := NewMultiTailer([]string{d.file(pattern)}, opts)
+	if !filepath.IsAbs(pattern) {
+		pattern = d.file(pattern)
+	}
+	mt, err := NewMultiTailer([]string{pattern}, opts)
 	d.must(err)
 	mt.watcher.Close() // no file events, as on a network mount
 	d.must(mt.start(context.Background(), fromEnd))
@@ -1464,6 +1467,53 @@ func TestNewWildcardFileCreatedAndRotatedWhileOff(t *testing.T) {
 	d.restart("*.log", true, 1, 0)
 }
 
+func TestNewWildcardFileRotatedWhileOffWithUncleanPattern(t *testing.T) {
+	t.Parallel()
+	for name, pattern := range map[string]string{
+		"double slash": "//*.log",
+		"dot":          "/./*.log",
+		"parent":       "/sub/../*.log",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newLogDir(t)
+			d.must(os.Mkdir(d.file("sub"), 0o700))
+			pattern := filepath.Dir(d.path) + pattern
+			d.add("old.log.1", 90, 95)
+			d.add("future.log.1", 96, 98)
+			future := time.Now().Add(2 * time.Hour)
+			d.must(os.Chtimes(d.file("future.log.1"), future, future))
+			d.add("a.log", 1, 1)
+			d.restart(pattern, true, 1, 0)
+
+			d.add("b.log", 2, 3)
+			d.rename("b.log", "b.log.1")
+			d.restart(pattern, true, 2, 3)
+			d.add("a.log", 4, 5)
+			d.add("future.log", 6, 7)
+			d.restart(pattern, true, 4, 7)
+			d.restart(pattern, true, 1, 0)
+		})
+	}
+}
+
+func TestFirstStartDoesNotImportArchiveDatedInTheFuture(t *testing.T) {
+	t.Parallel()
+	d := newLogDir(t)
+	store, options := d.store()
+	d.add("future.log.1", 96, 98)
+	future := time.Now().Add(2 * time.Hour)
+	d.must(os.Chtimes(d.file("future.log.1"), future, future))
+	l := d.tail("*.log", true, options)
+	l.expectNothing()
+	d.add("future.log", 1, 5)
+	l.collect(store, 1, 5)
+	l.mt.Stop()
+
+	d.add("future.log", 6, 10)
+	l = d.tail("*.log", true, options)
+	l.collect(store, 6, 10)
+}
+
 func TestCandidatesSkipsUnrelatedSiblings(t *testing.T) {
 	t.Parallel()
 	skipAsRoot(t)
@@ -1781,5 +1831,45 @@ func TestWildcardRestartWithManyHistoricalArchivesScansDirectoryOnce(t *testing.
 	}
 	if len(missed) != 1 || missed[0].at != d.file("fresh.log.1") {
 		t.Fatalf("missedFiles = %+v, want only fresh.log.1", missed)
+	}
+}
+
+func TestLateCopyAfterQuietPartial(t *testing.T) {
+	d := newLogDir(t)
+	d.append("app.log", "unfinished")
+	r := d.reader("app.log*")
+	r.opts.QuietAfter = time.Nanosecond
+	r.opts.PartialAfter = time.Nanosecond
+	r.pass()
+	s := r.streams[0]
+	s.lastData = time.Now().Add(-time.Hour)
+	r.quiet(s)
+	if got := r.texts(); !slices.Equal(got, []string{"unfinished", "quiet"}) {
+		t.Fatalf("before flush: %q", got)
+	}
+	d.must(os.Truncate(d.path, 0))
+	r.pass()
+	if len(r.replaced) != 1 {
+		t.Fatal("missing replacement")
+	}
+	r.replaced[0].since = time.Now().Add(-rotationAfter - time.Second)
+	r.opts.copyAfter = time.Hour
+	r.pass()
+	select {
+	case event := <-r.mt.lines:
+		if !event.Quiet || !event.Retired || event.Position.File != s.id {
+			t.Fatalf("final event: %+v", event)
+		}
+	default:
+		t.Fatal("no final event")
+	}
+	d.append("app.log.1", "unfinished rest\nnext\n")
+	r.pass()
+	if len(r.mt.lines) < 2 {
+		t.Fatalf("copy: %q", r.texts())
+	}
+	first, next := <-r.mt.lines, <-r.mt.lines
+	if first.Text != " rest" || !first.Continued || next.Text != "next" || next.Continued {
+		t.Fatalf("copy: %+v, %+v", first, next)
 	}
 }

@@ -37,6 +37,7 @@ type Config struct {
 	QueryTimeout       time.Duration // Timeout for storage-backed API calls
 	StreamMaxDuration  time.Duration // Max lifetime for log stream connections
 	StreamPollInterval time.Duration // Poll interval for stream query loop
+	LogFlushInterval   time.Duration // How often received entries are stored
 	Verbose            bool
 }
 

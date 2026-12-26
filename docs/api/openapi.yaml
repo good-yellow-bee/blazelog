@@ -576,6 +576,8 @@ paths:
       description: |
         Server-Sent Events. `log` carries an entry as in `/api/v1/logs`, `heartbeat` comes every 15 seconds,
         `error` carries a code and a message, `close` ends a stream after `api.stream_max_duration` (default 30 minutes).
+        Entries may come slightly out of the order of time. One stored more than `clickhouse.flush_interval`
+        plus 5 seconds after its own time, or behind 5,000 later ones, may be missing here; the search has it.
       parameters:
         - name: start
           in: query

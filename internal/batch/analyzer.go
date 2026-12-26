@@ -406,7 +406,7 @@ func skippedPaths(patterns []string) []string {
 				skipped = append(skipped, err.Error())
 			} else if !info.IsDir() {
 				found = true
-			} else if match == pattern {
+			} else if filepath.Clean(match) == filepath.Clean(pattern) {
 				skipped = append(skipped, match+" is a directory")
 			}
 		}

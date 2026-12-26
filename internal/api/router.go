@@ -113,6 +113,7 @@ func (s *Server) setupRouter() *chi.Mux {
 				QueryTimeout:       s.config.QueryTimeout,
 				StreamMaxDuration:  s.config.StreamMaxDuration,
 				StreamPollInterval: s.config.StreamPollInterval,
+				LogFlushInterval:   s.config.LogFlushInterval,
 			})
 
 			r.Get("/", logsHandler.Query)
@@ -248,7 +249,7 @@ func (s *Server) setupRouter() *chi.Mux {
 	// Web UI routes (mounted at root, but API routes take precedence)
 	// Share the session store with the web server so sessions work across both
 	if s.config.WebUIEnabled && s.config.CSRFSecret != "" {
-		webServer := web.NewServerWithSessions(s.storage, s.logStorage, s.config.CSRFSecret, s.config.TrustedOrigins, s.sessions, s.config.UseSecureCookies, s.config.LockoutThreshold, s.config.LockoutDuration)
+		webServer := web.NewServerWithSessions(s.storage, s.logStorage, s.config.CSRFSecret, s.config.TrustedOrigins, s.sessions, s.config.UseSecureCookies, s.config.LockoutThreshold, s.config.LockoutDuration, s.config.LogFlushInterval)
 		r.Mount("/", webServer.Routes(s.endAtStop(handlers.MaxStreamDuration)))
 	}
 

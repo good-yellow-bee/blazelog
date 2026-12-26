@@ -676,8 +676,7 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	// Position of the last sent entry
-	position := storage.LogPosition{Timestamp: startTime}
+	tail := storage.NewLogTail(startTime, h.logFlushInterval)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -719,9 +718,6 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		// Query new logs with refreshed account and project access
 		filter := *baseFilter
-		filter.StartTime = position.Timestamp
-		filter.After = &position
-		filter.EndTime = time.Now()
 		if h.storage != nil {
 			role := models.ParseRole(sess.Role)
 			if h.storage.Users() != nil {
@@ -761,7 +757,7 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		result, err := h.logStorage.Logs().Query(ctx, &filter)
+		entries, hasMore, err := tail.Next(ctx, h.logStorage.Logs(), &filter)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -792,13 +788,11 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 		}
 
 		failures = 0
-		if !result.HasMore || len(result.Entries) == 0 {
+		if !hasMore || len(entries) == 0 {
 			pagesLeft = 0
 		}
 		// Send new logs
-		for _, entry := range result.Entries {
-			position = storage.LogPosition{Timestamp: entry.Timestamp, ID: entry.ID}
-
+		for _, entry := range entries {
 			item := recordToLogItem(entry)
 			data, err := json.Marshal(item)
 			if err != nil {

@@ -159,6 +159,7 @@ func (r *reader) open(fromEnd bool) error {
 			for i := range futureNotes {
 				if !have[futureNotes[i].Path] {
 					start = append(start, futureNotes[i])
+					r.seen[futureNotes[i].Path] = futureNotes[i].Seen
 					have[futureNotes[i].Path] = true
 				}
 			}
@@ -975,9 +976,8 @@ func (r *reader) missedFiles() []file {
 						if matchedBase != "" {
 							return
 						}
-						cand := filepath.Join(dir, baseName)
-						if matchesAnyPattern(patterns, cand) {
-							matchedBase = cand
+						if matchesAnyName(patterns, baseName) {
+							matchedBase = filepath.Join(dir, baseName)
 						}
 					})
 					if matchedBase == "" {
@@ -1019,9 +1019,11 @@ func (r *reader) missedFiles() []file {
 	return files
 }
 
-func matchesAnyPattern(patterns []string, path string) bool {
+// matchesAnyName matches a name in a directory that the patterns were expanded to.
+// The directory is left out: its path is clean, that of a pattern may not be.
+func matchesAnyName(patterns []string, name string) bool {
 	for _, pattern := range patterns {
-		if matched, _ := filepath.Match(pattern, path); matched {
+		if matched, _ := filepath.Match(filepath.Base(pattern), name); matched {
 			return true
 		}
 	}
@@ -1202,6 +1204,7 @@ func (r *reader) returned(s *stream) bool {
 		}
 		if (s.at == p.Path || isRotated(r.target(p.Path), s.at)) && (p.Offset > int64(p.File.HeadLen) || sameInode(s, p)) && r.hasContent(s.f, p) && s.skipTo(p.Offset) == nil {
 			s.path, s.id, s.hasID = p.Path, p.File, true
+			s.continued = len(s.tail) > 0 && s.tail[len(s.tail)-1] != '\n'
 			r.addStream(s)
 			r.replaced = slices.DeleteFunc(r.replaced, func(c *replacedContent) bool { return c.mark.File == p.File })
 			if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), p.File); err != nil {
@@ -1241,6 +1244,7 @@ func (r *reader) continued(s *stream) *stream {
 			if err := old.skipTo(c.mark.Offset); err != nil {
 				return nil
 			}
+			old.continued = len(old.tail) > 0 && old.tail[len(old.tail)-1] != '\n'
 		}
 		old.moveTo(s)
 		r.replaced = slices.Delete(r.replaced, i, i+1)
@@ -1478,7 +1482,7 @@ func (r *reader) quiet(s *stream) bool {
 			return false
 		}
 	}
-	if r.opts.QuietAfter > 0 && s.unquiet && idle >= r.opts.QuietAfter && !r.sendQuiet(s) {
+	if r.opts.QuietAfter > 0 && s.unquiet && idle >= r.opts.QuietAfter && !r.sendQuiet(s, false) {
 		return false
 	}
 	if idle >= r.opts.closeAfter {
@@ -1492,7 +1496,7 @@ func (r *reader) flush(s *stream) bool {
 	if s.hasPartial() && !r.sendText(s, s.read, s.tail, true) {
 		return false
 	}
-	return r.opts.QuietAfter == 0 || !s.unquiet || r.sendQuiet(s)
+	return r.opts.QuietAfter == 0 || (!s.unquiet && !s.continued) || r.sendQuiet(s, true)
 }
 
 // replace handles a file whose content was exchanged in place, as copytruncate does, or
@@ -1571,13 +1575,14 @@ func (r *reader) findCopy(s *stream) *stream {
 
 func (r *reader) sendText(s *stream, offset int64, tail []byte, partial bool) bool {
 	text, cut := s.take()
-	s.unquiet = true
-	return r.send(&Line{Text: text, Cut: cut, Partial: partial, FilePath: s.path, Time: time.Now(), Position: r.position(s, offset, tail)})
+	continued := s.continued
+	s.unquiet, s.continued = true, partial
+	return r.send(&Line{Text: text, Cut: cut, Partial: partial, Continued: continued, FilePath: s.path, Time: time.Now(), Position: r.position(s, offset, tail)})
 }
 
-func (r *reader) sendQuiet(s *stream) bool {
+func (r *reader) sendQuiet(s *stream, retired bool) bool {
 	s.unquiet = false
-	return r.send(&Line{Quiet: true, FilePath: s.path, Time: time.Now(), Position: r.position(s, s.read, s.tail)})
+	return r.send(&Line{Quiet: true, Retired: retired, FilePath: s.path, Time: time.Now(), Position: r.position(s, s.read, s.tail)})
 }
 
 func (r *reader) send(line *Line) bool {
@@ -1855,10 +1860,10 @@ func (r *reader) wildcardCutoff(baseTime time.Time) (time.Time, []position.Posit
 		for _, found := range r.listFiles(dir, func(name string) bool { return !compressedName.MatchString(name) }) {
 			modTime := found.info.ModTime()
 			forEachRotatedBaseName(filepath.Base(found.at), func(baseName string) {
-				base := filepath.Join(dir, baseName)
-				if !matchesAnyPattern(patterns, base) {
+				if !matchesAnyName(patterns, baseName) {
 					return
 				}
+				base := filepath.Join(dir, baseName)
 				if modTime.After(maxClockSkew) {
 					if modTime.After(future[base]) {
 						future[base] = modTime

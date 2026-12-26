@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -423,5 +424,28 @@ func TestExpandGlobs(t *testing.T) {
 
 	if len(files) != 2 {
 		t.Errorf("got %d files, want 2", len(files))
+	}
+}
+
+func TestSkippedPaths_DirectoryVariants(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "logs")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+
+	for _, pattern := range []string{sub + string(os.PathSeparator), sub + "//", "./logs", "logs/"} {
+		got := skippedPaths([]string{pattern})
+		if len(got) != 1 || !strings.HasSuffix(got[0], " is a directory") {
+			t.Errorf("skippedPaths(%q) = %q, want a single 'is a directory' message", pattern, got)
+		}
 	}
 }
