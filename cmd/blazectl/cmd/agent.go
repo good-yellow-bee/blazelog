@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"strings"
@@ -97,8 +98,7 @@ Example:
 			fmt.Fprintf(info, "  project_id of %s: %s\n", agentProjects[i], id)
 		}
 		fmt.Fprintln(info, "Its key, shown only now:")
-		fmt.Fprintln(cmd.OutOrStdout(), key)
-		return nil
+		return printKey(cmd, key)
 	}),
 }
 
@@ -140,8 +140,7 @@ var agentRenewKeyCmd = &cobra.Command{
 			return err
 		}
 		fmt.Fprintf(cmd.ErrOrStderr(), "New key of agent %s, shown only now:\n", agent.Name)
-		fmt.Fprintln(cmd.OutOrStdout(), key)
-		return nil
+		return printKey(cmd, key)
 	}),
 }
 
@@ -156,9 +155,8 @@ var agentRemoveCmd = &cobra.Command{
 		}
 		if !agentForce {
 			fmt.Fprintf(cmd.OutOrStdout(), "Remove agent '%s'? [y/N]: ", agent.Name)
-			var confirm string
-			_, _ = fmt.Fscanln(cmd.InOrStdin(), &confirm) // no answer means no
-			if !strings.EqualFold(confirm, "y") {
+			confirm, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n') // no answer means no
+			if !strings.EqualFold(strings.TrimSpace(confirm), "y") {
 				fmt.Fprintln(cmd.OutOrStdout(), "Canceled.")
 				return nil
 			}
@@ -183,6 +181,14 @@ func init() {
 	}
 	agentRemoveCmd.Flags().BoolVar(&agentForce, "force", false, "skip confirmation prompt")
 	agentCmd.AddCommand(agentListCmd, agentCreateCmd, agentSetProjectsCmd, agentRenewKeyCmd, agentRemoveCmd)
+}
+
+// printKey writes a key that is stored already and cannot be shown again.
+func printKey(cmd *cobra.Command, key string) error {
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), key); err != nil {
+		return fmt.Errorf("the agent is saved, but its key was not written: get a new one with 'agent renew-key': %w", err)
+	}
+	return nil
 }
 
 // withAgents runs an agent command with the database open.

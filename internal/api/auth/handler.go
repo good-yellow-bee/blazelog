@@ -187,9 +187,14 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	// Validate refresh token and get user
 	user, err := h.tokenService.ValidateRefreshToken(ctx, req.RefreshToken)
-	if err != nil {
+	if errors.Is(err, ErrTokenInvalid) {
 		log.Printf("refresh failed: %v", err)
 		jsonError(w, http.StatusUnauthorized, errCodeUnauthorized, "invalid or expired token")
+		return
+	}
+	if err != nil {
+		log.Printf("refresh error: %v", err)
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
 	}
 
@@ -203,7 +208,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 	// Rotate refresh token (revoke old, create new)
 	newRefreshToken, err := h.tokenService.RotateRefreshTokenWithVersion(ctx, req.RefreshToken, user.ID, user.TokenVersion)
-	if errors.Is(err, ErrTokenUsed) {
+	if errors.Is(err, ErrTokenInvalid) {
 		log.Printf("refresh failed: %v", err)
 		jsonError(w, http.StatusUnauthorized, errCodeUnauthorized, "invalid or expired token")
 		return
@@ -242,9 +247,10 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	// An unknown or revoked token is no error; an error here is the database's.
 	if err := h.tokenService.RevokeRefreshToken(ctx, req.RefreshToken); err != nil {
 		log.Printf("logout error: revoke token: %v", err)
-	} else {
-		log.Printf("logout success")
+		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
+		return
 	}
 
+	log.Printf("logout success")
 	jsonNoContent(w)
 }

@@ -152,6 +152,9 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 		}
 
 		if analyzeExportTo != "" {
+			if err := writer.Close(); err != nil {
+				return fmt.Errorf("export: %w", err)
+			}
 			PrintVerbose("Report exported to %s", analyzeExportTo)
 		}
 		return nil
