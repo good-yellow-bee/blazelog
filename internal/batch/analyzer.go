@@ -399,7 +399,7 @@ func skippedPaths(patterns []string) []string {
 	var skipped []string
 	for _, pattern := range patterns {
 		matches, _ := filepath.Glob(pattern) // a bad pattern matches nothing
-		found := false
+		found, known := false, len(skipped)
 		for _, match := range matches {
 			info, err := os.Stat(match)
 			if err != nil {
@@ -410,10 +410,10 @@ func skippedPaths(patterns []string) []string {
 				skipped = append(skipped, match+" is a directory")
 			}
 		}
-		if !found {
+		skipped = append(skipped, unreadableDirs(pattern)...)
+		if !found && len(skipped) == known { // no better reason
 			skipped = append(skipped, "no files match: "+pattern)
 		}
-		skipped = append(skipped, unreadableDirs(pattern)...)
 	}
 	return skipped
 }

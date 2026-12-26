@@ -218,12 +218,12 @@ func TestAnalyzeSaysWhyNoFileCanBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		root:                             root + " is a directory",
+		root:                             "no file to analyze: " + root + " is a directory",
 		dangling:                         "no such file",
 		filepath.Join(root, "none.log"):  "no files match: " + filepath.Join(root, "none.log"),
 		filepath.Join(root, "none*.log"): "no files match: ",
 	} {
-		if _, err := runCLI(t, "analyze", path); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := runCLI(t, "analyze", path); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), ";") {
 			t.Errorf("%s: %v, want %q", path, err, want)
 		}
 	}

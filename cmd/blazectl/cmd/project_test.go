@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -68,5 +69,28 @@ func TestProjectUpdateRefusesABlankName(t *testing.T) {
 	text := "text"
 	if _, err := updateProject(context.Background(), store.Projects(), "  ", &text); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestProjectRenameKeepsTheDescription(t *testing.T) {
+	t.Setenv("BLAZELOG_DB_KEY", "test-db-key")
+	path := filepath.Join(t.TempDir(), "test.db")
+	store := storage.NewSQLiteStorage(path, nil, []byte("test-db-key"))
+	if err := store.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := store.Projects().Create(ctx, models.NewProject("shop", "text")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runCLI(t, "project", "update", "--db", path, "--name", "shop", "--new-name", "renamed"); err != nil || out != "Project updated: renamed\n" {
+		t.Errorf("%q, %v", out, err)
+	}
+	if got, err := store.Projects().GetByName(ctx, "renamed"); err != nil || got == nil || got.Description != "text" {
+		t.Errorf("%+v, %v", got, err)
 	}
 }
