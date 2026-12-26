@@ -68,7 +68,7 @@ var (
 	reAuthLeft = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+`)
 	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
 	// A credential with one "=" of padding, at the end of a string
-	reAuthPadded = regexp.MustCompile(`^[\w+/-]+=\\*["'](?:[,}\]]|$)`)
+	reAuthPadded = regexp.MustCompile(`^[\w+/-]+=\\*["'](?:[}\]]+(?:[,\s]|$)|,[ \t]*\\*["'][\w@]|$)`)
 	reAuthOne    = regexp.MustCompile(`^(?:"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
 
 	// The rest of a URL query value behind an apostrophe, as in O'Keefe
