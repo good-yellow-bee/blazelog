@@ -11,6 +11,9 @@ func TestTextGluedToASecretMarkerInAPassword(t *testing.T) {
 		"password=[secret] done":      "password=[secret] done",
 		"password=[secret].":          "password=[secret].",
 		"(password=[secret])":         "(password=[secret])",
+		"password='x'|status=500":     "password=[secret]|status=500",
+		"(password='x')->connect()":   "(password=[secret])->connect()",
+		"password=[secret]:status=ok": "password=[secret]:status=ok",
 		"token=[secret]violet":        "token=[secret]violet",
 	})
 }
@@ -24,6 +27,8 @@ func TestWholeUnicodeEmailAddresses(t *testing.T) {
 		"to=zofia%40łąka.example.pl&a=1":  "to=[email]&a=[query]",
 		"from jan@example.com — received": "from [email] — received",
 		"adres: jan@example.com, Łódź":    "adres: [email], Łódź",
+		"jan@shop.kraków.pl ok":           "[email] ok",
+		"jan@poczta.example.żółw.pl.":     "[email].",
 		"nazwa@żółw bez domeny":           "nazwa@żółw bez domeny",
 	})
 }

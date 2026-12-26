@@ -71,14 +71,15 @@ var (
 		`(` + authParam + `(?:[ \t]*,[ \t]*` + authParam + `)*|"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
 
 	// The rest of a URL query value behind an apostrophe, as in O'Keefe
-	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'[^&#\s"'<>,;)\]}][^&#\s"'<>]*)+`)
+	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'+[\p{L}\p{N}][^&#\s"'<>]*)+`)
 
 	// What is glued to the "[secret]" of a password
 	reGluedSecret = regexp.MustCompile(`(?i)((?:pass(?:word|wd)?|pwd)(?:\]?(?:\[\w*\]){0,9})(?:\\?["'])?[ \t]*` +
 		`(?:=>|=|%3D|:)[ \t]*\[secret\])([^\s&,;"'}<>\\]+)`)
 
-	// An e-mail address in any alphabet, and one of which rule 8 took only the end
-	reUnicodeEmail = regexp.MustCompile(`(?i)[\p{L}\p{M}\p{N}_.+-]+(?:@|%40)[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)+`)
+	// An e-mail address in any alphabet, and one of which rule 8 took only a part
+	reUnicodeEmail = regexp.MustCompile(`[\p{L}\p{M}\p{N}_.+-]+(?:@|%40)[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)+`)
+	reEmailEnd     = regexp.MustCompile(`\[email\][\p{L}\p{M}\p{N}_-]*(?:\.[\p{L}\p{M}\p{N}_-]+)*`)
 	reEmailStart   = regexp.MustCompile(`[\p{L}\p{M}\p{N}_.+-]*[\p{L}\p{M}]\[email\]`)
 
 	reFormIndexes = regexp.MustCompile(`^(?:\[\w*\]){1,9}`)
@@ -280,7 +281,8 @@ func applyBuiltinRules(text string) string {
 	original := text
 
 	// Fast exit for plain short identifiers (e.g. map keys "channel", "INFO", "main")
-	if h&(hintDigit|hintAt|hintPercent|hintColon|hintEq|hintSpace|hintSlash|hintQuery|hintDot|hintDash|hintUnderscore) == 0 && len(text) < 15 {
+	if h&(hintDigit|hintAt|hintPercent|hintColon|hintEq|hintSpace|hintSlash|hintQuery|hintDot|hintDash|hintUnderscore) == 0 && len(text) < 15 &&
+		strings.IndexByte(text, '\f') < 0 {
 		return text
 	}
 
@@ -307,7 +309,8 @@ func applyBuiltinRules(text string) string {
 	}
 
 	// 5. Secret-named fields (print_r and generic key=val / JSON / PHP array)
-	if fieldSep && maybeSecretField(text) {
+	secretsRead := fieldSep && maybeSecretField(text)
+	if secretsRead {
 		if h&hintEq != 0 && strings.Contains(text, "=>") && strings.Contains(text, "[") {
 			text = maskPrintRSecrets(text)
 		}
@@ -447,7 +450,7 @@ func applyBuiltinRules(text string) string {
 		text = reAuthHeader.ReplaceAllString(text, "${1}${2}"+Token)
 	}
 	// (?i) takes these letters for ASCII ones, which the word search does not.
-	if odd && fieldSep && !maybeSecretField(text) {
+	if odd && fieldSep && !secretsRead {
 		if strings.Contains(text, "=>") && strings.Contains(text, "[") {
 			text = maskPrintRSecrets(text)
 		}
@@ -996,16 +999,24 @@ func maskEmails(text string) string {
 // maskGlued drops what follows "[secret]" at once, unless it only closes or punctuates.
 func maskGlued(match string) string {
 	m := reGluedSecret.FindStringSubmatch(match)
-	rest := strings.TrimRight(m[2], "]).:!?|")
-	if rest == "" {
+	// Anything else after the marker is more likely the text around a value.
+	if r, _ := utf8.DecodeRuneInString(m[2]); r != '[' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
 		return match
 	}
+	rest := strings.TrimRight(m[2], "]).:!?|")
 	return m[1] + m[2][len(rest):]
 }
 
 // maskUnicodeEmails masks the addresses rule 8 passes over or cuts, for their other letters.
 func maskUnicodeEmails(text string) string {
 	if strings.Contains(text, Email) {
+		text = reEmailEnd.ReplaceAllStringFunc(text, func(match string) string {
+			// Rule 8 stops before a letter that is not ASCII.
+			if isASCII(match) {
+				return match
+			}
+			return Email
+		})
 		text = reEmailStart.ReplaceAllStringFunc(text, func(match string) string {
 			// The letter before the marker is not ASCII where rule 8 began inside a word.
 			if r, _ := utf8.DecodeLastRuneInString(strings.TrimSuffix(match, Email)); r < utf8.RuneSelf {
@@ -1018,6 +1029,15 @@ func maskUnicodeEmails(text string) string {
 		text = reUnicodeEmail.ReplaceAllString(text, Email)
 	}
 	return text
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // --- Rule 9: Phones & Extensions ---

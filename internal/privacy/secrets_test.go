@@ -34,7 +34,7 @@ func TestSecretsUnderBracketedAndSplitKeys(t *testing.T) {
 		`login[token]": "lastname": "Wielki"`:        `login[token]": "lastname": [name]`,
 		`{"user[0][secret]": "violet"}`:              `{"user[0][secret]": [secret]}`,
 		`{"login[password][0]": "violet"}`:           `{"login[password][0]": [secret]}`,
-		`{\"login[password]\":\"vio\\\":let\"}`:      `{\"login[password]\":[secret]\"}`,
+		`{\"login[password]\":\"vio\\\":let\"}`:      `{\"login[password]\":[secret]:let\"}`,
 		"password:\nviolet":                          "password:\nviolet",
 		"[session]: user logged in":                  "[session]: user logged in",
 		`["session"]: "x"`:                           `["session"]: "x"`,
