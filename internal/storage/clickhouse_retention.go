@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -144,19 +145,26 @@ type affectedAgentRange struct {
 // The searched text of an erasure is personal data, and ClickHouse keeps the text of queries
 // and mutations in its logs and system tables. So it is sent as the data of the external table
 // needle, and mutations select the entries by the ids collected in erasure_ids.
+// Structured fields and labels are stored as JSON (or the literal "null" when absent), so both
+// the raw text and its JSON-encoded form are matched while ignoring missing-map "null" values.
 const textMatchFrom = `FROM logs CROSS JOIN needle WHERE project_id = ? AND (` +
 	`positionCaseInsensitiveUTF8(message, needle.s) > 0 OR ` +
 	`positionCaseInsensitiveUTF8(raw, needle.s) > 0 OR ` +
 	`positionCaseInsensitiveUTF8(uri, needle.s) > 0 OR ` +
-	`positionCaseInsensitiveUTF8(fields, needle.s) > 0 OR ` +
-	`positionCaseInsensitiveUTF8(labels, needle.s) > 0)`
+	`(fields != 'null' AND (positionCaseInsensitiveUTF8(fields, needle.s) > 0 OR positionCaseInsensitiveUTF8(fields, needle.j) > 0)) OR ` +
+	`(labels != 'null' AND (positionCaseInsensitiveUTF8(labels, needle.s) > 0 OR positionCaseInsensitiveUTF8(labels, needle.j) > 0)))`
 
 func withNeedle(ctx context.Context, text string) (context.Context, error) {
-	needle, err := ext.NewTable("needle", ext.Column("s", "String"))
+	encoded, err := json.Marshal(text)
 	if err != nil {
 		return nil, err
 	}
-	if err := needle.Append(text); err != nil {
+	jsonText := string(encoded[1 : len(encoded)-1])
+	needle, err := ext.NewTable("needle", ext.Column("s", "String"), ext.Column("j", "String"))
+	if err != nil {
+		return nil, err
+	}
+	if err := needle.Append(text, jsonText); err != nil {
 		return nil, err
 	}
 	return clickhouse.Context(ctx, clickhouse.WithExternalTable(needle)), nil
@@ -246,6 +254,9 @@ var ErrLogsChanging = errors.New("an earlier change of the logs table is still r
 // ErrLogsStuck is ErrLogsChanging for a change that fails and may never end by itself.
 var ErrLogsStuck = errors.New("an earlier change of the logs table is failing and stops deletions, see the server log")
 
+// ErrMutationsUnreadable is returned for a deletion when running table changes cannot be inspected.
+var ErrMutationsUnreadable = errors.New("cannot check whether changes to the logs table are running; grant SELECT ON system.mutations to the ClickHouse user")
+
 // refuseWhileChanging returns busy while a change of the logs or a summary table with a command like only
 // is unfinished, and ErrLogsStuck if any change has failed: then the operator has to act.
 func (r *clickhouseLogRepo) refuseWhileChanging(ctx context.Context, only string, busy error) error {
@@ -260,9 +271,9 @@ func (r *clickhouseLogRepo) refuseWhileChanging(ctx context.Context, only string
 	case errors.Is(err, sql.ErrNoRows):
 		return nil
 	case errors.As(err, &exception) && exception.Code == codeAccessDenied:
-		log.Printf("warning: cannot see whether a change of the logs table is running; "+
+		log.Printf("cannot see whether a change of the logs table is running; "+
 			"grant SELECT ON system.mutations to the ClickHouse user: %v", err)
-		return nil
+		return ErrMutationsUnreadable
 	case err != nil:
 		return fmt.Errorf("read mutations: %w", err)
 	case reason == "":

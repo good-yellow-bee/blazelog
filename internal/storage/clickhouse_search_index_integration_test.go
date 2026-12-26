@@ -105,8 +105,8 @@ func TestClickHouseStorage_SearchIndexOnFilledTable_Integration(t *testing.T) {
 	t.Log(plan.String())
 }
 
-// A ClickHouse user with rights on its own database only can still delete, and
-// an earlier table still gets the index.
+// A ClickHouse user with rights on its own database only still gets the search index
+// on an earlier table, while deletions are refused until SELECT ON system.mutations is granted.
 func TestClickHouseStorage_SearchIndexWithoutSystemGrants_Integration(t *testing.T) {
 	admin, cleanup := setupClickHouseTest(t)
 	defer cleanup()
@@ -140,7 +140,7 @@ func TestClickHouseStorage_SearchIndexWithoutSystemGrants_Integration(t *testing
 	if !strings.Contains(create, "idx_message_lower") {
 		t.Errorf("no search index: %s", create)
 	}
-	if _, err := store.Logs().DeleteByProjectText(ctx, "shop", "request"); err != nil {
-		t.Errorf("delete: %v", err)
+	if _, err := store.Logs().DeleteByProjectText(ctx, "shop", "request"); !errors.Is(err, ErrMutationsUnreadable) {
+		t.Errorf("delete = %v, want ErrMutationsUnreadable", err)
 	}
 }
