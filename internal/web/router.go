@@ -75,6 +75,8 @@ func (s *Server) Routes(stream ...func(http.Handler) http.Handler) chi.Router {
 	// Public routes
 	r.Get("/login", s.handler.ShowLogin)
 	r.Post("/login", s.handler.HandleLogin)
+	// Outside RequireSession: logging out must not depend on the user lookup.
+	r.Post("/logout", s.handler.HandleLogout)
 
 	// Protected routes
 	r.Group(func(r chi.Router) {
@@ -85,8 +87,6 @@ func (s *Server) Routes(stream ...func(http.Handler) http.Handler) chi.Router {
 		})
 		r.Get("/dashboard", s.handler.ShowDashboard)
 		r.Get("/dashboard/stats", s.handler.GetDashboardStats)
-		r.Post("/logout", s.handler.HandleLogout)
-
 		// Log viewer routes
 		r.Get("/logs", s.handler.ShowLogs)
 		r.Get("/logs/data", s.handler.GetLogsData)
