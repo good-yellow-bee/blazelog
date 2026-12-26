@@ -206,7 +206,7 @@ Expect two numbers, followed by a stopped ClickHouse container. If any step fail
 ./installation.sh backup "$ARCHIVE" 1 1 1
 ```
 
-Expect `backup complete`, a schema version, logical digest and SSH count. Record them. Keep `manifest.json`, `data.tar.enc`, `clickhouse.tar.enc` and `certs.tar.enc` together. The authenticated manifest binds the build, SQLCipher format, versions, sizes, checksums and SQLite contents. An incomplete directory is unusable. Retry in a fresh directory.
+Expect `backup complete`, a schema version, logical digest and SSH count. Record them. Keep `manifest.json`, `data.tar.enc`, `clickhouse.tar.enc` and `certs.tar.enc` together. The authenticated manifest binds the declared version and commit, SQLCipher format, versions, sizes, checksums and SQLite contents. Default build labels `dev` and `unknown` do not identify a unique build. Pin the exact image digest separately and use it for the rehearsal. An incomplete directory is unusable. Retry in a fresh directory.
 
 3. Restart the original installation after a backup or failed attempt. Expect `healthy`. Resume any agents you stopped, then resume traffic.
 

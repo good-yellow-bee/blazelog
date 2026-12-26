@@ -87,23 +87,34 @@ prepare() (
 )
 project=$(prepare config | sed -n 's/^name: //p')
 [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "Cannot resolve Compose project" >&2; exit 1; }
-prepare build server
-db=$(prepare run --rm --no-deps -T -v /data server db-path -c /etc/blazelog/server.yaml)
+if [ "$mode" = restore ]; then
+    COMPOSE_FILE=docker-compose.yml
+    if [ -f docker-compose.override.yml ]; then COMPOSE_FILE=$COMPOSE_FILE:docker-compose.override.yml; fi
+    export COMPOSE_FILE=$COMPOSE_FILE:restore-check.yml
+else
+    prepare build server
+fi
+db=$(prepare run --rm --no-deps -T -v /data -v /etc/blazelog/certs server db-path -c /etc/blazelog/server.yaml)
 [[ "$db" =~ ^/data/[^/[:cntrl:]]+$ && "$db" != /data/. && "$db" != /data/.. ]] || {
     echo "Expected database.path directly under /data" >&2; exit 1
 }
 
 existing=false
 db_exists=false
+logs_exist=false
 for vol in "$project-data" "$project-clickhouse-data"; do
     if result=$(docker volume inspect "$vol" 2>&1); then
-        probe=$(docker run --rm --name "$project-probe-$$" --network none --memory 128m -e "DB_PATH=$db" -v "$vol:/data:ro" alpine:3.25 sh -euc '
+        mount=/data
+        if [ "$vol" = "$project-clickhouse-data" ]; then mount=/var/lib/clickhouse; fi
+        probe=$(docker run --rm --name "$project-probe-$$" --network none --memory 128m -e "DB_PATH=$db" -v "$vol:$mount:ro" -e "MOUNT=$mount" alpine:3.25 sh -euc '
+            if [ "$MOUNT" = /var/lib/clickhouse ] && [ -s "$MOUNT/metadata/blazelog.sql" ] && [ -s "$MOUNT/metadata/blazelog/logs.sql" ] && [ -d "$MOUNT/store" ]; then echo clickhouse; exit 0; fi
             if [ -f "$DB_PATH" ] && [ ! -L "$DB_PATH" ]; then echo exists
-            elif entries=$(find /data -mindepth 1 -print -quit); then
+            elif entries=$(find "$MOUNT" -mindepth 1 -print -quit); then
                 if [ -n "$entries" ]; then echo occupied; else echo empty; fi
             else exit 1; fi')
         case "$probe" in
             exists) existing=true; if [ "$vol" = "$project-data" ]; then db_exists=true; fi ;;
+            clickhouse) existing=true; logs_exist=true ;;
             occupied) existing=true ;;
             empty) ;;
             *) echo "Cannot inspect $vol" >&2; exit 1 ;;
@@ -125,15 +136,20 @@ if [ "$mode" != install ]; then
             echo "$secret is missing. Restore the matching secret from your password manager." >&2; exit 1
         fi
     done
+    $logs_exist || { echo "Expected existing ClickHouse tables" >&2; exit 1; }
     $db_exists || { echo "Expected an existing database at $db" >&2; exit 1; }
     in_server_image '
         for file in ca/ca server/server server/web agent/agent; do
             test -s "$file.key" && test -s "$file.crt" || exit 1
             chmod 600 "$file.key"
         done
-        test -s server/ca.crt && test -s agent/ca.crt
+        test -s server/ca.crt && test -s agent/ca.crt || exit 1
         chown 65532 server/*.key
-        chown 1000 agent/*.key'
+        chown 1000 agent/*.key
+        if [ -f agent/blazelog-key ]; then
+            chmod 600 agent/blazelog-key
+            chown 1000 agent/blazelog-key
+        fi'
     docker compose run --rm --no-deps -T server db verify -c /etc/blazelog/server.yaml
     echo "Existing installation verified."
     exit 0

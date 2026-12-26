@@ -97,12 +97,12 @@ docker compose --profile agent logs server agent
 
 | Message | What to do |
 |---------|------------|
-| `run ./setup.sh first` | `.env` is missing a secret: run step 2 |
+| `run ./setup.sh first` | For an existing installation recover the matching secrets from your vault. Only use step 2 for a new installation |
 | `check secrets: BLAZELOG_... is too short` or `is a sample value` | Replace the value in `.env`, see [Secrets](../DEPLOYMENT.md#secrets) |
 | `the agent has no key` or `read agent key` from the agent | Run the first command of step 4 |
 | `unknown agent key` from the agent | Its key was renewed or the agent removed, see [Agents](../DEPLOYMENT.md#agents) |
 | `port is already allocated` | Set another port in `.env`: `BLAZELOG_HTTP_PORT`, `BLAZELOG_GRPC_PORT` or `BLAZELOG_METRICS_PORT`, see [Settings](../DEPLOYMENT.md#settings-and-data) |
 | `file does not exist` from the agent | Create the log file or fix its path in `config/agent.yaml` |
-| `x509: certificate is valid for ..., not ...` | Delete `server.*` and `web.*` in `certs/server/`, then run `./setup.sh` with the right name and start again |
+| `x509: certificate is valid for ..., not ...` | [Renew the certificates](../DEPLOYMENT.md#certificates) with the right name before restarting |
 
 To start over and delete all data: `docker compose --profile agent down -v`, then delete `.env` and `certs/`.

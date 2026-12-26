@@ -50,6 +50,15 @@ func TestInstallationArchive(t *testing.T) {
 	}
 	o.BackupDir = t.TempDir()
 	must(os.WriteFile(filepath.Join(o.ClickHouse, "metadata/blazelog.sql"), []byte(testRowSecret), 0600))
+	busy, err := acquireDBLock(dbLockPath(src), false, false, -1, -1)
+	must(err)
+	if busy == nil {
+		t.Fatal("missing lock file")
+	}
+	if _, err := BackupInstallation(ctx, &o); !errors.Is(err, ErrDatabaseOperationInProgress) {
+		t.Fatalf("busy database: %v", err)
+	}
+	must(busy.Close())
 	res, err := BackupInstallation(ctx, &o)
 	must(err)
 	if res.LogicalDigest != converted.LogicalDigest || res.SSHCredentialsChecked == 0 {
@@ -114,7 +123,12 @@ func TestInstallationArchive(t *testing.T) {
 	must(err)
 	m, err := target.readManifest()
 	must(err)
-	m.Files[1].Size = 1 << 62
+	space, err := availableSpace(target.Data)
+	must(err)
+	t.Setenv("BLAZELOG_TEMP_DIR", t.TempDir())
+	for i := range m.Files {
+		m.Files[i].Size = int64(space.AvailBytes / 3)
+	}
 	payload, err := o.manifestPayload(m)
 	must(err)
 	salt, err := hex.DecodeString(m.Salt)

@@ -515,3 +515,34 @@ func TestLoadTestReportsFailedRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupRecoveryPreflight(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+	write(t, filepath.Join(dir, ".env"), "BLAZELOG_DB_KEY=fixture\nBLAZELOG_MASTER_KEY=fixture\nBLAZELOG_JWT_SECRET=fixture\nBLAZELOG_CSRF_SECRET=fixture\nCLICKHOUSE_PASSWORD=fixture\n")
+	write(t, filepath.Join(dir, "docker"), `#!/bin/sh
+echo "$COMPOSE_FILE $*" >> calls
+case "$1 $2" in
+"compose config") echo "name: blazelog" ;;
+"compose run") case "$*" in *db-path*) echo /data/blazelog.db;; esac ;;
+"volume inspect") echo exists ;;
+"run --rm") case "$*" in *blazelog-clickhouse-data:*) echo "$LOG_STATE";; *) echo exists;; esac ;;
+esac
+`)
+	for _, mode := range []string{"--update", "--restore"} {
+		for _, state := range []string{"empty", "occupied", "clickhouse"} {
+			write(t, filepath.Join(dir, "calls"), "")
+			out, err := run(dir, []string{withPath(dir), "LOG_STATE=" + state}, "bash", "setup.sh", mode)
+			if (err == nil) != (state == "clickhouse") {
+				t.Errorf("%s %s: %v %s", mode, state, err, out)
+			}
+			calls := read(t, filepath.Join(dir, "calls"))
+			if mode == "--restore" && (strings.Contains(calls, "compose build") || !strings.Contains(calls, "restore-check.yml")) {
+				t.Error("expected isolated existing image")
+			}
+			if state == "clickhouse" && (!strings.Contains(calls, "chown 1000 agent/blazelog-key") || !strings.Contains(calls, "chmod 600 agent/blazelog-key")) {
+				t.Error("missing agent token permissions")
+			}
+		}
+	}
+}

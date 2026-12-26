@@ -103,7 +103,25 @@ func BackupInstallation(ctx context.Context, o *InstallationOptions) (*Operation
 	if err := ensureEmptyOrNewDir(o.BackupDir, 0700); err != nil {
 		return nil, err
 	}
-	res, err := o.verify(ctx)
+	db, err := resolveDBPath(filepath.Join(o.Data, o.DBName))
+	if err != nil {
+		return nil, err
+	}
+	lock, err := acquireDBLock(dbLockPath(db), true, false, -1, -1)
+	if err != nil {
+		return nil, err
+	}
+	if lock == nil {
+		return nil, errors.New("missing database lock file: verify the stopped installation")
+	}
+	defer lock.Close()
+	if err := checkOpMarkerAbsent(db); err != nil {
+		return nil, err
+	}
+	if err := checkSQLiteProcessLocks(db); err != nil {
+		return nil, err
+	}
+	res, err := verifyLockedDatabase(ctx, db, VerifyOptions{DBPath: db, DBKey: o.DBKey, MasterKey: o.MasterKey})
 	if err != nil {
 		return nil, err
 	}
@@ -368,18 +386,17 @@ func RestoreInstallation(ctx context.Context, o *InstallationOptions) (*Operatio
 		return nil, err
 	}
 	defer os.RemoveAll(work)
+	needs := make([]spaceRequirement, 0, 2*len(m.Files)+1)
+	for _, f := range m.Files {
+		needs = append(needs, spaceRequirement{"staging", work, uint64(f.Size)}, spaceRequirement{f.Name, roots[f.Name], uint64(f.Size)})
+	}
+	needs = append(needs, spaceRequirement{"verification", work, uint64(m.Files[0].Size) + recoveryCopyMarginBytes})
+	if err := checkSpaceRequirements(needs); err != nil {
+		return nil, err
+	}
 	for _, f := range m.Files {
 		if err := ctx.Err(); err != nil {
 			return nil, err
-		}
-		for _, dir := range []string{work, roots[f.Name]} {
-			space, err := availableSpace(dir)
-			if err != nil {
-				return nil, err
-			}
-			if space.AvailBytes < uint64(f.Size) {
-				return nil, fmt.Errorf("%w in %s", ErrDatabaseInsufficientSpace, dir)
-			}
 		}
 		plain, stored, size, err := decryptFileToFile(filepath.Join(o.BackupDir, f.StoredName), filepath.Join(work, f.Name), o.BackupKey, m.ID, f.StoredName)
 		if err != nil {

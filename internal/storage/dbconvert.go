@@ -637,6 +637,12 @@ func checkSourceRegularSet(absPath string) (fileIdent, []string, int64, error) {
 	return id, files, totalSize, nil
 }
 
+type spaceRequirement struct {
+	label string
+	dir   string
+	need  uint64
+}
+
 func checkDiskSpaceRequirements(dbDir, backupDir, workBaseDir string, sourceSetBytes int64) error {
 	if sourceSetBytes < 0 {
 		sourceSetBytes = 0
@@ -646,17 +652,14 @@ func checkDiskSpaceRequirements(dbDir, backupDir, workBaseDir string, sourceSetB
 	workNeed := 2*s + minWorkMarginBytes
 	targetNeed := s + (s / 5) + minTargetMarginBytes
 
-	type req struct {
-		label string
-		dir   string
-		need  uint64
-	}
-	reqs := []req{
+	return checkSpaceRequirements([]spaceRequirement{
 		{"backup-dir", backupDir, backupNeed},
 		{"work-dir", workBaseDir, workNeed},
 		{"db-dir", dbDir, targetNeed},
-	}
+	})
+}
 
+func checkSpaceRequirements(reqs []spaceRequirement) error {
 	perFSNeed := make(map[string]uint64)
 	perFSAvail := make(map[string]uint64)
 	perFSLabels := make(map[string][]string)
@@ -664,6 +667,9 @@ func checkDiskSpaceRequirements(dbDir, backupDir, workBaseDir string, sourceSetB
 		sp, err := availableSpace(r.dir)
 		if err != nil {
 			return fmt.Errorf("check free space for %s (%s): %w", r.label, r.dir, err)
+		}
+		if r.need > ^uint64(0)-perFSNeed[sp.FSKey] {
+			return ErrDatabaseInsufficientSpace
 		}
 		perFSNeed[sp.FSKey] += r.need
 		perFSAvail[sp.FSKey] = sp.AvailBytes
@@ -2945,7 +2951,6 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 // VerifyDatabase performs a read-only integrity, cipher, schema, FK, and SSH verification of
 // an encrypted BlazeLog SQLite database on any platform (including Windows) without modifying it.
 func VerifyDatabase(ctx context.Context, opts VerifyOptions) (*OperationResult, error) {
-	allKeys := [][]byte{opts.DBKey, opts.MasterKey}
 	if len(opts.DBKey) == 0 {
 		return nil, ErrDatabaseKeyRequired
 	}
@@ -2967,6 +2972,11 @@ func VerifyDatabase(ctx context.Context, opts VerifyOptions) (*OperationResult, 
 			return nil, err
 		}
 	}
+	return verifyLockedDatabase(ctx, absDB, opts)
+}
+
+func verifyLockedDatabase(ctx context.Context, absDB string, opts VerifyOptions) (*OperationResult, error) {
+	allKeys := [][]byte{opts.DBKey, opts.MasterKey}
 	if err := inspectExistingDB(absDB); err != nil {
 		return nil, err
 	}
