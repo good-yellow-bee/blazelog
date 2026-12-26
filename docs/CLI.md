@@ -71,7 +71,7 @@ blazelog agent renew-key --name shop1 > blazelog-key
 blazelog agent remove --name shop1
 ```
 
-- The key is printed once, to standard output. Put it in the file that `agent.key_file` names.
+- The key is printed once, to standard output. Put it in the file that `agent.key_file` names. If it cannot be written, the command exits with 1: the agent is saved, get a new key with `renew-key`.
 - `create --id <agent ID>` keeps the ID of an agent that already sends logs. In the other commands `--id` can replace `--name`.
 - `set-projects` replaces the whole list.
 - `remove` asks for confirmation unless `--force` is given. Entries that the agent stored stay.
@@ -143,7 +143,7 @@ blazelog analyze '/var/log/nginx/*.log' --from 2026-01-01 --to 2026-01-31
 blazelog analyze '/var/log/nginx/*.log' --export csv --export-to report.csv
 ```
 
-Counts entries by level and type.
+Counts entries by level and type. An export that cannot be written exits with 1.
 
 | Flag | Meaning |
 |------|---------|
@@ -165,7 +165,7 @@ blazelog cert server --ca-dir ca --name server --out server --hosts logs.example
 blazelog cert agent --ca-dir ca --name agent1 --out agent
 ```
 
-`ca init` refuses a directory that already has a CA. `--force` overwrites it; certificates signed by the old one do not work with the new one. `--valid-days` sets the validity: 3650 days for the CA and 365 for certificates by default. `localhost` is always included in a server certificate. See [the mTLS guide](guides/mtls.md).
+`ca init` refuses a directory that already has a CA. `--force` overwrites it; certificates signed by the old one do not work with the new one. `--valid-days` sets the validity: 3650 days for the CA and 365 for certificates by default. `localhost` is always included in a server certificate. A certificate never lasts longer than its CA: the command warns when it shortens one and fails when the CA has expired. See [the mTLS guide](guides/mtls.md).
 
 ## Server
 

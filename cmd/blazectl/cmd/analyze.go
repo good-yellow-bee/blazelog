@@ -172,6 +172,9 @@ func writeReport(report *batch.Report, inputs []os.FileInfo) error {
 		}
 
 		if analyzeExportTo != "" {
+			if err := writer.Close(); err != nil {
+				return fmt.Errorf("export: %w", err)
+			}
 			PrintVerbose("Report exported to %s", analyzeExportTo)
 		}
 		return nil

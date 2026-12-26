@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/security"
 	"github.com/spf13/cobra"
@@ -49,6 +50,7 @@ Example:
 		PrintVerbose("  Validity: %d days", certValidDays)
 		PrintVerbose("  Additional hosts: %v", hosts)
 
+		warnIfCAEndsFirst(cmd)
 		if err := security.GenerateServerCert(certCADir, certName, certOutputDir, certValidDays, hosts); err != nil {
 			return fmt.Errorf("generate server certificate: %w", err)
 		}
@@ -83,6 +85,7 @@ Example:
 		PrintVerbose("  Output directory: %s", certOutputDir)
 		PrintVerbose("  Validity: %d days", certValidDays)
 
+		warnIfCAEndsFirst(cmd)
 		if err := security.GenerateAgentCert(certCADir, certName, certOutputDir, certValidDays); err != nil {
 			return fmt.Errorf("generate agent certificate: %w", err)
 		}
@@ -125,6 +128,21 @@ func validateCertFlags() error {
 		return fmt.Errorf("--out is required")
 	}
 	return nil
+}
+
+// warnIfCAEndsFirst says that the certificate will be shorter than asked.
+func warnIfCAEndsFirst(cmd *cobra.Command) {
+	days := certValidDays
+	if days <= 0 {
+		days = security.DefaultCertValidDays
+	}
+	ca, _, err := security.LoadCA(certCADir)
+	if err != nil {
+		return // generating the certificate reports it
+	}
+	if ca.NotAfter.After(time.Now()) && time.Now().AddDate(0, 0, days).After(ca.NotAfter) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: the certificate ends with its CA on %s, not after %d days.\n", ca.NotAfter.Format(time.DateOnly), days)
+	}
 }
 
 func parseHosts(hosts string) []string {

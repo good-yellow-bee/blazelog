@@ -1,11 +1,14 @@
 package security
 
 import (
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestGenerateCA(t *testing.T) {
@@ -325,4 +328,40 @@ func containsString(slice []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func TestCertificateDoesNotOutliveItsCA(t *testing.T) {
+	dir := t.TempDir()
+	if err := GenerateCA(dir, 30); err != nil {
+		t.Fatal(err)
+	}
+	if err := GenerateAgentCert(dir, "agent", dir, 365); err != nil {
+		t.Fatal(err)
+	}
+	ca, key, err := LoadCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "agent.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(data)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !cert.NotAfter.Equal(ca.NotAfter) {
+		t.Fatalf("certificate ends %v, CA %v, %v", cert.NotAfter, ca.NotAfter, err)
+	}
+
+	// The same CA, expired yesterday.
+	ca.NotBefore, ca.NotAfter = time.Now().AddDate(0, 0, -2), time.Now().AddDate(0, 0, -1)
+	der, err := x509.CreateCertificate(rand.Reader, ca, ca, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := GenerateAgentCert(dir, "late", dir, 1); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Errorf("expired CA: %v", err)
+	}
 }
