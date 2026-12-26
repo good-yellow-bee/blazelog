@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -217,6 +218,71 @@ func TestInterruptedVerdict(t *testing.T) {
 			!strings.Contains(text, "read 2") {
 			t.Errorf("%s: %s", name, text)
 		}
+	}
+}
+
+// passedRun is a long run about to give its verdict.
+func passedRun(work string) *longRun {
+	r := result{Case: longCase, Source: "debug", Result: ledger.Result{Caused: 2, Written: 2, Read: 2}}
+	return &longRun{d: &driver{work: work, results: []*result{&r}}, stop: make(chan struct{}),
+		state: &stateFile{path: filepath.Join(work, "state.json"), state: runState{State: stateRunning}}}
+}
+
+func TestInterruptionAfterVerdictChangesNothing(t *testing.T) {
+	l := passedRun(t.TempDir())
+	if ok, err := l.verdict("shop 1"); !ok || err != nil {
+		t.Fatalf("ok %v, error %v", ok, err)
+	}
+	l.interrupt("late signal")
+	if s := l.state.get(); s.State != statePassed || s.Reason != "" || l.interrupted() {
+		t.Errorf("state %s (%s), interrupted %v", s.State, s.Reason, l.interrupted())
+	}
+}
+
+func TestInterruptionWhileReportsAreWritten(t *testing.T) {
+	work := t.TempDir()
+	// Writing report.json blocks until the test reads it.
+	pipe := filepath.Join(work, "report.json")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skip(err)
+	}
+	l := passedRun(work)
+	type verdict struct {
+		ok  bool
+		err error
+	}
+	got := make(chan verdict)
+	go func() {
+		ok, err := l.verdict("shop 1")
+		got <- verdict{ok, err}
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(work, "report.md")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no report")
+		}
+	}
+	l.interrupt("stopped by signal")
+	if _, err := os.ReadFile(pipe); err != nil {
+		t.Fatal(err)
+	}
+	v := <-got
+	if s := l.state.get(); v.ok || !errors.Is(v.err, errInterrupted) || s.State != stateInterrupted {
+		t.Errorf("ok %v, error %v, state %s", v.ok, v.err, s.State)
+	}
+}
+
+func TestUnrecordedVerdictFails(t *testing.T) {
+	l := passedRun(t.TempDir())
+	// state.json cannot be replaced.
+	if err := os.Mkdir(l.state.path+".new", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := l.verdict("shop 1")
+	if ok || err == nil || !strings.Contains(err.Error(), "state.json") {
+		t.Errorf("ok %v, error %v", ok, err)
 	}
 }
 

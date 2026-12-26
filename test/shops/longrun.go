@@ -45,7 +45,9 @@ type longRun struct {
 	begin time.Time
 
 	stop chan struct{} // closed when the run was interrupted
-	once sync.Once
+
+	end     sync.Mutex // guards the one outcome of the run: interrupted or decided
+	decided bool
 
 	mu        sync.Mutex
 	memory    map[string][]sample // by service
@@ -54,11 +56,25 @@ type longRun struct {
 
 // interrupt ends the run without a verdict on BlazeLog. The first reason counts.
 func (l *longRun) interrupt(reason string) {
-	l.once.Do(func() {
-		log.Printf("interrupted: %s", reason)
-		l.save(func(s *runState) { s.State, s.Reason = stateInterrupted, reason })
-		close(l.stop)
-	})
+	l.end.Lock()
+	defer l.end.Unlock()
+	if l.decided || l.interrupted() {
+		return
+	}
+	log.Printf("interrupted: %s", reason)
+	l.save(func(s *runState) { s.State, s.Reason = stateInterrupted, reason })
+	close(l.stop)
+}
+
+// decide records the verdict, unless the run was interrupted first.
+func (l *longRun) decide(state string) (decided bool, err error) {
+	l.end.Lock()
+	defer l.end.Unlock()
+	if l.interrupted() {
+		return false, nil
+	}
+	l.decided = true
+	return true, l.state.update(func(s *runState) { s.State = state })
 }
 
 func (l *longRun) interrupted() bool {
@@ -244,6 +260,12 @@ func (l *longRun) sampleMemory() {
 }
 
 func (l *longRun) append(file, text string) {
+	if err := l.appendTo(file, text); err != nil {
+		log.Print(err)
+	}
+}
+
+func (l *longRun) appendTo(file, text string) error {
 	f, err := os.OpenFile(filepath.Join(l.d.work, file), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err == nil {
 		_, err = f.WriteString(text)
@@ -251,9 +273,7 @@ func (l *longRun) append(file, text string) {
 			err = closeErr
 		}
 	}
-	if err != nil {
-		log.Print(err)
-	}
+	return err
 }
 
 func (l *longRun) progress(format string, args ...any) {
@@ -586,7 +606,7 @@ func (l *longRun) verdict(title string) (ok bool, err error) {
 	l.mu.Unlock()
 	memory := b.String()
 
-	if l.interrupted() {
+	interrupted := func() (bool, error) {
 		s := l.state.get()
 		report := fmt.Sprintf("# %s: T16 INTERRUPTED\n\nNeither passed nor lost: %s\n\nCommit %s, seed %d, %d errors asked for, done: %v\n\n",
 			title, s.Reason, s.Commit, s.Seed, s.Errors, s.Done)
@@ -614,6 +634,9 @@ func (l *longRun) verdict(title string) (ok bool, err error) {
 		time.AfterFunc(10*time.Minute, func() { os.Exit(3) })
 		return false, errInterrupted
 	}
+	if l.interrupted() {
+		return interrupted()
+	}
 
 	if ok, err = l.d.report(title); err != nil {
 		return false, err
@@ -622,11 +645,20 @@ func (l *longRun) verdict(title string) (ok bool, err error) {
 	if !ok {
 		state = stateFailed
 	}
-	l.save(func(s *runState) { s.State = state })
+	// An interruption can come while the reports are written.
+	decided, err := l.decide(state)
+	if !decided {
+		return interrupted()
+	}
+	if err != nil {
+		return false, fmt.Errorf("record the verdict: %w", err)
+	}
 	s := l.state.get()
 	summary := fmt.Sprintf("- T16 %s: commit %s, seed %d, %s, %d errors asked for, done: %s\n%s", strings.ToUpper(state), s.Commit, s.Seed, s.Duration,
 		s.Errors, strings.Join(s.Done, ", "), memory)
 	fmt.Print(summary)
-	l.append("report.md", "\n"+summary)
+	if err := l.appendTo("report.md", "\n"+summary); err != nil {
+		return false, fmt.Errorf("add the summary: %w", err)
+	}
 	return ok, nil
 }
