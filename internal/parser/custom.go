@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
 )
 
 // maxJSONSize is the maximum size for JSON log lines (1MB).
@@ -47,6 +48,8 @@ type CustomParser struct {
 	regex      *regexp.Regexp
 	startRegex *regexp.Regexp
 	groupNames map[string]int
+	named      []namedGroup // also of groups that share a name
+	messageAs  string       // what stands for the message, "" if message_field names nothing to hide
 	levels     map[string]models.LogLevel
 }
 
@@ -97,6 +100,7 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 		BaseParser: NewBaseParser(opts),
 		config:     cfg,
 		groupNames: make(map[string]int),
+		messageAs:  placeholderOf(cfg.MessageField),
 	}
 
 	// Compile main pattern
@@ -111,6 +115,9 @@ func NewCustomParser(cfg *CustomParserConfig, opts *Options) (*CustomParser, err
 		for i, name := range regex.SubexpNames() {
 			if name != "" {
 				p.groupNames[name] = i
+			}
+			if with := placeholderOf(name); with != "" {
+				p.named = append(p.named, namedGroup{i, with})
 			}
 		}
 	}
@@ -319,14 +326,24 @@ var reJSONSignIn = regexp.MustCompile(`("remote_user"\s*:\s*)(?:"((?:[^"\\]|\\.)
 
 // SignInMasker is a parser that knows where a line of the user's own format holds the sign-in name.
 type SignInMasker interface {
-	// MaskSignIn replaces it in the raw text, message and fields of the entry parsed from line.
-	MaskSignIn(entry *models.LogEntry, line, with string)
+	// MaskSignIn replaces it in the raw text, message and fields of the entry. It returns all
+	// values that the format names, to hide after the entry is masked. text is the raw text
+	// without the mark on cut text, whole its first line before it was cut.
+	MaskSignIn(entry *models.LogEntry, text, whole string) *NamedValues
 }
 
 func isSignIn(user string) bool { return user != "" && user != "-" && user != `""` }
 
 // MaskSignIn replaces the text of the remote_user group or JSON key.
-func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
+func (p *CustomParser) MaskSignIn(entry *models.LogEntry, text, whole string) *NamedValues {
+	first, _, _ := strings.Cut(entry.Raw, "\n")
+	m := p.match(first)
+	named := findNamed(entry, text, whole, []match{m})
+	m.maskSignIn(entry, entry.Raw, privacy.Name)
+	return named
+}
+
+func (p match) maskSignIn(entry *models.LogEntry, line, with string) {
 	if p.config.JSONMode {
 		mask := func(text string) string {
 			return reJSONSignIn.ReplaceAllStringFunc(text, func(pair string) string {
@@ -351,7 +368,7 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 		return
 	}
 	first, _, _ := strings.Cut(line, "\n")
-	loc := p.regex.FindStringSubmatchIndex(first)
+	loc := p.loc
 	if len(loc) == 0 || loc[2*group] < 0 || !isSignIn(line[loc[2*group]:loc[2*group+1]]) {
 		return
 	}

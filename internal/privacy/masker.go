@@ -44,9 +44,13 @@ type compiledCustom struct {
 // A Masker is safe for concurrent use by multiple goroutines.
 type Masker struct {
 	custom []compiledCustom
+	// placeholders finds what masking put into a text.
+	placeholders *regexp.Regexp
 }
 
-var defaultMasker = &Masker{}
+const builtinPlaceholders = `\[(?:email|ip|token|secret|card|name|address|phone|order|query)\]`
+
+var defaultMasker = &Masker{placeholders: regexp.MustCompile(builtinPlaceholders)}
 
 // reShopVersion matches PrestaShop's own versions: 1.x.y.z, 8.x.y and 9.x.y.
 var reShopVersion = regexp.MustCompile(`^(1\.[4-7](\.\d{1,3}){2}|[89](\.\d{1,3}){2})$`)
@@ -62,6 +66,7 @@ func New(patterns []CustomPattern) (*Masker, error) {
 		return defaultMasker, nil
 	}
 	compiled := make([]compiledCustom, 0, len(patterns))
+	placeholders := builtinPlaceholders
 	for i, p := range patterns {
 		if p.Pattern == "" {
 			return nil, fmt.Errorf("custom masking pattern[%d] (%s): pattern is required", i, p.Name)
@@ -75,8 +80,11 @@ func New(patterns []CustomPattern) (*Masker, error) {
 			repl = Secret
 		}
 		compiled = append(compiled, compiledCustom{re: re, replacement: repl})
+		if !strings.Contains(repl, "$") {
+			placeholders += "|" + regexp.QuoteMeta(repl)
+		}
 	}
-	return &Masker{custom: compiled}, nil
+	return &Masker{custom: compiled, placeholders: regexp.MustCompile(placeholders)}, nil
 }
 
 // MaskText masks personal data and secrets in text while preserving leading
@@ -134,6 +142,121 @@ func (m *Masker) SafeCut(text string, limit int) string {
 		limit -= max(differs, least)
 	}
 	return ""
+}
+
+// Span is a part of a text and what stands for it.
+type Span struct {
+	From, To int
+	With     string
+}
+
+// piece is a part of a masked text between placeholders, and the first and last place in
+// the original where it can begin.
+type piece struct{ from, to, first, last int }
+
+// HideSpans hides the spans of original in masked, which is original after masking. It only
+// replaces parts of masked, so whatever is hidden there stays hidden.
+func (m *Masker) HideSpans(original, masked string, spans []Span) string {
+	if len(spans) == 0 {
+		return masked
+	}
+	pieces := m.pieces(masked)
+	from, end := 0, len(original)
+	for i := range pieces {
+		p := &pieces[i]
+		at := strings.Index(original[from:], masked[p.from:p.to])
+		if at < 0 {
+			return hideWords(original, masked, pieces, spans)
+		}
+		p.first = from + at
+		from = p.first + p.to - p.from
+	}
+	for i := len(pieces) - 1; i >= 0; i-- {
+		p := &pieces[i]
+		p.last = strings.LastIndex(original[:end], masked[p.from:p.to])
+		end = p.last
+	}
+
+	var hidden []Span
+	for _, p := range pieces {
+		text := masked[p.from:p.to]
+		for _, s := range spans {
+			// Each place counts: which one it was cannot be told.
+			last := min(p.last, s.To-1)
+			for at := max(p.first, s.From-len(text)+1); at <= last; at++ {
+				i := strings.Index(original[at:last+len(text)], text)
+				if i < 0 {
+					break
+				}
+				at += i
+				start, stop := max(s.From-at, 0), min(s.To-at, len(text))
+				if p.first != p.last && !reWord.MatchString(text[start:stop]) {
+					continue
+				}
+				with := s.With
+				if start == 0 && p.from > 0 || stop == len(text) && p.to < len(masked) {
+					with = "" // a placeholder stands beside it
+				}
+				hidden = append(hidden, Span{p.from + start, p.from + stop, with})
+			}
+		}
+	}
+	return replaceSpans(masked, hidden)
+}
+
+// pieces returns the parts of a masked text between its placeholders.
+func (m *Masker) pieces(masked string) []piece {
+	var pieces []piece
+	from := 0
+	for _, loc := range append(m.placeholders.FindAllStringIndex(masked, -1), []int{len(masked), len(masked)}) {
+		if from < loc[0] {
+			pieces = append(pieces, piece{from: from, to: loc[0]})
+		}
+		from = loc[1]
+	}
+	return pieces
+}
+
+var reWord = regexp.MustCompile(`[\p{L}\p{N}]+`)
+
+// hideWords hides every word that shares text with a span. It is for a text that masking
+// changed beyond placeholders, for example by a custom pattern that keeps a part.
+func hideWords(original, masked string, pieces []piece, spans []Span) string {
+	var hidden []Span
+	for _, p := range pieces {
+		for _, loc := range reWord.FindAllStringIndex(masked[p.from:p.to], -1) {
+			word := masked[p.from+loc[0] : p.from+loc[1]]
+			for _, s := range spans {
+				value := original[s.From:s.To]
+				if strings.Contains(value, word) || slices.ContainsFunc(reWord.FindAllString(value, -1), func(part string) bool {
+					return strings.HasPrefix(word, part) || strings.HasSuffix(word, part)
+				}) {
+					hidden = append(hidden, Span{p.from + loc[0], p.from + loc[1], s.With})
+					break
+				}
+			}
+		}
+	}
+	return replaceSpans(masked, hidden)
+}
+
+// replaceSpans replaces the spans; those that overlap are one, under the name of the first.
+func replaceSpans(text string, spans []Span) string {
+	if len(spans) == 0 {
+		return text
+	}
+	slices.SortStableFunc(spans, func(a, b Span) int { return a.From - b.From })
+	var b strings.Builder
+	done := 0
+	for _, s := range spans {
+		if s.From >= done {
+			b.WriteString(text[done:s.From])
+			b.WriteString(s.With)
+		}
+		done = max(done, s.To)
+	}
+	b.WriteString(text[done:])
+	return b.String()
 }
 
 // MaskValue recursively masks structured values (maps, slices, strings, and Luhn-valid card numbers).

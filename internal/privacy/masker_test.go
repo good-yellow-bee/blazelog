@@ -723,3 +723,34 @@ func TestRemoteUserOfAnUnparsedLineOfAnotherShape(t *testing.T) {
 		}
 	}
 }
+
+func TestHideSpansFindsTheirPlaceInMaskedText(t *testing.T) {
+	custom, err := New([]CustomPattern{{Name: "code", Pattern: `code (\w+)`, Replacement: "code-$1"}, {Name: "shop", Pattern: `shop\d+`, Replacement: "(shop)"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		m            *Masker
+		text, hidden string // hidden is the part of text to hide
+		want         string
+	}{
+		"untouched text":             {Default(), "pin violet end", "violet", "pin [order] end"},
+		"masked already":             {Default(), "by jan@example.com end", "jan@example.com", "by [email] end"},
+		"part masked":                {Default(), "by violet jan@example.com amber end", "violet jan@example.com amber", "by [email] end"},
+		"more masked":                {Default(), `password="violet amber" end`, `"violet`, "password=[secret] end"},
+		"the same word elsewhere":    {Default(), "violet by violet", "violet", "[order] by violet"},
+		"either of two places":       {Default(), "to 192.0.2.1 violet 192.0.2.2 192.0.2.3 violet 192.0.2.4 violet", "192.0.2.1 violet", "to [ip] [ip] [ip] violet [ip] violet"},
+		"beside a custom one":        {custom, "shop12 pin violet", "violet", "(shop) pin [order]"},
+		"text a custom pattern kept": {custom, "code violet of violet, amber", "violet", "code-[order] of [order], amber"},
+		"nothing to hide":            {Default(), "violet", "", "violet"},
+	} {
+		at := strings.Index(test.text, test.hidden)
+		spans := []Span{{at, at + len(test.hidden), Order}}
+		if test.hidden == "" {
+			spans = nil
+		}
+		if got := test.m.HideSpans(test.text, test.m.MaskText(test.text), spans); got != test.want {
+			t.Errorf("%s: %q, want %q", name, got, test.want)
+		}
+	}
+}

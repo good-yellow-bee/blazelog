@@ -1,0 +1,281 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/parser"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
+	"github.com/good-yellow-bee/blazelog/internal/tailer"
+)
+
+// Some share a field name with another, some match only part of a value.
+var ownFormats = []parser.CustomParserConfig{
+	{Name: "json", JSONMode: true, MessageField: "msg"},
+	{Name: "json-user", JSONMode: true, MessageField: "remote_user"},
+	{Name: "json-pin", JSONMode: true, MessageField: "password"},
+	{Name: "user", Pattern: `"user":"(?P<remote_user>\w+)"`},
+	{Name: "user-msg", Pattern: `"user":"(?P<msg>(?P<user>\w+))"`, MessageField: "msg"},
+	{Name: "pin", Pattern: `^\{"pin":"(?P<password>\w+)",`},
+	{Name: "login", Pattern: `^login (?P<remote_user>\S+) (?P<rest>.*)$`, MessageField: "rest"},
+	{Name: "for", Pattern: `for (?P<remote_user>\S+)`},
+	{Name: "a", Pattern: `a=(?P<msg>\w+:(?P<password>\w+))`, MessageField: "msg"},
+	{Name: "b", Pattern: `b=(?P<msg>(?P<remote_user>\w+):\w+)`, MessageField: "msg"},
+	{Name: "word", Pattern: `^(?P<msg>login password=(?P<password>\S+).*)$`, MessageField: "msg"},
+	{Name: "nested", Pattern: `^(?P<msg>login (?P<remote_user>(?P<user>\w+)\S*).*)$`, MessageField: "msg"},
+}
+
+var ownLines = []string{
+	`{"remote_user":"jsmith","user":"alice"}`,
+	`{"remote_user":"-","user":"alice"}`,
+	`{"remote_user":"","user":"alice"}`,
+	`{"pin":"violet","remote_user":"jsmith","user":"alice"}`,
+	`{"pin":"violet","msg":"jsmith","password":"violet","remote_user":"jsmith","user":"jsmith"}`,
+	"{\n\"remote_user\":\"jsmith\",\n\"user\":\"alice\"\n}",
+	"{\"pin\":\"violet\",\n\"remote_user\":\"jsmith\"}",
+	"{\"pin\":\"violet\",\n\"remote_user\":\"-\",\"user\":\"alice\"}",
+	"login jsmith for alice",
+	"login jsmith for jsmith alice",
+	"login jsmith for alice\n\"remote_user\":\"violet\"",
+	"a=jsmith:violet b=jsmith:violet",
+	"b=alice:violet a=jsmith:violet for alice",
+	`login password="alice secret" for jsmith token`,
+	"login password=violet for violet name",
+}
+
+// ownMasked returns the entry of text as the agent sends it: read by auto that knows
+// only these formats, or by the format itself if it is alone.
+func ownMasked(t testing.TB, text string, formats ...parser.CustomParserConfig) *models.LogEntry {
+	t.Helper()
+	registry := parser.DefaultRegistry
+	parser.DefaultRegistry = parser.NewRegistry()
+	defer func() { parser.DefaultRegistry = registry }()
+	if err := parser.RegisterCustomParsers(parser.DefaultRegistry, slices.Clone(formats)); err != nil {
+		t.Fatal(err)
+	}
+	name := "auto"
+	if len(formats) == 1 {
+		name = formats[0].Name
+	}
+	p, _ := parser.New(name, parser.DefaultParserOptions())
+	return maskedLines(t, newJoiner(p, privacy.Default()), strings.Split(text, "\n")...)
+}
+
+func maskedLines(t testing.TB, j *joiner, lines ...string) *models.LogEntry {
+	t.Helper()
+	var done []joined
+	for _, line := range lines {
+		done = append(done, j.add(&tailer.Line{Text: line})...)
+	}
+	done = append(done, j.closeAll()...)
+	if len(done) == 0 {
+		t.Fatalf("no entry of %q", lines)
+	}
+	// Lines that no format takes as a continuation are entries of their own.
+	entry := done[0].entry
+	for i, more := range done[1:] {
+		entry.Raw += "\n" + more.entry.Raw
+		entry.SetField(fmt.Sprint("entry ", i+2), fmt.Sprint(more.entry.Message, more.entry.Fields))
+	}
+	return entry
+}
+
+// readable counts the words of ownLines that each text of the entry still shows.
+func readable(entry *models.LogEntry) map[string]int {
+	texts := map[string]string{"raw": entry.Raw, "message": entry.Message}
+	for key, value := range entry.Fields {
+		texts["fields."+key] = fmt.Sprint(value)
+	}
+	shown := map[string]int{}
+	for where, text := range texts {
+		text = placeholders.Replace(text)
+		for _, word := range []string{"jsmith", "alice", "violet", "secret", "token", "name"} {
+			if n := strings.Count(strings.ReplaceAll(text, "remote_user", ""), word); n > 0 {
+				shown[where+" "+word] = n
+			}
+		}
+	}
+	return shown
+}
+
+func eachOwnCase(visit func(formats string, line int, cfgs []parser.CustomParserConfig, text string)) {
+	for _, first := range ownFormats {
+		for _, second := range ownFormats {
+			cfgs, name := []parser.CustomParserConfig{first, second}, first.Name+","+second.Name
+			if first.Name == second.Name {
+				cfgs, name = cfgs[:1], first.Name
+			}
+			for n, text := range ownLines {
+				visit(name, n, cfgs, text)
+			}
+		}
+	}
+}
+
+// The file holds what stayed readable before the values of several formats were hidden
+// together; nothing else may. Cases are numbers of sets in Shown, one per line of ownLines.
+func TestOwnFormatsShowNothingThatWasHidden(t *testing.T) {
+	data, err := os.ReadFile("testdata/named_values.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before struct {
+		Shown []map[string]int
+		Cases map[string][]int
+	}
+	if err := json.Unmarshal(data, &before); err != nil {
+		t.Fatal(err)
+	}
+	eachOwnCase(func(formats string, line int, cfgs []parser.CustomParserConfig, text string) {
+		if len(before.Cases[formats]) != len(ownLines) {
+			t.Fatalf("%s: no expected values", formats)
+		}
+		allowed := before.Shown[before.Cases[formats][line]]
+		for where, n := range readable(ownMasked(t, text, cfgs...)) {
+			if n > allowed[where] {
+				t.Errorf("%s, line %d: %s is readable", formats, line, where)
+			}
+		}
+	})
+}
+
+func TestValuesOfNamedGroupsAreHiddenInEveryText(t *testing.T) {
+	for name, test := range map[string]struct {
+		formats      []parser.CustomParserConfig
+		line         string
+		raw, message string
+		fields       map[string]string
+	}{
+		"group in the message": {
+			[]parser.CustomParserConfig{{Pattern: `^(?P<msg>checkout pin=(?P<password>\S+) for .*)$`, MessageField: "msg"}},
+			"checkout pin=violet for all", "checkout pin=[secret] for all", "checkout pin=[secret] for all",
+			map[string]string{"password": "[secret]", "msg": "checkout pin=[secret] for all"},
+		},
+		"customer data": {
+			[]parser.CustomParserConfig{{Pattern: `^saved (?P<firstname>\w+), (?P<msg>.*)$`, MessageField: "msg"}},
+			"saved violet, done", "saved [name], done", "done", map[string]string{"firstname": "[name]"},
+		},
+		"group inside the name": {
+			[]parser.CustomParserConfig{{Pattern: `^by (?P<remote_user>(?P<first>\w+)\.(?P<last>\w+))$`, MessageField: "last"}},
+			"by john.smith", "by [name]", "[name]", map[string]string{"first": "[name]", "last": "[name]"},
+		},
+		"groups that share a name": {
+			[]parser.CustomParserConfig{{Pattern: `^(?:pin (?P<password>\w+)|code (?P<password>\w+))$`}},
+			"pin violet", "pin [secret]", "", nil,
+		},
+		"message taken from a key": {
+			[]parser.CustomParserConfig{{JSONMode: true, MessageField: "remote_user"}},
+			`{"remote_user":"jsmith"}`, `{"remote_user":"[name]"}`, "[name]", map[string]string{"remote_user": "[name]"},
+		},
+		"message taken from a secret key": {
+			[]parser.CustomParserConfig{{JSONMode: true, MessageField: "password"}},
+			`{"password":"violet"}`, `{"password":[secret]}`, "[secret]", nil,
+		},
+		"no name": {
+			[]parser.CustomParserConfig{{Pattern: `^(?P<remote_user>\S+) (?P<password>\S+) (?P<msg>.*)$`, MessageField: "msg"}},
+			"- - ok", "- - ok", "ok", nil,
+		},
+		"rules hide more than the group": {
+			[]parser.CustomParserConfig{{Pattern: `^(?P<msg>login password=(?P<password>\S+).*)$`, MessageField: "msg"}},
+			`login password="amber secret" ok`, "login password=[secret] ok", "login password=[secret] ok", nil,
+		},
+		"rules hide less than the group": {
+			[]parser.CustomParserConfig{{Pattern: `^mail (?P<password>.*) end$`}},
+			"mail violet jan@example.com amber end", "mail [email] end", "", nil,
+		},
+		"two formats that share a field": {
+			[]parser.CustomParserConfig{
+				{Name: "one", Pattern: `^a=(?P<msg>\w+:(?P<password>\w+))`, MessageField: "msg"},
+				{Name: "two", Pattern: `b=(?P<msg>(?P<remote_user>\w+):\w+)`, MessageField: "msg"},
+			},
+			"a=jsmith:violet b=jsmith:violet", "a=jsmith:[secret] b=[name]:violet", "[name]:[secret]",
+			map[string]string{"msg": "[name]:[secret]"},
+		},
+		"a pattern beside a JSON format": {
+			[]parser.CustomParserConfig{
+				{Name: "json", JSONMode: true, MessageField: "msg"},
+				{Name: "pin", Pattern: `"pin":"(?P<password>[^"]+)"`},
+			},
+			`{"pin":"a\/b","ctx":["a/b"],"msg":"pin a\/b"}`, `{"pin":"[secret]","ctx":["a/b"],"msg":"pin a\/b"}`, "pin a/b",
+			map[string]string{"pin": "[secret]", "ctx": "[[secret]]"},
+		},
+	} {
+		if test.formats[0].Name == "" {
+			test.formats[0].Name = "own"
+		}
+		entry := ownMasked(t, test.line, test.formats...)
+		if entry.Raw != test.raw || entry.Message != test.message {
+			t.Errorf("%s: raw %q, message %q", name, entry.Raw, entry.Message)
+		}
+		for key, want := range test.fields {
+			if got := fmt.Sprint(entry.Fields[key]); got != want {
+				t.Errorf("%s: field %s = %q, want %q", name, key, got, want)
+			}
+		}
+	}
+}
+
+func TestANameCutAtTheEntryLimitIsHidden(t *testing.T) {
+	pad := func(before string) string { // the value starts three bytes before the cut
+		return strings.Repeat("x", MaxEntryBytes-cutMarkBytes-3-len(before))
+	}
+	rest := strings.Repeat("y", 200)
+	for name, test := range map[string]struct {
+		cfg  parser.CustomParserConfig
+		line string
+	}{
+		"json": {parser.CustomParserConfig{JSONMode: true},
+			`{"pad":"` + pad(`{"pad":"","remote_user":"`) + `","remote_user":"jsmith","rest":"` + rest + `"}`},
+		"pattern that needs the rest": {parser.CustomParserConfig{Pattern: `^x+ user=(?P<remote_user>\S+) end y+$`},
+			pad(" user=") + " user=jsmith end " + rest},
+		"optional name": {parser.CustomParserConfig{Pattern: `^x+(?: user=(?P<remote_user>\S+) end)?.*$`},
+			pad(" user=") + " user=jsmith end " + rest},
+		"name far before the cut": {parser.CustomParserConfig{Pattern: `^user=(?P<remote_user>\S+) x+ end y+$`},
+			"user=jsmith " + pad("") + " end " + rest},
+	} {
+		test.cfg.Name = "own"
+		cut := tailer.Line{Text: test.line + strings.Repeat("y", maxLineBytes-len(test.line)), Cut: 5}
+		for kind, line := range map[string]tailer.Line{"whole line": {Text: test.line}, "cut line": cut} {
+			if kind == "cut line" && name == "json" {
+				line.Text = test.line[:len(test.line)-2] + strings.Repeat("y", maxLineBytes-len(test.line)+2)
+			}
+			p, err := parser.NewCustomParser(&test.cfg, &parser.Options{IncludeRaw: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := newJoiner(p, privacy.Default())
+			done := append(j.add(&line), j.closeAll()...)
+			for _, text := range []string{done[0].entry.Raw, done[0].entry.Message} {
+				if strings.Contains(text, "jsm") {
+					t.Errorf("%s, %s: the name is left", name, kind)
+				}
+			}
+			if raw := done[0].entry.Raw; !strings.HasSuffix(raw, cutMarkEnd) || len(raw) > MaxEntryBytes {
+				t.Errorf("%s, %s: %d bytes, ends with %q", name, kind, len(raw), raw[len(raw)-50:])
+			}
+		}
+	}
+}
+
+func TestANameCutOnALaterLineIsHidden(t *testing.T) {
+	name := `"remote_user":"`
+	line := strings.Repeat(" ", MaxEntryBytes-cutMarkBytes-3-len(name)-len("{\n")) + name + "jsmith\"" + strings.Repeat(" ", cutMargin+cutMarkBytes)
+	entry := ownMasked(t, "{\n"+line, parser.CustomParserConfig{Name: "own", JSONMode: true})
+	trace := fmt.Sprint(entry.Fields["stack_trace"])
+	if strings.Contains(entry.Raw+trace, "jsm") || !strings.HasSuffix(entry.Raw, cutMarkEnd) || !strings.HasSuffix(trace, cutMarkEnd) {
+		t.Errorf("raw ends with %q, trace with %q", entry.Raw[len(entry.Raw)-80:], trace[max(0, len(trace)-80):])
+	}
+}
+
+func TestHiddenValuesDoNotOutgrowTheLimit(t *testing.T) {
+	line := "pin 1 " + strings.Repeat("x", MaxEntryBytes-len("pin 1 "))
+	entry := ownMasked(t, line, parser.CustomParserConfig{Name: "own", Pattern: `^pin (?P<password>\d) .*$`})
+	if len(entry.Raw) > MaxEntryBytes || strings.Contains(entry.Raw, "1") {
+		t.Errorf("%d bytes: %.20q", len(entry.Raw), entry.Raw)
+	}
+}
