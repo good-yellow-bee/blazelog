@@ -440,7 +440,10 @@ func (r *clickhouseLogRepo) withoutStored(ctx context.Context, entries []*LogRec
 
 // insert writes the entries in one ClickHouse insert.
 func (r *clickhouseLogRepo) insert(ctx context.Context, entries []*LogRecord) error {
-	ctx = clickhouse.Context(ctx, clickhouse.WithQueryID(insertQueryPrefix+uuid.NewString()))
+	ctx = clickhouse.Context(ctx,
+		clickhouse.WithQueryID(insertQueryPrefix+uuid.NewString()),
+		clickhouse.WithSettings(clickhouse.Settings{"async_insert": 0}),
+	)
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -419,7 +419,7 @@ func TestExpandGlobs(t *testing.T) {
 		f.Close()
 	}
 
-	files := expandGlobs([]string{filepath.Join(dir, "*.log")})
+	files := ExpandGlobs([]string{filepath.Join(dir, "*.log")})
 
 	if len(files) != 2 {
 		t.Errorf("got %d files, want 2", len(files))
