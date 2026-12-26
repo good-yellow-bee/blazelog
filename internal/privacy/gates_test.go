@@ -27,6 +27,7 @@ func TestTextsTheQuickChecksPassedOver(t *testing.T) {
 		"ship to 221B  Baker Street now":                "ship to [address] now",
 		"ship to 221B\tBaker Street now":                "ship to [address] now",
 		"Basic\fabcdefgh":                               "Basic\f[token]",
+		"returned 502\nConnection Close":                "returned 502\nConnection Close",
 		"Bearer\fabcdefghijklmnop":                      "Bearer\f[token]",
 		"to\u212Aen abcdefghijklmnop done":              "to\u212Aen [token] done",
 		strings.Repeat("9f", 32) + " to\u212Aen=violet": "[token] to\u212Aen=[secret]",

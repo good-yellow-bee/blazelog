@@ -66,8 +66,10 @@ var (
 	// What follows an Authorization scheme that rule 5 took for the value: a list of
 	// name=value parameters, or one credential
 	reAuthLeft = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+`)
-	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*(?:[^=\s,;"'\\]|\\*["'][^,}\]\\"'])`)
-	reAuthOne  = regexp.MustCompile(`^(?:"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
+	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
+	// A credential with one "=" of padding, at the end of a string
+	reAuthPadded = regexp.MustCompile(`^[\w+/-]+=\\*["'](?:[,}\]]|$)`)
+	reAuthOne    = regexp.MustCompile(`^(?:"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
 
 	// The rest of a URL query value behind an apostrophe, as in O'Keefe
 	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'+[\p{L}\p{N}%][^&#\s"'<>]*)+`)
@@ -442,7 +444,12 @@ func applyBuiltinRules(text string) string {
 		text = reQueryTail.ReplaceAllString(text, "${1}"+Query)
 	}
 	if h&hintDigit != 0 && !maybeEnglishStreet(text) && houseNumberStarts(text, 0) >= 0 {
-		text = englishStreets.replaceAll(text, Address)
+		text = reEnglishStreet.ReplaceAllStringFunc(text, func(match string) string {
+			if strings.Contains(match, "\n") { // two lines, not a street
+				return match
+			}
+			return Address
+		})
 	}
 	odd := foldsBeyondASCII(text)
 	if odd || strings.IndexByte(text, '\f') >= 0 {
@@ -938,7 +945,7 @@ func maskAuthLeft(text string) string {
 		}
 		rest := text[start:]
 		end := 0
-		if reAuthList.MatchString(rest) {
+		if reAuthList.MatchString(rest) && !reAuthPadded.MatchString(rest) {
 			end = authListEnd(rest)
 		} else if one := reAuthOne.FindString(rest); rePlaceholderExact.FindString(one) != one {
 			end = len(one)
