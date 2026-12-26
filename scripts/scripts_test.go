@@ -527,7 +527,7 @@ func TestSetupRecoveryPreflight(t *testing.T) {
 	write(t, filepath.Join(dir, "docker"), `#!/bin/bash
 echo "$COMPOSE_FILE $*" >> calls
 case "$1 $2" in
-"compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
+"compose config") cat model.json ;;
 "compose run") case "$*" in
  *db-path*) echo /data/blazelog.db ;;
  *"chmod 600"*) cd certs && sh -euc "${!#}" ;;
@@ -541,6 +541,30 @@ case "$1 $2" in
  esac ;;
 esac
 `)
+	model := `{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"},"clickhouse-logs":{"name":"blazelog-clickhouse-logs"}},"networks":{"database":{"name":"blazelog-database","internal":true},"blazelog":{"name":"blazelog","internal":true}},"services":{"server":{"networks":{"blazelog":{},"database":null},"volumes":[{"type":"volume","source":"data","target":"/data"},{"type":"bind","source":"ROOT/certs/server","target":"/etc/blazelog/certs","read_only":true},{"type":"bind","source":"ROOT/config/server.yaml","target":"/etc/blazelog/server.yaml","read_only":true}]},"clickhouse":{"networks":{"database":null},"volumes":[{"type":"volume","source":"clickhouse-data","target":"/var/lib/clickhouse"},{"type":"volume","source":"clickhouse-logs","target":"/var/log/clickhouse-server"}]}}}`
+	physical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model = strings.ReplaceAll(model, "ROOT", physical)
+	for _, bad := range []string{
+		strings.Replace(model, "/config/server.yaml", "/other/config.yaml", 1),
+		strings.Replace(model, "/certs/server", "/other/certs", 1),
+		strings.Replace(model, `"clickhouse":{`, `"clickhouse":{"depends_on":{"proxy":{}},`, 1),
+		strings.Replace(model, `"server":{`, `"server":{"depends_on":{"proxy":{}},`, 1),
+		strings.Replace(model, `"clickhouse":{`, `"clickhouse":{"ports":[{"published":"8123"}],`, 1),
+		strings.Replace(model, `"database":null`, `"database":null,"outside":null`, 1),
+		strings.Replace(model, `"source":"clickhouse-data"`, `"source":"other"`, 1),
+		strings.Replace(model, `"server":{`, `"server":{"network_mode":"host",`, 1),
+	} {
+		write(t, filepath.Join(dir, "calls"), "")
+		write(t, filepath.Join(dir, "model.json"), bad)
+		_, err := run(dir, []string{withPath(dir)}, "bash", "setup.sh", "--restore")
+		if err == nil || strings.Contains(read(t, filepath.Join(dir, "calls")), "compose run") {
+			t.Error("unsafe recovery configuration reached a container")
+		}
+	}
+	write(t, filepath.Join(dir, "model.json"), model)
 	for _, state := range []string{"empty", "missing", "directory", "clickhouse"} {
 		root := filepath.Join(dir, state)
 		if err := os.MkdirAll(filepath.Join(root, "store/abc"), 0700); err != nil {
@@ -564,7 +588,7 @@ esac
 		for _, mode := range []string{"--update", "--restore"} {
 			write(t, filepath.Join(dir, "calls"), "")
 			write(t, filepath.Join(dir, "owners"), "")
-			out, err := run(dir, []string{withPath(dir), "LOG_STATE=" + state, "COMPOSE_FILE=base.yml:pin.yml"}, "bash", "setup.sh", mode)
+			out, err := run(dir, []string{withPath(dir), "LOG_STATE=" + state, "COMPOSE_FILE=base.yml:pin.yml", "COMPOSE_PATH_SEPARATOR=:"}, "bash", "setup.sh", mode)
 			if (err == nil) != (state == "clickhouse") {
 				t.Errorf("%s %s: %v %s", mode, state, err, out)
 			}

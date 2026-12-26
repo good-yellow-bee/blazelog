@@ -82,7 +82,9 @@ done
 
 # Resolve the same project and YAML as the server before writing secrets.
 prepare() (
-    export BLAZELOG_MASTER_KEY=unused BLAZELOG_DB_KEY=unused BLAZELOG_JWT_SECRET=unused CLICKHOUSE_PASSWORD=unused
+    if [ "$mode" != restore ]; then
+        export BLAZELOG_MASTER_KEY=unused BLAZELOG_DB_KEY=unused BLAZELOG_JWT_SECRET=unused CLICKHOUSE_PASSWORD=unused
+    fi
     docker compose "$@"
 )
 if [ "$mode" = restore ]; then
@@ -93,10 +95,31 @@ if [ "$mode" = restore ]; then
     fi
     export COMPOSE_FILE="$COMPOSE_FILE${separator}restore-check.yml"
 fi
-project=$(prepare config --format json | jq -er '
+project=$(prepare config --format json | jq -er --arg mode "$mode" --arg root "$(pwd -P)" '
+    def isolated:
+        .network_mode == null and (.ports | length) == 0 and
+        (.volumes_from | length) == 0 and (.privileged != true);
+    def mounted($source; $target):
+        any(.volumes[]; .type == "volume" and .source == $source and .target == $target and .volume.subpath == null);
+    def recovery:
+        .networks.blazelog.name == .name and .networks.database.name == (.name + "-database") and
+        all(.networks.blazelog,.networks.database; .internal == true and .external != true) and
+        .volumes["clickhouse-logs"].name == (.name + "-clickhouse-logs") and
+        all(.volumes.data,.volumes["clickhouse-data"],.volumes["clickhouse-logs"];
+            .external != true and (.driver // "local") == "local" and (.driver_opts | length) == 0) and
+        (.services.server | isolated and ((.depends_on // {} | keys) - ["clickhouse"] | length) == 0 and (.networks | keys) == ["blazelog","database"] and
+            (.volumes | length) == 3 and mounted("data";"/data") and
+            any(.volumes[]; .type == "bind" and .read_only == true and
+                .target == "/etc/blazelog/certs" and .source == ($root + "/certs/server")) and
+            any(.volumes[]; .type == "bind" and .read_only == true and
+                .target == "/etc/blazelog/server.yaml" and .source == ($root + "/config/server.yaml"))) and
+        (.services.clickhouse | isolated and (.depends_on | length) == 0 and (.networks | keys) == ["database"] and
+            (.volumes | length) == 2 and mounted("clickhouse-data";"/var/lib/clickhouse") and
+            mounted("clickhouse-logs";"/var/log/clickhouse-server"));
+    select($mode != "restore" or recovery) |
     select(.volumes.data.name == (.name + "-data") and
            .volumes["clickhouse-data"].name == (.name + "-clickhouse-data")) | .name') || {
-    echo "Expected the standard Compose project volumes" >&2; exit 1
+    echo "Check the standard Compose volumes and recovery network isolation" >&2; exit 1
 }
 [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "Cannot resolve Compose project" >&2; exit 1; }
 if [ "$mode" != restore ]; then prepare build server; fi

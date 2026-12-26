@@ -4,6 +4,7 @@ services:
     ports: !reset []
     restart: "no"
   clickhouse:
+    ports: !reset []
     restart: "no"
 networks:
   blazelog:
