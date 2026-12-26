@@ -1096,13 +1096,13 @@ func TestDiskBuffer_KeepNotesFinishesShrinkAfterBackupHeaderCrash(t *testing.T) 
 	if err := b.Ack(batch); err != nil {
 		t.Fatal(err)
 	}
-	if len(writes) < 2 {
+	if len(writes) < 3 {
 		t.Fatalf("expected backup stage writes, got %d", len(writes))
 	}
 
 	// Reconstruct state right after writing backup note and switching header to backupOff.
 	crashed := append([]byte(nil), preShrink...)
-	for _, w := range writes[:2] {
+	for _, w := range writes[:3] {
 		end := int(w.off) + len(w.data)
 		if end > len(crashed) {
 			grown := make([]byte, end)
@@ -1474,7 +1474,7 @@ func TestDiskBuffer_DamagedEntryBeforeStagedNoteCountsOnce(t *testing.T) {
 	}
 }
 
-func TestDiskBuffer_FailedBackupLeadsHeaderBackBeforeCutting(t *testing.T) {
+func TestDiskBuffer_RetriedBackupLeadsHeaderBackFirst(t *testing.T) {
 	kept := []byte("first|" + strings.Repeat("k", 200))
 	b := drained(t, kept, nil, func(b *DiskBuffer) {
 		if err := b.Write([][]byte{[]byte(strings.Repeat("s", 1000))}, []byte("later")); err != nil {
@@ -1485,18 +1485,15 @@ func TestDiskBuffer_FailedBackupLeadsHeaderBackBeforeCutting(t *testing.T) {
 	if _, err := b.file.WriteAt(past, 0); err != nil {
 		t.Fatal(err)
 	}
-	cut := false
-	b.onShrinkTruncate = func(int64) {
-		if !cut && b.diskMatches(0, past) {
-			t.Error("the backup was cut while the header led to it")
+	noGrowth := b.failShrinkWrite
+	b.failShrinkWrite = func(off int64, data []byte) error {
+		if off > 0 && b.diskMatches(0, past) {
+			t.Errorf("wrote at %d while the header led to the earlier backup", off)
 		}
-		cut = true
+		return noGrowth(off, data)
 	}
 	if err := b.Shrink(); err != nil {
 		t.Fatal(err)
-	}
-	if !cut {
-		t.Error("nothing was cut")
 	}
 	expectOnlyNote(t, b, kept)
 }

@@ -917,15 +917,13 @@ func (b *DiskBuffer) shrinkToNote() error {
 				payload = make([]byte, gap+int64(len(keptRecs))+extra)
 				copy(payload[gap:], keptRecs)
 			}
+			// An earlier try can have left the header leading to its backup, which is overwritten now.
+			if err := b.shrinkWriteSynced(header(noteOff), 0, "acknowledged position"); err != nil {
+				return err
+			}
 			if err := b.shrinkWriteSynced(payload, writeOff, "kept note backup"); err != nil {
-				// An earlier try can have left the header leading past fileEnd.
-				if headerErr := b.shrinkWriteSynced(header(noteOff), 0, "acknowledged position"); headerErr != nil {
-					return errors.Join(err, headerErr)
-				}
 				if writeOff == fileEnd {
 					_ = b.shrinkTruncate(fileEnd)
-				}
-				if writeOff == fileEnd {
 					// The disk may be full.
 					ok, stageErr := b.shrinkStaged(keptRecs, noteOff)
 					if stageErr != nil {
