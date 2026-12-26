@@ -21,14 +21,15 @@ func TestTextGluedToASecretMarkerInAPassword(t *testing.T) {
 func TestWholeUnicodeEmailAddresses(t *testing.T) {
 	t.Parallel()
 	masks(t, map[string]string{
-		"from jan@żółw-test.pl sent":      "from [email] sent",
-		"from żaneta.wójcik@example.com":  "from [email]",
-		"from żaneta@żółw.pl, ok":         "from [email], ok",
-		"to=zofia%40łąka.example.pl&a=1":  "to=[email]&a=[query]",
-		"from jan@example.com — received": "from [email] — received",
-		"konto: jan@example.com, Łódź":    "konto: [email], Łódź",
-		"jan@shop.kraków.pl ok":           "[email] ok",
-		"jan@poczta.example.żółw.pl.":     "[email].",
-		"nazwa@żółw bez domeny":           "nazwa@żółw bez domeny",
+		"from jan@żółw-test.pl sent":                       "from [email] sent",
+		"from żaneta.wójcik@example.com":                   "from [email]",
+		"from żaneta@żółw.pl, ok":                          "from [email], ok",
+		"to=zofia%40łąka.example.pl&a=1":                   "to=[email]&a=[query]",
+		"from jan@example.com — received":                  "from [email] — received",
+		"konto: jan@example.com, Łódź":                     "konto: [email], Łódź",
+		"jan@shop.kraków.pl ok":                            "[email] ok",
+		"jan@poczta.example.żółw.pl.":                      "[email].",
+		"jan@żółw.plAuthorization: Digest username=violet": "[email]: [secret] [secret]",
+		"nazwa@żółw bez domeny":                            "nazwa@żółw bez domeny",
 	})
 }

@@ -25,6 +25,7 @@ func TestAuthorizationCredentialsAfterTheScheme(t *testing.T) {
 		`header: "Authorization: Digest username=jan", upstream: x`:                    `header: "Authorization: [secret] [secret]", upstream: x`,
 		`{\"h\":\"Authorization: Digest username=\\\"jan\\\"\"}`:                       `{\"h\":\"Authorization: [secret] [secret]\"}`,
 		"Authorization: Key VioletBird":                                                "Authorization: [secret] [secret]",
+		`{"m":"Authorization: Basic YTo="}`:                                            `{"m":"Authorization: [secret] [secret]"}`,
 		"Authorization: failed for user":                                               "Authorization: [secret] for user",
 		"Authorization: Basic authentication":                                          "Authorization: [secret] [token]",
 	})

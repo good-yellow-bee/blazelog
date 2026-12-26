@@ -66,11 +66,11 @@ var (
 	// What follows an Authorization scheme that rule 5 took for the value: a list of
 	// name=value parameters, or one credential
 	reAuthLeft = regexp.MustCompile(`(?i)authorization(?:\\?["'])?[ \t]*(?:=>|=|:)[ \t]*(?:\\?["'])?\[secret\][ \t]+`)
-	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*[^=\s,;]`)
+	reAuthList = regexp.MustCompile(`^[\w-]+[ \t]*=[ \t]*(?:[^=\s,;"'\\]|\\*["'][^,}\]\\"'])`)
 	reAuthOne  = regexp.MustCompile(`^(?:"[^"\r\n]+"|[^\s,;"'<>\\]+)`)
 
 	// The rest of a URL query value behind an apostrophe, as in O'Keefe
-	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'+[\p{L}\p{N}][^&#\s"'<>]*)+`)
+	reQueryTail = regexp.MustCompile(`([?&][^=&#\s"'<>?]+=)(?:\[query\])?(?:'+[\p{L}\p{N}%][^&#\s"'<>]*)+`)
 
 	// What is glued to the "[secret]" of a password
 	reGluedSecret = regexp.MustCompile(`(?i)((?:pass(?:word|wd)?|pwd)(?:\]?(?:\[\w*\]){0,9})(?:\\?["'])?[ \t]*` +
@@ -456,17 +456,18 @@ func applyBuiltinRules(text string) string {
 		text = maskSecretFields(text, &secretFields, false)
 	}
 
-	// The rest of a value that begins with "[secret]", and of an address beyond ASCII.
+	// The rest of a value that begins with "[secret]".
 	if fieldSep && strings.Contains(text, Secret) {
 		text = reGluedSecret.ReplaceAllStringFunc(text, maskGlued)
 	}
-	if h&hintNonASCII != 0 {
-		text = maskUnicodeEmails(text)
-	}
-
 	// Credentials left after an authorization scheme that rule 5 took for the value.
 	if containsFoldASCII(original, "authorization") && reAuthScheme.MatchString(original) {
 		text = maskAuthLeft(text)
+	}
+
+	// Last: an address glued to the next word would take the name of a header with it.
+	if h&hintNonASCII != 0 {
+		text = maskUnicodeEmails(text)
 	}
 
 	return text

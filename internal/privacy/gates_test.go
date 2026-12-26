@@ -8,14 +8,15 @@ import (
 func TestQueryValuesWithApostrophes(t *testing.T) {
 	t.Parallel()
 	masks(t, map[string]string{
-		"GET /s?q=O'Keefe HTTP/1.1":  "GET /s?q=[query] HTTP/1.1",
-		"GET /s?q='violet' HTTP/1.1": "GET /s?q=[query]' HTTP/1.1",
-		"GET /s?q=O''Keefe HTTP/1.1": "GET /s?q=[query] HTTP/1.1",
-		"GET '/x?a=b'|status=500":    "GET '/x?a=[query]'|status=500",
-		"['/x?a=b'=>'home']":         "['/x?a=[query]'=>'home']",
-		"'/x?a=b'->send()":           "'/x?a=[query]'->send()",
-		"url '/x?a=b', 'c'":          "url '/x?a=[query]', 'c'",
-		"href='/x?a=b'>next":         "href='/x?a=[query]'>next",
+		"GET /s?q=O'Keefe HTTP/1.1":   "GET /s?q=[query] HTTP/1.1",
+		"GET /s?q='violet' HTTP/1.1":  "GET /s?q=[query]' HTTP/1.1",
+		"GET /s?q=O'%4Beefe HTTP/1.1": "GET /s?q=[query] HTTP/1.1",
+		"GET /s?q=O''Keefe HTTP/1.1":  "GET /s?q=[query] HTTP/1.1",
+		"GET '/x?a=b'|status=500":     "GET '/x?a=[query]'|status=500",
+		"['/x?a=b'=>'home']":          "['/x?a=[query]'=>'home']",
+		"'/x?a=b'->send()":            "'/x?a=[query]'->send()",
+		"url '/x?a=b', 'c'":           "url '/x?a=[query]', 'c'",
+		"href='/x?a=b'>next":          "href='/x?a=[query]'>next",
 	})
 }
 
