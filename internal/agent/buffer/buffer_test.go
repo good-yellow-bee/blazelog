@@ -694,3 +694,48 @@ func TestDiskBuffer_KeepNoteSmallWriteAndPartialAck(t *testing.T) {
 		t.Fatalf("multi-write reopened Notes len = %d, want %d", len(got), len(note))
 	}
 }
+
+func TestDiskBuffer_FailedCompactBoundsPhysicalFile(t *testing.T) {
+	const maxSize = 8 * 1024 * 1024
+	b := open(t, Config{Dir: t.TempDir(), MaxSize: maxSize})
+	payload := []byte(strings.Repeat("a", 1024*1024))
+	for range 5 {
+		if err := b.Write([][]byte{payload}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Release()
+	if err := os.Mkdir(b.path+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(b.path + ".tmp") })
+
+	hitFull := false
+	for range 60 {
+		err := b.Write([][]byte{payload}, nil)
+		if errors.Is(err, ErrBufferFull) {
+			hitFull = true
+			break
+		}
+		if err != nil {
+			t.Fatalf("unexpected Write error: %v", err)
+		}
+		b.Release()
+		batch, err := b.Next(1, 2*1024*1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = b.Ack(batch)
+	}
+	if !hitFull {
+		info, _ := os.Stat(b.path)
+		t.Fatalf("Write never returned ErrBufferFull while compaction failed (physical size=%d, logical=%d)", info.Size(), b.Size())
+	}
+	info, err := os.Stat(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limit := int64(2*maxSize + 2*compactMin); info.Size() > limit {
+		t.Fatalf("physical size %d exceeded limit %d", info.Size(), limit)
+	}
+}

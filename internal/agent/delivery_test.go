@@ -824,3 +824,60 @@ func TestAgent_StartsWhenFileVanishedAndPositionsReadOnly(t *testing.T) {
 		return !a.positions.Unsaved()
 	})
 }
+
+func TestAgent_LeavesAServerThatBlocksSend(t *testing.T) {
+	old := ackTimeout
+	ackTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { ackTimeout = old })
+	server := &silentServer{storeServer: newStoreServer()}
+	addr, _ := serve(t, server, "127.0.0.1:0")
+	a := newTestAgent(t, addr)
+	a.cfg.BatchSize = 10
+	a.start(t)
+	t.Cleanup(a.stop)
+
+	// 60 entries of ~50 KiB (~3 MiB total) exceed HTTP/2 flow control on a stream that never reads.
+	f, err := os.OpenFile(a.cfg.Sources[0].Path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := strings.Repeat("x", 50*1024)
+	for i := range 60 {
+		if _, err := fmt.Fprintf(f, "entry %d %s\n", i, pad); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	f.Close()
+
+	eventually(t, "all 60 large entries are stored after leaving blocked stream", func() bool {
+		return server.count() == 60 && a.BufferLen() == 0
+	})
+}
+
+func TestAgent_SmallBufferLimitCapsFirstWrite(t *testing.T) {
+	a := newTestAgent(t, freeAddr(t))
+	a.cfg.BufferMaxSize = 100 * 1024
+	a.start(t)
+	t.Cleanup(a.stop)
+
+	f, err := os.OpenFile(a.cfg.Sources[0].Path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := strings.Repeat("z", 55*1024)
+	for i := range 2 {
+		if _, err := fmt.Fprintf(f, "big %d %s\n", i, pad); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	f.Close()
+
+	eventually(t, "second large entry pauses on small buffer limit", func() bool {
+		return atomic.LoadUint64(&a.bufferFull) > 0
+	})
+	if got := a.BufferLen(); got != 1 {
+		t.Fatalf("BufferLen = %d, want 1 (second entry must not exceed BufferMaxSize in first write)", got)
+	}
+}

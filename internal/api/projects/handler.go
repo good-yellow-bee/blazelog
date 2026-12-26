@@ -345,7 +345,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 // deleteLogsError answers a failed deletion of a project's logs.
 func deleteLogsError(w http.ResponseWriter, err error) {
 	// Refused before it started: nothing is deleted.
-	for _, refused := range []error{storage.ErrIndexBuilding, storage.ErrLogsChanging, storage.ErrLogsStuck} {
+	for _, refused := range []error{storage.ErrIndexBuilding, storage.ErrLogsChanging, storage.ErrLogsStuck, storage.ErrMutationsUnreadable} {
 		if errors.Is(err, refused) {
 			jsonError(w, http.StatusServiceUnavailable, ErrCodeLogStorageUnavailable, refused.Error())
 			return

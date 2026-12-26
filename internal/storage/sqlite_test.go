@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql/driver"
 	"os"
 	"path/filepath"
 	"testing"
@@ -568,5 +569,187 @@ func TestForeignKeyConstraints(t *testing.T) {
 	}
 	if got.ProjectID != "" {
 		t.Errorf("project_id should be empty after project deletion, got %v", got.ProjectID)
+	}
+}
+
+func TestForeignKeyConstraints_ReplacementConnection(t *testing.T) {
+	store, cleanup := setupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	project := &models.Project{
+		ID:        uuid.New().String(),
+		Name:      "fk-replace-project",
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	if err := store.Projects().Create(ctx, project); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	agent := &models.Agent{
+		ID:         uuid.New().String(),
+		Name:       "fk-replace-agent",
+		KeyHash:    "hash-" + uuid.New().String(),
+		ProjectIDs: []string{project.ID},
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+	}
+	if err := store.Agents().Create(ctx, agent); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	// Force database/sql to discard the initial connection and open a replacement.
+	conn, err := store.DB().Conn(ctx)
+	if err != nil {
+		t.Fatalf("borrow conn: %v", err)
+	}
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
+
+	var fk int
+	if err := store.DB().QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk); err != nil {
+		t.Fatalf("query foreign_keys: %v", err)
+	}
+	if fk != 1 {
+		t.Fatalf("PRAGMA foreign_keys on replacement connection = %d, want 1", fk)
+	}
+
+	if err := store.Projects().Delete(ctx, project.ID); err != nil {
+		t.Fatalf("delete project: %v", err)
+	}
+	gotAgent, err := store.Agents().GetByID(ctx, agent.ID)
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if len(gotAgent.ProjectIDs) != 0 {
+		t.Fatalf("agent projects after project delete = %v, want empty", gotAgent.ProjectIDs)
+	}
+}
+
+func TestMigration6_CleansOnlyOrphanedProjectRows(t *testing.T) {
+	store, cleanup := setupTestDB(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	// Seed valid rows that must remain untouched.
+	validProject := &models.Project{
+		ID:        uuid.New().String(),
+		Name:      "valid-project",
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	if err := store.Projects().Create(ctx, validProject); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	user := &models.User{
+		ID:           uuid.New().String(),
+		Username:     "keepuser",
+		Email:        "keep@example.com",
+		PasswordHash: "hash",
+		Role:         models.RoleViewer,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	if err := store.Users().Create(ctx, user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if err := store.Projects().AddUser(ctx, validProject.ID, user.ID, models.RoleViewer); err != nil {
+		t.Fatalf("add user to valid project: %v", err)
+	}
+	agent := &models.Agent{
+		ID:         uuid.New().String(),
+		Name:       "keep-agent",
+		KeyHash:    "hash-" + uuid.New().String(),
+		ProjectIDs: []string{validProject.ID},
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+	}
+	if err := store.Agents().Create(ctx, agent); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	validAlert := &models.AlertRule{
+		ID:        uuid.New().String(),
+		Name:      "valid-alert",
+		Type:      models.AlertTypePattern,
+		Condition: `{}`,
+		Severity:  models.SeverityMedium,
+		Notify:    []string{},
+		Enabled:   true,
+		ProjectID: validProject.ID,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	if err := store.Alerts().Create(ctx, validAlert); err != nil {
+		t.Fatalf("create valid alert: %v", err)
+	}
+	orphanAlert := &models.AlertRule{
+		ID:        uuid.New().String(),
+		Name:      "orphan-alert",
+		Type:      models.AlertTypePattern,
+		Condition: `{}`,
+		Severity:  models.SeverityMedium,
+		Notify:    []string{},
+		Enabled:   true,
+		ProjectID: validProject.ID,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	if err := store.Alerts().Create(ctx, orphanAlert); err != nil {
+		t.Fatalf("create orphan alert: %v", err)
+	}
+
+	// Simulate an existing v5 database with orphaned rows left behind by a deleted project.
+	const deletedProjectID = "deleted-project-id"
+	for _, q := range []string{
+		"PRAGMA foreign_keys = OFF",
+		"DELETE FROM schema_migrations WHERE version >= 6",
+		"INSERT INTO agent_projects (agent_id, project_id) VALUES ('" + agent.ID + "', '" + deletedProjectID + "')",
+		"INSERT INTO project_users (project_id, user_id, role) VALUES ('" + deletedProjectID + "', '" + user.ID + "', 'viewer')",
+		"UPDATE alerts SET project_id = '" + deletedProjectID + "' WHERE id = '" + orphanAlert.ID + "'",
+		"PRAGMA foreign_keys = ON",
+	} {
+		if _, err := store.DB().ExecContext(ctx, q); err != nil {
+			t.Fatalf("setup %s: %v", q, err)
+		}
+	}
+
+	// Run migration 6 (and verify idempotency on a second call).
+	if err := store.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := store.Migrate(); err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+
+	// Orphaned agent_projects row is gone; valid assignment remains.
+	gotAgent, err := store.Agents().GetByID(ctx, agent.ID)
+	if err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if len(gotAgent.ProjectIDs) != 1 || gotAgent.ProjectIDs[0] != validProject.ID {
+		t.Fatalf("agent projects = %v, want [%s]", gotAgent.ProjectIDs, validProject.ID)
+	}
+
+	// Orphaned project_users row is gone; valid membership remains.
+	var puCount int
+	if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM project_users").Scan(&puCount); err != nil {
+		t.Fatalf("count project_users: %v", err)
+	}
+	if puCount != 1 {
+		t.Fatalf("project_users count = %d, want 1", puCount)
+	}
+	members, err := store.Projects().GetProjectMembers(ctx, validProject.ID)
+	if err != nil || len(members) != 1 || members[0].UserID != user.ID {
+		t.Fatalf("valid project members = %+v, %v; want [%s]", members, err, user.ID)
+	}
+
+	// Valid alert keeps its project_id; orphaned alert survives with empty project_id.
+	gotValidAlert, err := store.Alerts().GetByID(ctx, validAlert.ID)
+	if err != nil || gotValidAlert == nil || gotValidAlert.ProjectID != validProject.ID {
+		t.Fatalf("valid alert = %+v, %v; want project_id=%s", gotValidAlert, err, validProject.ID)
+	}
+	gotOrphanAlert, err := store.Alerts().GetByID(ctx, orphanAlert.ID)
+	if err != nil || gotOrphanAlert == nil || gotOrphanAlert.ProjectID != "" {
+		t.Fatalf("orphan alert = %+v, %v; want empty project_id", gotOrphanAlert, err)
 	}
 }

@@ -2,11 +2,14 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/good-yellow-bee/blazelog/internal/features"
+	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/session"
 )
@@ -177,5 +180,112 @@ func TestParseTimeRange(t *testing.T) {
 				t.Errorf("interval = %s, want %s", interval, tt.wantInterval)
 			}
 		})
+	}
+}
+
+type spyAlertStorage struct {
+	storage.Storage
+	alerts *spyAlertRepo
+}
+
+func (s *spyAlertStorage) Alerts() storage.AlertRepository { return s.alerts }
+
+type spyAlertRepo struct {
+	storage.AlertRepository
+	calls int
+}
+
+func (r *spyAlertRepo) ListEnabled(ctx context.Context) ([]*models.AlertRule, error) {
+	r.calls++
+	return []*models.AlertRule{{ID: "a1", ProjectID: "p1", Enabled: true}}, nil
+}
+
+func (r *spyAlertRepo) ListByProject(ctx context.Context, projectID string) ([]*models.AlertRule, error) {
+	r.calls++
+	return []*models.AlertRule{{ID: "a1", ProjectID: projectID, Enabled: true}}, nil
+}
+
+func TestDashboard_SkipsAlertsWhenFeatureDisabled(t *testing.T) {
+	prev := features.Alerts
+	features.Alerts = false
+	t.Cleanup(func() { features.Alerts = prev })
+
+	alertRepo := &spyAlertRepo{}
+	store := &spyAlertStorage{alerts: alertRepo}
+	logStore := &mockLogStorage{
+		errorRates: &storage.ErrorRateResult{TotalLogs: 10},
+	}
+	h := NewHandler(store, logStore, nil, "csrf")
+	sess := &session.Session{UserID: "u1", Username: "admin", Role: "admin"}
+
+	// Initial page render should not query alerts when disabled.
+	pageReq := httptest.NewRequestWithContext(context.WithValue(context.Background(), SessionContextKey, sess), "GET", "/dashboard", nil)
+	pageRec := httptest.NewRecorder()
+	h.ShowDashboard(pageRec, pageReq)
+	if pageRec.Code != http.StatusOK {
+		t.Fatalf("ShowDashboard status = %d, want %d", pageRec.Code, http.StatusOK)
+	}
+	if alertRepo.calls != 0 {
+		t.Errorf("ShowDashboard made %d alert queries when alerts feature is disabled, want 0", alertRepo.calls)
+	}
+
+	// Stats JSON endpoint should not query alerts and should return active_alerts=0.
+	statsReq := httptest.NewRequestWithContext(context.WithValue(context.Background(), SessionContextKey, sess), "GET", "/dashboard/stats?range=24h", nil)
+	statsRec := httptest.NewRecorder()
+	h.GetDashboardStats(statsRec, statsReq)
+	if statsRec.Code != http.StatusOK {
+		t.Fatalf("GetDashboardStats status = %d, want %d", statsRec.Code, http.StatusOK)
+	}
+	if alertRepo.calls != 0 {
+		t.Errorf("GetDashboardStats made %d alert queries when alerts feature is disabled, want 0", alertRepo.calls)
+	}
+
+	var resp DashboardStatsResponse
+	if err := json.Unmarshal(statsRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.ActiveAlerts != 0 {
+		t.Errorf("active_alerts = %d, want 0", resp.ActiveAlerts)
+	}
+}
+
+func TestGetDashboardStats_DailyVolumeIncludesDatesAndEmptyDays(t *testing.T) {
+	day1 := time.Date(2026, 3, 28, 0, 0, 0, 0, time.UTC)
+	day3 := time.Date(2026, 3, 30, 0, 0, 0, 0, time.UTC)
+	logStore := &mockLogStorage{
+		volume: []*storage.VolumePoint{
+			{Timestamp: day1, TotalCount: 12, ErrorCount: 2},
+			{Timestamp: day3, TotalCount: 5, ErrorCount: 1},
+		},
+	}
+	h := NewHandler(nil, logStore, nil, "csrf")
+	sess := &session.Session{UserID: "u1", Username: "admin", Role: "admin"}
+
+	req := httptest.NewRequestWithContext(context.WithValue(context.Background(), SessionContextKey, sess), "GET", "/dashboard/stats?range=7d", nil)
+	rec := httptest.NewRecorder()
+	h.GetDashboardStats(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+
+	var resp DashboardStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.Interval != "day" {
+		t.Errorf("interval = %q, want %q", resp.Interval, "day")
+	}
+	if len(resp.Volume) != 3 {
+		t.Fatalf("len(volume) = %d, want 3 (including empty day); got %+v", len(resp.Volume), resp.Volume)
+	}
+	want := []VolumeData{
+		{Timestamp: "2026-03-28T00:00:00Z", TotalCount: 12, ErrorCount: 2},
+		{Timestamp: "2026-03-29T00:00:00Z", TotalCount: 0, ErrorCount: 0},
+		{Timestamp: "2026-03-30T00:00:00Z", TotalCount: 5, ErrorCount: 1},
+	}
+	for i, w := range want {
+		if resp.Volume[i] != w {
+			t.Errorf("volume[%d] = %+v, want %+v", i, resp.Volume[i], w)
+		}
 	}
 }

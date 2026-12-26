@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -275,6 +276,33 @@ func wantNoEvent(t *testing.T, streams []*http.Response) {
 		rest, err := io.ReadAll(s.Body)
 		if err != nil || len(rest) != 0 {
 			t.Errorf("%s: stream ended with %q, %v; want a clean end and no event", s.Request.URL.Path, rest, err)
+		}
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (r *deadlineRecorder) SetWriteDeadline(d time.Time) error { r.deadline = d; return nil }
+func TestStreamWriteDeadline(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		s := &Server{stopping: ctx}
+		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		s.endAtStop(time.Minute)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if time.Until(rec.deadline) < time.Minute || time.Until(rec.deadline) > time.Minute+10*time.Second {
+				t.Errorf("deadline %v", rec.deadline)
+			}
+			if stop {
+				cancel()
+				<-r.Context().Done()
+			}
+		})).ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
+		cancel()
+		if stop && (rec.deadline.IsZero() || time.Until(rec.deadline) > time.Second) || !stop && !rec.deadline.IsZero() {
+			t.Errorf("stop %t, deadline %v", stop, rec.deadline)
 		}
 	}
 }

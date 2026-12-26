@@ -99,7 +99,7 @@ auth:
 
 **Without log storage** (`enabled: false`) the server confirms no entry, and says so at start and every 10 minutes while agents send. Each agent keeps its entries in its disk buffer (`reliability.buffer_max_size` for each of its projects, 100 MB by default) and tries again every 1 to 10 seconds; when the buffer is full it stops reading its files. Turn ClickHouse on and restart the server: the waiting entries arrive. ClickHouse deletes entries older than the retention time, also those that waited. Lines of a log file that is deleted or compressed while the agent waits are lost.
 
-`clickhouse.retention_days` is the age in days at which logs are deleted, 30 by default. The server applies it to all stored logs, not only new ones, at every start, and logs each change. **A lower value deletes the older logs for good.**
+`clickhouse.retention_days` is the age in days at which logs are deleted, 30 by default. The server applies it to all stored logs, not only new ones, at every start, and logs each change. **A lower value deletes the older logs for good.** Retention is counted in full UTC calendar days, so an entry can be deleted up to a day earlier than its exact timestamp.
 
 **Updating an older install:** its production settings kept logs for 90 days, the ones shipped now keep 30, so the first start of the new version deletes everything older than 30 days. To keep it, set `retention_days: 90` **before** that start.
 

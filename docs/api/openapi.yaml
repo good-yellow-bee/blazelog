@@ -1344,8 +1344,6 @@ components:
           type: string
         file_path:
           type: string
-        line_number:
-          type: integer
         fields:
           type: object
           additionalProperties: true

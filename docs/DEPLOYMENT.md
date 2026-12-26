@@ -73,7 +73,7 @@ Every agent has a key of its own and one or more projects. The server stores its
 
 **Several shops with one agent:** give the agent all their projects and set `project_id` for each source in `agent.yaml`. The IDs are in `agent list`. An agent with one project needs no `project_id`.
 
-**When something is wrong**, both logs say why: an unknown key, or a source whose project is not one of the agent's. The entries wait in the agent's disk buffer, each project in its own, and are sent after you correct the key, the projects or `project_id`. Other projects go on meanwhile. After a change of `project_id` and a restart, waiting entries go to the project the source has then, and entries of a source no longer in the file to the one it had. If those are refused, add the source again under its old name, with a `project_id`. Waiting entries that the server had already stored, but whose answer was lost, are stored again if their source now has another project, so both projects have them. `buffer_max_size` counts for each project; when a buffer reaches it, reading that project's files pauses.
+**When something is wrong**, both logs say why: an unknown key, or a source whose project is not one of the agent's. The entries wait in the agent's disk buffer, each project in its own, and are sent after you correct the key, the projects or `project_id`. Other projects go on meanwhile. After a change of `project_id` and a restart, waiting entries go to the project the source has then, and entries of a source no longer in the file to the one it had. If an agent has no explicit `project_id` in its configuration, wait until its buffer is empty (or set `project_id` explicitly) before switching the agent to another project with `agent set-projects`, so queued entries from a removed source are not sent to the new project. If those are refused, add the source again under its old name, with a `project_id`. Waiting entries that the server had already stored, but whose answer was lost, are stored again if their source now has another project, so both projects have them. `buffer_max_size` counts for each project; when a buffer reaches it, reading that project's files pauses.
 
 **Certificate or key only:** the documented install uses both. To use the key alone, still encrypted, leave `server.tls.client_ca_file` empty on the server, and `cert_file` and `key_file` under `server.tls` on the agent.
 
@@ -164,6 +164,10 @@ The server checks which entries are already stored before it inserts, and this h
 while nobody else writes to the table. With two servers, entries sent again after a crash can
 be stored twice. When you replace a server, stop the old one before you start the new one. To
 split the load, give each server its own database (`clickhouse.database`).
+
+Likewise, point `clickhouse.addresses` at a single ClickHouse server (or multiple aliases/proxies
+for the same server), not independent nodes with separate local `MergeTree` tables. Failover across
+independent nodes splits confirmed writes and causes reads and erasures to miss entries on the other node.
 
 After a crash the server also waits for the inserts it left running, for which it must be
 able to see them. The ClickHouse user of the Docker install is. If the server's log says
@@ -389,7 +393,7 @@ sudo sh -c 'set -a; . /etc/blazelog/server.env
 | `blazelog_grpc_project_refusals_total` | Batches not stored because of their project |
 | `blazelog_grpc_agents_registered` | Agents that registered or sent a heartbeat and are still active |
 | `blazelog_buffer_pending_entries` | Entries waiting in memory for the log database |
-| `blazelog_buffer_inserted_total`, `blazelog_buffer_flushes_total` | Entries inserted, and inserts |
+| `blazelog_buffer_inserted_total`, `blazelog_buffer_flushes_total` | Entries processed by successful flushes (repeated ones included), and flushes |
 | `blazelog_buffer_flush_errors_total` | Failed inserts |
 | `blazelog_buffer_dropped_total` | Entries dropped from memory, 0 with agents of this version |
 | `blazelog_build_info{version,commit,build_time}` | Version |

@@ -31,10 +31,14 @@ const (
 var errNoFile = errors.New("no such file yet, waiting for it")
 
 var (
-	compressedName = regexp.MustCompile(`\.(gz|bz2|xz|zst|lz4|zip|Z)$`)
-	rotatedSuffix  = regexp.MustCompile(`^[._-](\d[\d.:T_-]*|old|bak)$`)
-	rotatedDate    = regexp.MustCompile(`^[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
+	compressedName   = regexp.MustCompile(`\.(gz|bz2|xz|zst|lz4|zip|Z)$`)
+	rotatedSuffix    = regexp.MustCompile(`^[._-](\d[\d.:T_-]*|old|bak)$`)
+	rotatedDate      = regexp.MustCompile(`^[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
+	rotatedSuffixEnd = regexp.MustCompile(`[._-](\d[\d.:T_-]*|old|bak)$`)
+	rotatedDateEnd   = regexp.MustCompile(`[._-]\d{4}-?\d{2}[\d.:T_-]*$`)
 )
+
+type fileKey struct{ device, inode uint64 }
 
 // reader reads all files of a MultiTailer. Everything runs in one goroutine.
 type reader struct {
@@ -43,6 +47,8 @@ type reader struct {
 	ctx  context.Context
 
 	streams   []*stream // in reading order: older files of a path come first
+	byInode   map[fileKey]*stream
+	unindexed int // streams in r.streams without a fileKey
 	replaced  []*replacedContent
 	rotations []rotation
 	notFound  map[position.FileID]bool // saved contents the last prune did not find
@@ -53,8 +59,9 @@ type reader struct {
 	skip     map[string]position.Position // what files not readable at the first start held then, by path
 	blind    bool                         // something could not be looked at, so nothing counts as gone or new
 	since    time.Time                    // stands in for paths not in seen: files changed before are not ours
-	links    map[string]string            // where paths that are symbolic links lead
-	reported map[string]string            // current problem by path
+	links       map[string]string // where paths that are symbolic links lead
+	warnedLinks map[string]bool   // wildcard matches already warned for escaping their directory
+	reported    map[string]string // current problem by path
 	missing  map[string]time.Time         // patterns without a file, since when
 	outbox   []Line                       // reports to send
 	buf      []byte
@@ -88,11 +95,13 @@ type hiddenFile struct {
 
 // open finds the files and where to start in each.
 func (r *reader) open(fromEnd bool) error {
+	r.byInode = make(map[fileKey]*stream)
 	r.unsure = make(map[string]unfinished)
 	r.nextGen = make(map[position.FileID]int)
 	r.seen = make(map[string]time.Time)
 	r.missing = make(map[string]time.Time)
 	r.links = make(map[string]string)
+	r.warnedLinks = make(map[string]bool)
 	r.skip = make(map[string]position.Position)
 
 	for _, pattern := range r.mt.patterns {
@@ -129,6 +138,22 @@ func (r *reader) open(fromEnd bool) error {
 	}
 	for _, pattern := range missing {
 		start = append(start, position.Position{Path: pattern, Seen: r.since})
+	}
+	if !r.mt.literal {
+		have := make(map[string]bool, len(start))
+		for i := range start {
+			have[start[i].Path] = true
+		}
+		for base, modTime := range r.wildcardArchives() {
+			if have[base] {
+				continue
+			}
+			seen := r.since
+			if !modTime.Before(seen) {
+				seen = modTime.Add(time.Nanosecond)
+			}
+			start = append(start, position.Position{Path: base, Seen: seen})
+		}
 	}
 	return r.opts.Positions.Begin(r.opts.Source, r.mt.key(), start)
 }
@@ -182,18 +207,86 @@ func (r *reader) begin(files []file, fromEnd bool) {
 		if fromEnd {
 			s.lastData = info.ModTime()
 		}
-		r.streams = append(r.streams, s)
+		r.addStream(s)
 	}
+	if !fromEnd {
+		r.markInitialCopies()
+	}
+}
+
+// markInitialCopies marks rotated archives that duplicate a live file at first start.
+func (r *reader) markInitialCopies() {
+	dirs := make(map[*stream]string)
+	dirOf := func(st *stream, p string) string {
+		if d, ok := dirs[st]; ok {
+			return d
+		}
+		d := canonicalDir(filepath.Dir(r.target(p)))
+		dirs[st] = d
+		return d
+	}
+	for _, s := range r.streams {
+		if s.f == nil || s.info.Size() == 0 {
+			continue
+		}
+		for _, o := range r.streams {
+			if o == s || o.f == nil || o.isCopy() || !isRotated(r.target(o.path), s.at) || s.info.Size() > o.info.Size() {
+				continue
+			}
+			if dirOf(s, s.at) != dirOf(o, o.path) {
+				continue
+			}
+			if !sameStart(o.f, s.f) || !r.sameEnd(s, o) || !samePrefix(s.f, o.f, s.info.Size()) {
+				continue
+			}
+			head := make([]byte, min(s.info.Size(), headMax))
+			if n, _ := s.f.ReadAt(head, 0); n > 0 {
+				if !o.headDone && (n == headMax || bytes.IndexByte(head[:n], '\n') >= 0) {
+					o.addHead(head[:n])
+				}
+				s.copied = position.Position{
+					Path: o.path,
+					File: position.FileID{Head: hashHead(head[:n]), HeadLen: n},
+				}
+				s.seenSize = s.info.Size()
+				break
+			}
+		}
+	}
+}
+
+// samePrefix reports whether the first size bytes of a and b are identical.
+func samePrefix(a, b *os.File, size int64) bool {
+	const bufSize = 32 * 1024
+	bufA, bufB := make([]byte, bufSize), make([]byte, bufSize)
+	for off := int64(0); off < size; {
+		n := int(min(int64(bufSize), size-off))
+		if _, err := a.ReadAt(bufA[:n], off); err != nil {
+			return false
+		}
+		if _, err := b.ReadAt(bufB[:n], off); err != nil {
+			return false
+		}
+		if !bytes.Equal(bufA[:n], bufB[:n]) {
+			return false
+		}
+		off += int64(n)
+	}
+	return true
 }
 
 // resume finds the files read before a restart, wherever they are now.
 func (r *reader) resume(saved []position.Position, matched []file) error {
 	sort.SliceStable(saved, func(i, j int) bool { return saved[i].Seen.Before(saved[j].Seen) })
 	newest := make(map[string]*position.Position)
+	now := time.Now()
 	for i := range saved {
 		p := &saved[i]
 		r.countGeneration(p.File)
-		newest[p.Path], r.since = p, p.Seen
+		newest[p.Path] = p
+		if p.File.HeadLen > 0 || !p.Seen.After(now) || r.since.IsZero() {
+			r.since = p.Seen
+		}
 		if p.File.HeadLen == 0 && p.Offset > 0 {
 			r.skip[p.Path] = *p
 		}
@@ -218,7 +311,7 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 	for i := range saved {
 		p := &saved[i]
 		if s := bound[i]; s != nil {
-			r.streams = append(r.streams, s)
+			r.addStream(s)
 			found = append(found, p.File)
 			continue
 		}
@@ -237,6 +330,13 @@ func (r *reader) resume(saved []position.Position, matched []file) error {
 	for path, p := range newest {
 		r.seen[path] = p.Seen
 		r.watchRotation(path)
+	}
+	if !r.mt.literal {
+		for base := range r.wildcardArchives() {
+			if _, known := newest[base]; !known {
+				r.watchRotation(base)
+			}
+		}
 	}
 	if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), found...); err != nil {
 		r.report("positions", err)
@@ -295,8 +395,35 @@ func (r *reader) candidates(saved []position.Position, matched []file) (candidat
 		}
 	}
 
+	savedInodes := make(map[fileKey]bool, len(saved))
+	for i := range saved {
+		if saved[i].File.Inode != 0 {
+			savedInodes[fileKey{saved[i].File.Device, saved[i].File.Inode}] = true
+		}
+	}
+	couldMatch := func(found file) bool {
+		device, inode, err := position.InodeOf(found.info)
+		if err != nil {
+			return true
+		}
+		if savedInodes[fileKey{device, inode}] {
+			return true
+		}
+		for i := range saved {
+			p := &saved[i]
+			target := r.target(p.Path)
+			if found.at == p.Path || found.at == target || isRotated(target, found.at) {
+				return true
+			}
+		}
+		return false
+	}
+
 	seen := make(map[position.FileID]bool)
 	for _, found := range files {
+		if !couldMatch(found) {
+			continue
+		}
 		f, info, err := openFile(found.at)
 		if err != nil {
 			if !absent(err) {
@@ -402,6 +529,10 @@ func (r *reader) match() (files []file, missing []string) {
 				paths = matches
 			}
 		}
+		var patternRoot string
+		if !r.mt.literal && hasMeta(pattern) {
+			patternRoot = staticRoot(pattern)
+		}
 		found := false
 		for _, path := range paths {
 			info, err := os.Stat(path)
@@ -418,6 +549,9 @@ func (r *reader) match() (files []file, missing []string) {
 			}
 			found = true
 			r.resolve(path)
+			if patternRoot != "" {
+				r.warnOutsideRoot(path, patternRoot)
+			}
 			files = append(files, file{at: path, path: path, info: info})
 		}
 		if !found {
@@ -458,6 +592,52 @@ func (r *reader) glob(pattern string) []string {
 }
 
 func hasMeta(path string) bool { return strings.ContainsAny(path, `*?[\`) }
+
+// staticRoot returns the canonical absolute directory prefix of pattern before any glob metacharacter.
+func staticRoot(pattern string) string {
+	dir := filepath.Dir(pattern)
+	for hasMeta(dir) {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+	return canonicalDir(dir)
+}
+
+func canonicalDir(dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return filepath.Clean(dir)
+}
+
+func (r *reader) warnOutsideRoot(path, root string) {
+	if r.warnedLinks[path] {
+		return
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return
+	}
+	if abs, err := filepath.Abs(resolved); err == nil {
+		resolved = abs
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+		return
+	}
+	r.warnedLinks[path] = true
+	r.outbox = append(r.outbox, Line{
+		FilePath: path,
+		Time:     time.Now(),
+		Err:      fmt.Errorf("warning: %s follows a link outside %s to %s", path, root, resolved),
+	})
+}
 
 // resolve remembers where a link leads: files are rotated there, not next to the link.
 func (r *reader) resolve(path string) {
@@ -523,6 +703,7 @@ func (r *reader) discover() {
 			}
 			if s.f == nil && !r.follow(s) {
 				r.flush(s) // a failed read leaves text behind
+				r.unindexStream(s)
 				continue
 			}
 		}
@@ -698,7 +879,7 @@ var errLater = errors.New("cannot be told yet")
 func (r *reader) place(s *stream) error {
 	r.blind = false
 	if old := r.continued(s); old != nil {
-		r.streams = append([]*stream{old}, r.streams...)
+		r.insertStream(0, old)
 		return nil
 	}
 	if r.returned(s) {
@@ -746,7 +927,7 @@ func (r *reader) place(s *stream) error {
 			i = j
 		}
 	}
-	r.streams = slices.Insert(r.streams, i, s)
+	r.insertStream(i, s)
 	return nil
 }
 
@@ -757,7 +938,7 @@ func (r *reader) returned(s *stream) bool {
 	for _, o := range r.streams {
 		if o.orphan && o.path == s.path && o.read > int64(len(o.head)) && r.holds(s.f, o) && r.onDisk(o) == nil && !r.blind {
 			o.close()
-			o.moveTo(s)
+			r.moveStream(o, s)
 			return true
 		}
 	}
@@ -769,7 +950,7 @@ func (r *reader) returned(s *stream) bool {
 		}
 		if (s.at == p.Path || isRotated(r.target(p.Path), s.at)) && (p.Offset > int64(p.File.HeadLen) || sameInode(s, p)) && r.hasContent(s.f, p) && s.skipTo(p.Offset) == nil {
 			s.path, s.id, s.hasID = p.Path, p.File, true
-			r.streams = append(r.streams, s)
+			r.addStream(s)
 			r.replaced = slices.DeleteFunc(r.replaced, func(c *replacedContent) bool { return c.mark.File == p.File })
 			if err := r.opts.Positions.Found(r.opts.Source, r.mt.key(), p.File); err != nil {
 				r.report("positions", err)
@@ -1079,16 +1260,21 @@ func (r *reader) replace(s *stream) bool {
 	s.close()
 	r.streams = slices.DeleteFunc(r.streams, func(other *stream) bool {
 		if other == s {
-			return c == nil
+			if c == nil {
+				r.unindexStream(other)
+				return true
+			}
+			return false
 		}
 		if c == nil || !os.SameFile(other.info, c.info) {
 			return false
 		}
 		other.close()
+		r.unindexStream(other)
 		return true
 	})
 	if c != nil {
-		s.moveTo(c) // the copy holds what was not read before the file was emptied
+		r.moveStream(s, c) // the copy holds what was not read before the file was emptied
 	}
 	return true
 }
@@ -1183,7 +1369,55 @@ func (r *reader) countGeneration(id position.FileID) {
 	r.nextGen[id] = max(r.nextGen[id], next)
 }
 
+func (r *reader) addStream(s *stream) {
+	r.streams = append(r.streams, s)
+	r.indexStream(s)
+}
+
+func (r *reader) insertStream(i int, s *stream) {
+	r.streams = slices.Insert(r.streams, i, s)
+	r.indexStream(s)
+}
+
+func (r *reader) moveStream(s, c *stream) {
+	r.unindexStream(s)
+	s.moveTo(c)
+	r.indexStream(s)
+}
+
+func (r *reader) indexStream(s *stream) {
+	if device, inode, err := position.InodeOf(s.info); err == nil {
+		if r.byInode == nil {
+			r.byInode = make(map[fileKey]*stream)
+		}
+		r.byInode[fileKey{device, inode}] = s
+		return
+	}
+	r.unindexed++
+}
+
+func (r *reader) unindexStream(s *stream) {
+	if device, inode, err := position.InodeOf(s.info); err == nil {
+		key := fileKey{device, inode}
+		if r.byInode[key] == s {
+			delete(r.byInode, key)
+		}
+		return
+	}
+	if r.unindexed > 0 {
+		r.unindexed--
+	}
+}
+
 func (r *reader) streamOf(info os.FileInfo) *stream {
+	if device, inode, err := position.InodeOf(info); err == nil {
+		if s := r.byInode[fileKey{device, inode}]; s != nil && os.SameFile(s.info, info) {
+			return s
+		}
+		if r.unindexed == 0 {
+			return nil
+		}
+	}
 	for _, s := range r.streams {
 		if os.SameFile(s.info, info) {
 			return s
@@ -1299,4 +1533,54 @@ func isRotated(path, name string) bool {
 	}
 	rest, ok = strings.CutSuffix(rest, ext)
 	return ok && rotatedDate.MatchString(rest)
+}
+
+// rotatedBase reconstructs the original file path of an uncompressed rotated archive.
+func rotatedBase(path string) (string, bool) {
+	if compressedName.MatchString(path) {
+		return "", false
+	}
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	if loc := rotatedSuffixEnd.FindStringIndex(name); len(loc) > 0 && loc[0] > 0 {
+		cand := filepath.Join(dir, name[:loc[0]])
+		if isRotated(cand, path) {
+			return cand, true
+		}
+	}
+	if ext := filepath.Ext(name); ext != "" {
+		stem := strings.TrimSuffix(name, ext)
+		if loc := rotatedDateEnd.FindStringIndex(stem); len(loc) > 0 && loc[0] > 0 {
+			cand := filepath.Join(dir, stem[:loc[0]]+ext)
+			if isRotated(cand, path) {
+				return cand, true
+			}
+		}
+	}
+	return "", false
+}
+
+// wildcardArchives finds uncompressed rotated archives whose reconstructed base path
+// matches a wildcard pattern, returning the newest ModTime seen per base path.
+func (r *reader) wildcardArchives() map[string]time.Time {
+	archives := make(map[string]time.Time)
+	for _, pattern := range r.mt.patterns {
+		if !hasMeta(pattern) {
+			continue
+		}
+		for _, dir := range r.glob(filepath.Dir(pattern)) {
+			for _, found := range r.listFiles(dir, func(name string) bool { return !compressedName.MatchString(name) }) {
+				base, ok := rotatedBase(found.at)
+				if !ok {
+					continue
+				}
+				if matched, _ := filepath.Match(pattern, base); !matched {
+					continue
+				}
+				if mod := found.info.ModTime(); mod.After(archives[base]) {
+					archives[base] = mod
+				}
+			}
+		}
+	}
+	return archives
 }

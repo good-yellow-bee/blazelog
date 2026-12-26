@@ -116,6 +116,9 @@ func NewHandlerWithStorageAndConfig(logStore storage.LogStorage, store storage.S
 }
 
 func (h *Handler) validateRange(startTime, endTime time.Time) error {
+	if startTime.IsZero() || endTime.IsZero() {
+		return fmt.Errorf("start and end must be nonzero")
+	}
 	if startTime.After(endTime) {
 		return fmt.Errorf("start time must be before end time")
 	}
@@ -751,6 +754,7 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		MessageContains: q.Get("q"),
 		SearchMode:      searchMode,
 		Limit:           100,
+		SkipTotal:       true,
 		OrderBy:         "timestamp",
 		OrderDesc:       false, // ASC for streaming
 	}
@@ -809,103 +813,122 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(h.streamPollInterval)
 	defer ticker.Stop()
 
+	const maxPagesPerTick = 5
+	failures := 0
+	pagesLeft := 0
 	for {
-		select {
-		case <-ctx.Done():
-			// Client disconnected
-			return
-
-		case <-ticker.C:
-			// Check timeout
-			if time.Now().After(deadline) {
-				sse.SendEvent("close", `{"reason":"timeout"}`)
+		if pagesLeft == 0 {
+			select {
+			case <-ctx.Done():
+				// Client disconnected
 				return
-			}
 
-			// Build filter with time range and refresh account/project access
-			filter := *baseFilter
-			filter.StartTime = position.Timestamp
-			filter.After = &position
-			filter.EndTime = time.Now()
-			if h.store != nil && userID != "" {
-				role := middleware.GetRole(ctx)
-				if h.store.Users() != nil {
-					user, userErr := h.store.Users().GetByID(ctx, userID)
-					if userErr != nil {
-						if ctx.Err() != nil {
-							return
-						}
-						log.Printf("stream user lookup error: %v", userErr)
-						sse.SendEvent("close", `{"reason":"access_error"}`)
-						return
-					}
-					tokenVersion := middleware.GetTokenVersion(ctx)
-					isSession := middleware.GetClaims(ctx) == nil
-					if user == nil || (tokenVersion > 0 && user.TokenVersion > 0 && tokenVersion != user.TokenVersion) || (isSession && user.Role != role) {
-						sse.SendEvent("close", `{"reason":"unauthorized"}`)
-						return
-					}
-					role = user.Role
-				}
-				access, accErr := middleware.GetProjectAccess(ctx, userID, role, h.store)
-				if accErr != nil {
+			case <-ticker.C:
+				pagesLeft = maxPagesPerTick
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		pagesLeft--
+
+		// Check timeout
+		if time.Now().After(deadline) {
+			sse.SendEvent("close", `{"reason":"timeout"}`)
+			return
+		}
+
+		// Build filter with time range and refresh account/project access
+		filter := *baseFilter
+		filter.StartTime = position.Timestamp
+		filter.After = &position
+		filter.EndTime = time.Now()
+		if h.store != nil && userID != "" {
+			role := middleware.GetRole(ctx)
+			if h.store.Users() != nil {
+				user, userErr := h.store.Users().GetByID(ctx, userID)
+				if userErr != nil {
 					if ctx.Err() != nil {
 						return
 					}
-					log.Printf("stream project access error: %v", accErr)
+					log.Printf("stream user lookup error: %v", userErr)
 					sse.SendEvent("close", `{"reason":"access_error"}`)
 					return
 				}
-				filter.ProjectID = ""
-				filter.ProjectIDs = nil
-				filter.IncludeUnassigned = false
-				if err := access.ApplyToLogFilter(&filter, projectID); err != nil {
-					sse.SendEvent("close", `{"reason":"forbidden"}`)
+				tokenVersion := middleware.GetTokenVersion(ctx)
+				isSession := middleware.GetClaims(ctx) == nil
+				if user == nil || (tokenVersion > 0 && user.TokenVersion > 0 && tokenVersion != user.TokenVersion) || (isSession && user.Role != role) {
+					sse.SendEvent("close", `{"reason":"unauthorized"}`)
 					return
 				}
+				role = user.Role
 			}
-
-			// Query for new logs
-			queryCtx, cancel := h.newQueryContext(ctx)
-			result, err := h.logStorage.Logs().Query(queryCtx, &filter)
-			cancel()
-			if err != nil {
+			access, accErr := middleware.GetProjectAccess(ctx, userID, role, h.store)
+			if accErr != nil {
 				if ctx.Err() != nil {
 					return
 				}
-				log.Printf("stream query error: %v", err)
-				if !errors.Is(err, storage.ErrQueryTooLarge) && !storage.Reachable(ctx, h.logStorage) {
-					if ctx.Err() != nil { // the ping was cut off, not refused
-						return
-					}
-					sse.SendEvent("close", `{"reason":"storage_unreachable"}`)
+				log.Printf("stream project access error: %v", accErr)
+				sse.SendEvent("close", `{"reason":"access_error"}`)
+				return
+			}
+			filter.ProjectID = ""
+			filter.ProjectIDs = nil
+			filter.IncludeUnassigned = false
+			if err := access.ApplyToLogFilter(&filter, projectID); err != nil {
+				sse.SendEvent("close", `{"reason":"forbidden"}`)
+				return
+			}
+		}
+
+		// Query for new logs
+		queryCtx, cancel := h.newQueryContext(ctx)
+		result, err := h.logStorage.Logs().Query(queryCtx, &filter)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			pagesLeft = 0
+			failures++
+			log.Printf("stream query error: %v", err)
+			if !errors.Is(err, storage.ErrQueryTooLarge) && (failures >= 3 || !storage.Reachable(ctx, h.logStorage)) {
+				if ctx.Err() != nil { // the ping was cut off, not refused
 					return
 				}
-				if isTimeoutError(err) {
-					sse.SendEvent("error", `{"code":"TIMEOUT","message":"stream query timed out"}`)
-				} else if errors.Is(err, storage.ErrQueryTooLarge) {
-					sse.SendEvent("error", `{"code":"BAD_REQUEST","message":"query needs too much memory, narrow the time range or filter"}`)
-					return
-				}
-				continue
+				sse.SendEvent("close", `{"reason":"storage_unreachable"}`)
+				return
+			}
+			if isTimeoutError(err) {
+				sse.SendEvent("error", `{"code":"TIMEOUT","message":"stream query timed out"}`)
+			} else if errors.Is(err, storage.ErrQueryTooLarge) {
+				sse.SendEvent("error", `{"code":"BAD_REQUEST","message":"query needs too much memory, narrow the time range or filter"}`)
+				return
+			}
+			continue
+		}
+
+		failures = 0
+		if !result.HasMore || len(result.Entries) == 0 {
+			pagesLeft = 0
+		}
+		// Send new logs
+		for _, entry := range result.Entries {
+			resp := recordToResponse(entry)
+			data, _ := json.Marshal(resp)
+			if err := sse.SendEvent("log", string(data)); err != nil {
+				return // Client disconnected
 			}
 
-			// Send new logs
-			for _, entry := range result.Entries {
-				resp := recordToResponse(entry)
-				data, _ := json.Marshal(resp)
-				if err := sse.SendEvent("log", string(data)); err != nil {
-					return // Client disconnected
-				}
+			position = storage.LogPosition{Timestamp: entry.Timestamp, ID: entry.ID}
+		}
 
-				position = storage.LogPosition{Timestamp: entry.Timestamp, ID: entry.ID}
+		// Send heartbeat if needed
+		if time.Since(lastHeartbeat) >= heartbeatInterval {
+			if err := sse.SendEvent("heartbeat", `{"timestamp":"`+time.Now().Format(time.RFC3339)+`"}`); err != nil {
+				return
 			}
-
-			// Send heartbeat if needed
-			if time.Since(lastHeartbeat) >= heartbeatInterval {
-				sse.SendEvent("heartbeat", `{"timestamp":"`+time.Now().Format(time.RFC3339)+`"}`)
-				lastHeartbeat = time.Now()
-			}
+			lastHeartbeat = time.Now()
 		}
 	}
 }
@@ -971,6 +994,7 @@ func (h *Handler) Context(w http.ResponseWriter, r *http.Request) {
 
 	// Fetch context
 	result, err := h.logStorage.Logs().GetContext(queryCtx, &storage.ContextFilter{
+		Target:       anchor,
 		TargetID:     id,
 		ProjectID:    anchor.ProjectID,
 		AgentID:      anchor.AgentID,

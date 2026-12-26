@@ -431,7 +431,7 @@ func (b *DiskBuffer) replaceFile(writeRecords func(io.Writer) error) error {
 // buffer: all of it or, on an error, nothing. When it returns nil they are on disk.
 // Next returns the entries after Release.
 func (b *DiskBuffer) Write(entries [][]byte, note []byte) error {
-	_, err := b.write(entries, note, b.config.MaxSize)
+	_, err := b.write(entries, note, b.config.MaxSize, true)
 	return err
 }
 
@@ -439,7 +439,7 @@ func (b *DiskBuffer) Write(entries [][]byte, note []byte) error {
 // they took up their room before. undo removes them again; it may only be called
 // before anything else changes the buffer.
 func (b *DiskBuffer) Take(entries [][]byte) (undo func() error, err error) {
-	added, err := b.write(entries, nil, math.MaxInt64)
+	added, err := b.write(entries, nil, math.MaxInt64, false)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +457,7 @@ func (b *DiskBuffer) Take(entries [][]byte) (undo func() error, err error) {
 }
 
 // write returns how many bytes it added.
-func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64) (int64, error) {
+func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64, checkPhysical bool) (int64, error) {
 	size := recordHeaderSize + len(note)
 	for _, data := range entries {
 		if len(data) == 0 {
@@ -480,6 +480,17 @@ func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64) (int64,
 	used := b.end - b.acked
 	if used > 0 && used+int64(len(records)) > maxSize {
 		return 0, ErrBufferFull
+	}
+	if checkPhysical && used > 0 {
+		physicalLimit := int64(2 * compactMin)
+		if maxSize <= (math.MaxInt64-physicalLimit)/2 {
+			physicalLimit += 2 * maxSize
+		} else {
+			physicalLimit = math.MaxInt64
+		}
+		if (b.end-b.base)+int64(len(records)) > physicalLimit {
+			return 0, ErrBufferFull
+		}
 	}
 
 	_, err := b.file.WriteAt(records, b.end-b.base)

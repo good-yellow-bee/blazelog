@@ -172,6 +172,16 @@ var migrations = []Migration{
 			ALTER TABLE refresh_tokens ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;
 		`,
 	},
+	{
+		Version: 6,
+		Name:    "cleanup_orphaned_project_rows",
+		Up: `
+			DELETE FROM agent_projects WHERE project_id NOT IN (SELECT id FROM projects);
+			DELETE FROM project_users WHERE project_id NOT IN (SELECT id FROM projects);
+			UPDATE alerts SET project_id = NULL WHERE project_id IS NOT NULL AND project_id NOT IN (SELECT id FROM projects);
+			UPDATE connections SET project_id = NULL WHERE project_id IS NOT NULL AND project_id NOT IN (SELECT id FROM projects);
+		`,
+	},
 }
 
 // runMigrations applies all pending migrations.

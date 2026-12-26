@@ -259,3 +259,42 @@ func TestInsertBatch_ExistingDatabase_Integration(t *testing.T) {
 		t.Error("the entries stored before have changed")
 	}
 }
+
+func TestMigrate_FailsWhenProjectColumnMissing_Integration(t *testing.T) {
+	admin := openEmptyDatabase(t)
+	mustExec(t, admin, firstLogsTable)
+
+	user := "nocol_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	mustExec(t, admin, "CREATE USER "+user+" IDENTIFIED WITH no_password")
+	t.Cleanup(func() {
+		mustExec(t, admin, "DROP USER IF EXISTS "+user)
+	})
+	mustExec(t, admin, fmt.Sprintf(
+		"GRANT CREATE TABLE, CREATE VIEW, SELECT, INSERT, ALTER MODIFY TTL, ALTER ADD INDEX, ALTER MATERIALIZE INDEX ON %s.* TO %s",
+		admin.config.Database, user,
+	))
+	mustExec(t, admin, "GRANT SELECT ON system.processes TO "+user)
+
+	cfg := *admin.config
+	cfg.Username = user
+	cfg.Password = ""
+	limited := NewClickHouseStorage(&cfg)
+	if err := limited.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = limited.Close() })
+
+	if err := limited.Migrate(); err == nil {
+		t.Fatal("Migrate succeeded even though logs table is missing project_id and user cannot ADD COLUMN")
+	}
+
+	// Once the column exists, the same restricted user can migrate and insert.
+	mustExec(t, admin, "ALTER TABLE logs ADD COLUMN project_id String DEFAULT '' AFTER id")
+	if err := limited.Migrate(); err != nil {
+		t.Fatalf("Migrate failed after project_id was added: %v", err)
+	}
+	records := recordsAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), 0, 1)
+	if err := limited.Logs().InsertBatch(context.Background(), records); err != nil {
+		t.Fatalf("InsertBatch failed for restricted user: %v", err)
+	}
+}

@@ -31,7 +31,7 @@ Choose the **Range** (15 minutes to 30 days, at first 24 hours) and how often th
 
 | Filter | Finds |
 |--------|-------|
-| Advanced Filter | An expression, such as `level == "error" OR http_status >= 500`. The icon next to it explains the syntax. While it is set, only the project and the time range apply besides it |
+| Advanced Filter | An expression, such as `level == "error" or http_status >= 500`. The icon next to it explains the syntax. While it is set, only the project and the time range apply besides it |
 | Source | The exact `name` of a source in the agent's config |
 | Type | The [log format](log-formats/README.md) |
 | Search Mode | How Search works |

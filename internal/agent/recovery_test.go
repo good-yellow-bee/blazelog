@@ -113,11 +113,11 @@ func TestStoreCollected_StoresNothingPastWhatFailed(t *testing.T) {
 	}
 	defer closeLanes(agent.lanes)
 	l := agent.lanes[0]
-	if err := l.buffer.Write([][]byte{[]byte("waiting")}, nil); err != nil {
+	if err := l.buffer.Write([][]byte{[]byte(strings.Repeat("w", 950*1024))}, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	// The first 4 MB do not fit; the small entry after them would.
+	// The large entries do not fit; the small entry after them would.
 	huge := strings.Repeat("x", 60*1024)
 	l.entries = make(chan *models.LogEntry, 100)
 	for range 70 {

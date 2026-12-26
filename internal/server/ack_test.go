@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log"
 	"strings"
 	"testing"
@@ -103,6 +104,35 @@ func TestStreamLogs_AcknowledgesAfterStoring(t *testing.T) {
 	(<-buf.added).result <- nil
 	if resp := next(); resp.AckedSequence != 4 || resp.Error != "" {
 		t.Errorf("fourth response %v", resp)
+	}
+}
+
+func TestStreamLogs_HalfCloseDrainsLastBatchAndReply(t *testing.T) {
+	buf := &fakeBuffer{added: make(chan addedBatch, 10)}
+	stream := openStream(t, buf)
+
+	sendEntries(t, stream, 1, 1)
+	if err := stream.CloseSend(); err != nil {
+		t.Fatalf("CloseSend: %v", err)
+	}
+
+	var added addedBatch
+	select {
+	case added = <-buf.added:
+	case <-time.After(2 * time.Second):
+		t.Fatal("last batch was discarded before reaching buffer")
+	}
+	added.result <- nil
+
+	resp, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("expected ack before EOF, got err: %v", err)
+	}
+	if resp.AckedSequence != 1 || resp.Error != "" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if _, err := stream.Recv(); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected io.EOF after final ack, got: %v", err)
 	}
 }
 
