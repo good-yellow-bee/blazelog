@@ -15,12 +15,14 @@ func TestPrometheusMiddleware_BoundedLabels(t *testing.T) {
 	r := chi.NewRouter()
 	r.Use(PrometheusMiddleware)
 	r.Get("/known/{id}", func(w http.ResponseWriter, _ *http.Request) {})
+	r.Route("/mount", func(r chi.Router) { r.Get("/", func(http.ResponseWriter, *http.Request) {}) })
 
 	tests := []struct {
 		name, method, target, wantMethod, wantPath, wantStatus string
 	}{
 		{"known route", "GET", "/known/7", "GET", "/known/{id}", "200"},
 		{"unknown path", "GET", "/someone@example.com", "GET", "unmatched", "404"},
+		{"unknown under mount", "GET", "/mount/someone@example.com", "GET", "/mount/*", "404"},
 		{"unknown method", "FOO1", "/known/7", "other", "unmatched", "405"},
 		{"invalid UTF-8", "GET", "/%ff", "GET", "unmatched", "404"},
 	}
