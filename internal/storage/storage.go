@@ -89,6 +89,9 @@ type TokenRepository interface {
 	GetByTokenHash(ctx context.Context, tokenHash string) (*models.RefreshToken, error)
 	Revoke(ctx context.Context, id string) error
 	RevokeByTokenHash(ctx context.Context, tokenHash string) error
+	// Rotate revokes a token that is not revoked and stores next, both or neither.
+	// False means there was no such token.
+	Rotate(ctx context.Context, oldHash string, next *models.RefreshToken) (bool, error)
 	RevokeAllForUser(ctx context.Context, userID string) error
 	DeleteExpired(ctx context.Context) (int64, error)
 }
