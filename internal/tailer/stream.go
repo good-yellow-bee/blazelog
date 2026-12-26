@@ -52,6 +52,9 @@ type stream struct {
 	// copied describes the content this file is a copy of. The original is read
 	// instead, so the copy is left alone while it still holds that content.
 	copied position.Position
+	// hadCopy records that an initial rotated archive was suppressed as a copy of
+	// this stream, so replacing it before a full first line still recovers the copy.
+	hadCopy bool
 }
 
 // replacedContent is kept for a while to recognize late copies of it.
