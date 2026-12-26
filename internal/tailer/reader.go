@@ -1541,7 +1541,7 @@ func rotatedBase(path string) (string, bool) {
 		return "", false
 	}
 	dir, name := filepath.Dir(path), filepath.Base(path)
-	if loc := rotatedSuffixEnd.FindStringIndex(name); loc != nil && loc[0] > 0 {
+	if loc := rotatedSuffixEnd.FindStringIndex(name); len(loc) > 0 && loc[0] > 0 {
 		cand := filepath.Join(dir, name[:loc[0]])
 		if isRotated(cand, path) {
 			return cand, true
@@ -1549,7 +1549,7 @@ func rotatedBase(path string) (string, bool) {
 	}
 	if ext := filepath.Ext(name); ext != "" {
 		stem := strings.TrimSuffix(name, ext)
-		if loc := rotatedDateEnd.FindStringIndex(stem); loc != nil && loc[0] > 0 {
+		if loc := rotatedDateEnd.FindStringIndex(stem); len(loc) > 0 && loc[0] > 0 {
 			cand := filepath.Join(dir, stem[:loc[0]]+ext)
 			if isRotated(cand, path) {
 				return cand, true
