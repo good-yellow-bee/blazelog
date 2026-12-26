@@ -497,7 +497,7 @@ func (p *CustomParser) holdsSignIn(line string) bool {
 		return false
 	}
 	m := p.regex.FindStringSubmatch(line)
-	return m != nil && isSignIn(m[group])
+	return len(m) > 0 && isSignIn(m[group])
 }
 
 // maskSignInKeys replaces the sign-in names a JSON line holds at any depth.
