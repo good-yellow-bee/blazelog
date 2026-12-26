@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/privacy"
@@ -322,15 +324,13 @@ var reJSONSignIn = regexp.MustCompile(`("remote_user"\s*:\s*)(?:"((?:[^"\\]|\\.)
 
 // SignInMasker is a parser that knows where a line of the user's own format holds the sign-in name.
 type SignInMasker interface {
-	// MaskSignIn replaces it in the raw text, message and fields of the entry parsed from line,
-	// and the values of groups and keys named as secrets or customer data.
+	// MaskSignIn replaces it in the raw text, message and fields of the entry parsed from line.
 	MaskSignIn(entry *models.LogEntry, line, with string)
 }
 
 func isSignIn(user string) bool { return user != "" && user != "-" && user != `""` }
 
-// MaskSignIn replaces the text of the remote_user group or JSON key, and of the other
-// groups that are masked by their name.
+// MaskSignIn replaces the text of the remote_user group or JSON key.
 func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	if p.config.JSONMode {
 		mask := func(text string) string {
@@ -360,27 +360,35 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 		return
 	}
 
+	group, ok := p.groupNames["remote_user"]
+	if !ok {
+		return
+	}
 	first, _, _ := strings.Cut(line, "\n")
 	loc := p.regex.FindStringSubmatchIndex(first)
-	if len(loc) == 0 {
+	if len(loc) == 0 || loc[2*group] < 0 || !isSignIn(line[loc[2*group]:loc[2*group+1]]) {
 		return
 	}
-	spans := p.hiddenSpans(first, loc, with)
-	if len(spans) == 0 {
-		return
-	}
-	entry.Raw = replaceSpans(entry.Raw, 0, len(entry.Raw), spans)
+	start, end := loc[2*group], loc[2*group+1]
+	entry.Raw = entry.Raw[:start] + with + entry.Raw[end:]
 	// The message of a rejected line is the whole first line.
 	if entry.Message == first {
-		entry.Message = replaceSpans(line, 0, len(first), spans)
+		entry.Message = first[:start] + with + first[end:]
 	}
-	// Other groups can hold a value too: a message around it, for example.
+	// Other groups can hold the name or a part of it: a message around it, for example.
 	for name, i := range p.groupNames {
 		from, to := loc[2*i], loc[2*i+1]
-		if from < 0 {
+		var masked string
+		switch {
+		case from < 0:
+			continue
+		case from <= start && end <= to:
+			masked = line[from:start] + with + line[end:to]
+		case start <= from && to <= end:
+			masked = with
+		default:
 			continue
 		}
-		masked := replaceSpans(line, from, to, spans)
 		if entry.Fields[name] == line[from:to] {
 			entry.Fields[name] = masked
 		}
@@ -390,35 +398,81 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	}
 }
 
-// span is a part of the first line and what stands for it.
-type span struct {
-	from, to int
-	with     string
+// namedValue is the value of a group that is masked by its name.
+type namedValue struct {
+	text, with string
+	// whether it stood apart from the letters and digits around it
+	apartBefore, apartAfter bool
 }
 
-// hiddenSpans returns the values to replace, in order and without overlaps.
-func (p *CustomParser) hiddenSpans(line string, loc []int, with string) []span {
-	var found []span
-	for name, i := range p.groupNames {
+// NamedValues returns a function that hides, wherever they still stand in a text, the
+// values line holds in groups named as secrets or customer data. It returns nil if
+// there are none. It is for texts the other masking has seen: replacing a value first
+// could take from a rule what it needs to see the rest of a secret.
+func (p *CustomParser) NamedValues(line string) func(string) string {
+	if p.regex == nil || p.config.JSONMode {
+		return nil
+	}
+	first, _, _ := strings.Cut(line, "\n")
+	loc := p.regex.FindStringSubmatchIndex(first)
+	if len(loc) == 0 {
+		return nil
+	}
+	var values []namedValue
+	// Not groupNames, which keeps one of the groups that share a name.
+	for i, name := range p.regex.SubexpNames() {
 		from, to := loc[2*i], loc[2*i+1]
-		if from < 0 || !isSignIn(line[from:to]) {
+		ph := placeholderOf(name)
+		if ph == "" || name == "remote_user" || from < 0 || !isSignIn(first[from:to]) {
 			continue
 		}
-		if name == "remote_user" {
-			found = append(found, span{from, to, with})
-		} else if ph := placeholderOf(name); ph != "" && !namesWhatFollows(line[from:to], line[to:]) {
-			found = append(found, span{from, to, ph})
-		}
+		values = append(values, namedValue{first[from:to], ph, !wordBefore(first, from), !wordAt(first, to)})
 	}
-	// Groups nest but do not cross: the outer of two comes first and covers the inner.
-	slices.SortFunc(found, func(a, b span) int { return cmp.Or(a.from-b.from, b.to-a.to) })
-	kept := found[:0]
-	for _, s := range found {
-		if len(kept) == 0 || s.from >= kept[len(kept)-1].to {
-			kept = append(kept, s)
-		}
+	if len(values) == 0 {
+		return nil
 	}
-	return kept
+	// The longer one first: it can hold the shorter.
+	slices.SortFunc(values, func(a, b namedValue) int {
+		return cmp.Or(len(b.text)-len(a.text), cmp.Compare(a.text, b.text), cmp.Compare(a.with, b.with))
+	})
+	return func(text string) string {
+		for _, v := range values {
+			text = v.hide(text)
+		}
+		return text
+	}
+}
+
+func (v namedValue) hide(text string) string {
+	var out strings.Builder
+	done := 0
+	for from := 0; ; {
+		i := strings.Index(text[from:], v.text)
+		if i < 0 {
+			break
+		}
+		start, end := from+i, from+i+len(v.text)
+		from = start + 1
+		inPlaceholder := start > 0 && text[start-1] == '[' && end < len(text) && text[end] == ']'
+		if start < done || inPlaceholder || v.apartBefore && wordBefore(text, start) || v.apartAfter && wordAt(text, end) {
+			continue
+		}
+		out.WriteString(text[done:start])
+		out.WriteString(v.with)
+		done = end
+	}
+	out.WriteString(text[done:])
+	return out.String()
+}
+
+func wordBefore(text string, i int) bool {
+	r, _ := utf8.DecodeLastRuneInString(text[:i])
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func wordAt(text string, i int) bool {
+	r, _ := utf8.DecodeRuneInString(text[i:])
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // placeholderOf returns what stands for the value of a group or key with this name, or "".
@@ -427,34 +481,6 @@ func placeholderOf(name string) string {
 		return privacy.Secret
 	}
 	return privacy.PersonalPlaceholder(name)
-}
-
-// namesWhatFollows reports whether a value is the word by which the text after it gets
-// masked, such as "Bearer": without it that text would stay readable.
-func namesWhatFollows(value, after string) bool {
-	if strings.TrimSpace(after) == "" {
-		return false
-	}
-	word := strings.TrimRight(value, " \t:=\"'")
-	return word != value || reAuthScheme.MatchString(word) || placeholderOf(word) != ""
-}
-
-var reAuthScheme = regexp.MustCompile(`(?i)^(?:bearer|basic|token|digest|apikey|cookie)$`)
-
-// replaceSpans returns line[from:to] with the parts of the spans in it replaced.
-func replaceSpans(line string, from, to int, spans []span) string {
-	var out strings.Builder
-	for _, s := range spans {
-		start, end := max(s.from, from), min(s.to, to)
-		if start >= end {
-			continue
-		}
-		out.WriteString(line[from:start])
-		out.WriteString(s.with)
-		from = end
-	}
-	out.WriteString(line[from:to])
-	return out.String()
 }
 
 // maskSignInKeys replaces the sign-in names a JSON line holds at any depth.

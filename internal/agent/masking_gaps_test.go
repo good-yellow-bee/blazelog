@@ -52,7 +52,7 @@ func TestNamedValuesOfACustomFormatAreMaskedInItsTexts(t *testing.T) {
 		},
 		"value that names what follows": {
 			parser.CustomParserConfig{Pattern: `^auth (?P<authorization>\S+) (?P<rest>\S+)$`},
-			"auth Bearer abcdefghijklmnop", "Bearer abc", "Bearer [token]",
+			"auth Bearer abcdefghijklmnop", "abcdefghijklmnop\"]", "[token]",
 		},
 	} {
 		test.cfg.Name = "own"
@@ -64,6 +64,53 @@ func TestNamedValuesOfACustomFormatAreMaskedInItsTexts(t *testing.T) {
 		if strings.Contains(got, test.hidden) || !strings.Contains(got, test.kept) {
 			t.Errorf("%s: %s", name, got)
 		}
+	}
+}
+
+// A group often holds only a part of a secret: what the text rules hide must stay hidden.
+func TestGroupsDoNotTakeFromTheTextRules(t *testing.T) {
+	const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N"
+	for pattern, lines := range map[string][]string{
+		`^(?P<msg>login password=(?P<password>\S+).*)$`:           {`login password="amber quartz-owl" ok`},
+		`^(?P<msg>login password=(?P<password>\S+).*) *$`:         {`login password="amber`, `quartz-owl" ok`, "#0 x"},
+		`^pin (?P<password>.*)$`:                                  {`pin password="amber`, `quartz-owl" ok`},
+		`^auth (?P<token>[^.]+)\.(?P<rest>.*)$`:                   {"auth " + jwt},
+		`^(?P<authorization>Authorization: Bearer) (?P<rest>.*)$`: {"Authorization: Bearer abcdefghijklmnop"},
+		`^(?P<password>password=\w+)(?P<rest>.*)$`:                {"password=abc-violet-9 ok"},
+		`^from (?P<firstname>\w+)(?P<rest>@.*)$`:                  {"from zelda@example.com ok"},
+	} {
+		p, err := parser.NewCustomParser(&parser.CustomParserConfig{Name: "own", Pattern: pattern}, &parser.Options{IncludeRaw: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := newJoiner(p, privacy.Default()).entry(&openEntry{lines: lines}).entry
+		texts := e.Raw + "\n" + e.Message + "\n" + e.GetFieldString("stack_trace")
+		for _, hidden := range []string{"quartz-owl", "eyJzdWIi", "abcdefghijklmnop", "violet", "example.com"} {
+			if strings.Contains(texts, hidden) {
+				t.Errorf("%s: %q", pattern, texts)
+			}
+		}
+	}
+}
+
+func TestPaddedSecretsAreMasked(t *testing.T) {
+	p, err := parser.NewCustomParser(&parser.CustomParserConfig{Name: "own", MessageField: "msg",
+		Pattern: `^(?P<msg>pin (?P<password>\S+) done)$`}, &parser.Options{IncludeRaw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := masked(t, p, "pin dmlvbGV0MQ== done"); strings.Contains(got, "dmlvbGV0") {
+		t.Error(got)
+	}
+}
+
+func TestATraceKeepsOnlyWhatBothWaysMaskAlike(t *testing.T) {
+	p := parser.NewWordPressParser(&parser.Options{IncludeRaw: true})
+	e := newJoiner(p, privacy.Default()).entry(&openEntry{lines: []string{
+		`[02-Jan-2026 15:04:05 UTC] PHP Fatal error: password="a`, `password="quartz`, `owl" b`, "#0 z",
+	}}).entry
+	if got := e.GetFieldString("stack_trace"); got != "#0 z" {
+		t.Errorf("trace %q", got)
 	}
 }
 

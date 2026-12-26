@@ -163,10 +163,17 @@ func (j *joiner) entry(open *openEntry) joined {
 	}
 	if j.masker != nil {
 		// Only the format knows where in its lines the sign-in name stands.
+		var named func(string) string
 		if own, ok := j.parser.(parser.SignInMasker); ok {
 			own.MaskSignIn(entry, raw, privacy.Name)
 		}
+		if own, ok := j.parser.(*parser.CustomParser); ok {
+			named = own.NamedValues(raw)
+		}
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
+		if named != nil {
+			hideNamed(entry, named, left)
+		}
 	}
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
@@ -221,7 +228,8 @@ func maskEntry(m *privacy.Masker, entry *models.LogEntry, left int64) bool {
 }
 
 // maskTrace masks the lines after the first one. A value that starts in the first line
-// is hidden in them only when the whole text is masked: then they are taken from raw.
+// is hidden in them only when the whole text is masked. Of the lines, only the last ones
+// that both ways mask alike are then kept.
 func maskTrace(m *privacy.Masker, mask func(string) string, raw, maskedRaw, trace string) string {
 	masked := mask(trace)
 	head, tail, more := strings.Cut(raw, "\n")
@@ -239,10 +247,37 @@ func maskTrace(m *privacy.Masker, mask func(string) string, raw, maskedRaw, trac
 	if whole == m.MaskText(head)+"\n"+apart {
 		return masked
 	}
-	if _, rest, ok := strings.Cut(maskedRaw, "\n"); ok && trace == tail {
-		return mask(rest)
+	// A parser that took something off the lines leaves nothing to compare.
+	_, rest, ok := strings.Cut(maskedRaw, "\n")
+	if !ok || trace != tail {
+		return privacy.Secret
 	}
-	return privacy.Secret // a parser took something off the lines
+	a, b := strings.Split(rest, "\n"), strings.Split(masked, "\n")
+	same := 0
+	for same < min(len(a), len(b)) && a[len(a)-1-same] == b[len(b)-1-same] {
+		same++
+	}
+	if same == 0 {
+		return privacy.Secret
+	}
+	return strings.Join(a[len(a)-same:], "\n")
+}
+
+// hideNamed applies named to the texts of a masked entry.
+func hideNamed(entry *models.LogEntry, named func(string) string, left int64) {
+	hide := func(text string) string {
+		text = named(text)
+		if len(text) > MaxEntryBytes {
+			text, _ = limitText(strings.TrimSuffix(text, cutMark(left)), left)
+		}
+		return text
+	}
+	entry.Raw, entry.Message = hide(entry.Raw), hide(entry.Message)
+	for key, value := range entry.Fields {
+		if text, ok := value.(string); ok {
+			entry.Fields[key] = hide(text)
+		}
+	}
 }
 
 // validText replaces bytes that are not UTF-8, which cannot be sent.
