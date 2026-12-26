@@ -90,6 +90,112 @@ test('a failed dashboard request shows its error', async ({ page, loginAsAdmin }
   await expect(page.getByRole('alert').filter({ hasText: 'The server could not complete the request.' })).toBeVisible();
 });
 
+test('daily volume chart shows dates, empty days, timezone, and Errors + fatal label', async ({ browser, loginAsAdmin }) => {
+  const context = await browser.newContext({ timezoneId: 'Europe/Warsaw' });
+  const page = await context.newPage();
+  try {
+    // Log in on the Warsaw-timezone context.
+    await page.goto('/login');
+    await page.fill('input[name="username"]', 'admin');
+    await page.fill('input[name="password"]', process.env.E2E_ADMIN_PASSWORD!);
+    await page.route('**/dashboard/stats?*', (route) => {
+      const range = new URL(route.request().url()).searchParams.get('range');
+      if (range === '7d') {
+        return route.fulfill({
+          json: {
+            time_range: '7d',
+            interval: 'day',
+            total_logs: 17,
+            error_count: 1,
+            warning_count: 2,
+            fatal_count: 2,
+            volume: [
+              { timestamp: '2026-03-28T00:00:00Z', total_count: 12, error_count: 2 },
+              { timestamp: '2026-03-29T00:00:00Z', total_count: 0, error_count: 0 },
+              { timestamp: '2026-03-30T00:00:00Z', total_count: 5, error_count: 1 },
+            ],
+          },
+        });
+      }
+      return route.fulfill({
+        json: {
+          time_range: '24h',
+          interval: 'hour',
+          total_logs: 5,
+          error_count: 1,
+          volume: [{ timestamp: '2026-03-28T10:00:00Z', total_count: 5, error_count: 1 }],
+        },
+      });
+    });
+    await page.click('button[type="submit"]');
+    await expect(page).toHaveURL(/\/dashboard/);
+
+    await expect(page.locator('#volume-timezone')).toHaveText('Europe/Warsaw');
+    await page.selectOption('#dashboard-time-range', '7d');
+    await expect(page.locator('#volume-timezone')).toHaveText('UTC');
+
+    const chart = await page.evaluate(() => {
+      const inst = (window as any).echarts.getInstanceByDom(document.getElementById('volume-chart'));
+      const opt = inst.getOption();
+      return {
+        labels: opt.xAxis[0].data,
+        legend: opt.legend[0].data,
+        series: opt.series.map((s: any) => s.name),
+      };
+    });
+    expect(chart.labels).toEqual(['Mar 28', 'Mar 29', 'Mar 30']);
+    expect(chart.legend).toEqual(['Total', 'Errors + fatal']);
+    expect(chart.series).toEqual(['Total', 'Errors + fatal']);
+  } finally {
+    await context.close();
+  }
+});
+
+test('dashboard marks stale figures on failed range change and ignores out-of-order responses', async ({ page, loginAsAdmin }) => {
+  let releaseFirst = () => {};
+  const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve));
+  let calls24h = 0;
+
+  await page.route('**/dashboard/stats?*', async (route) => {
+    const range = new URL(route.request().url()).searchParams.get('range');
+    if (range === '7d') {
+      return route.fulfill({ status: 503, json: { error: { message: 'Storage unavailable' } } });
+    }
+    calls24h++;
+    if (calls24h === 1) {
+      return route.fulfill({ json: { time_range: '24h', interval: 'hour', total_logs: 42, error_count: 3, warning_count: 1 } });
+    }
+    if (calls24h === 2) {
+      await firstGate;
+      return route.fulfill({ json: { time_range: '24h', interval: 'hour', total_logs: 100, error_count: 10, warning_count: 0 } });
+    }
+    return route.fulfill({ json: { time_range: '24h', interval: 'hour', total_logs: 200, error_count: 20, warning_count: 0 } });
+  });
+
+  await loginAsAdmin();
+  await expect(page.locator('#stats-container')).toContainText('42');
+  await page.selectOption('#dashboard-refresh-interval', '0');
+
+  // Failing range switch keeps old figures but marks them stale.
+  await page.selectOption('#dashboard-time-range', '7d');
+  await expect(page.getByRole('alert')).toContainText('Storage unavailable');
+  await expect(page.locator('#dashboard-stale-notice')).toContainText('Showing previous data for 24 hours.');
+  await expect(page.locator('#dashboard-data')).toHaveClass(/opacity-60/);
+
+  // Two overlapping requests for 24h: newer (200) finishes first, older (100) must not overwrite it.
+  await page.selectOption('#dashboard-time-range', '24h');
+  await expect.poll(() => calls24h).toBe(2);
+  await page.locator('#dashboard-time-range').dispatchEvent('change');
+  await expect(page.locator('#stats-container')).toContainText('200');
+  await expect(page.locator('#dashboard-stale-notice')).toBeHidden();
+
+  const staleResponse = page.waitForResponse('**/dashboard/stats?range=24h');
+  releaseFirst();
+  await (await staleResponse).finished();
+  await page.waitForTimeout(200);
+  await expect(page.locator('#stats-container')).toContainText('200');
+});
+
 test.describe('theme', () => {
   test('the login page follows the switch and texts stay readable', async ({ page, loginAsAdmin }) => {
     await page.addInitScript(() => localStorage.setItem('theme', 'dark'));

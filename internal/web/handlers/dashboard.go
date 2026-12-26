@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/good-yellow-bee/blazelog/internal/api/middleware"
+	"github.com/good-yellow-bee/blazelog/internal/features"
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/storage"
 	"github.com/good-yellow-bee/blazelog/internal/web/templates/pages"
@@ -78,7 +79,7 @@ func (h *Handler) ShowDashboard(w http.ResponseWriter, r *http.Request) {
 			stats.WarningCount = int(rates.WarningCount)
 		}
 	}
-	if h.storage != nil {
+	if features.Alerts && h.storage != nil {
 		if alerts, err := h.storage.Alerts().ListEnabled(r.Context()); err == nil {
 			if access != nil && !access.AllProjects {
 				for _, a := range alerts {
@@ -98,6 +99,7 @@ func (h *Handler) ShowDashboard(w http.ResponseWriter, r *http.Request) {
 // DashboardStatsResponse contains JSON response for dashboard stats
 type DashboardStatsResponse struct {
 	TimeRange    string         `json:"time_range"`
+	Interval     string         `json:"interval,omitempty"`
 	TotalLogs    int64          `json:"total_logs"`
 	ErrorCount   int64          `json:"error_count"`
 	WarningCount int64          `json:"warning_count"`
@@ -196,7 +198,7 @@ func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID 
 		}
 	}
 
-	response := &DashboardStatsResponse{TimeRange: timeRange}
+	response := &DashboardStatsResponse{TimeRange: timeRange, Interval: interval}
 
 	logs := h.logStorage.Logs()
 
@@ -240,7 +242,7 @@ func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID 
 		response.ErrorRate = rates.ErrorRate
 	}
 	if vol != nil {
-		response.Volume = convertVolume(vol)
+		response.Volume = convertVolume(vol, startTime, endTime, interval)
 	}
 	if src != nil {
 		response.TopSources = convertSources(src)
@@ -250,7 +252,7 @@ func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID 
 	}
 
 	// Fetch active alerts count
-	if h.storage != nil {
+	if features.Alerts && h.storage != nil {
 		alertsRepo := h.storage.Alerts()
 		if projectID != "" {
 			if alerts, err := alertsRepo.ListByProject(ctx, projectID); err == nil {
@@ -276,17 +278,77 @@ func (h *Handler) fetchDashboardStats(ctx context.Context, timeRange, projectID 
 	return response, nil
 }
 
-func convertVolume(vol []*storage.VolumePoint) []VolumeData {
+func truncateBucket(t time.Time, interval string) time.Time {
+	u := t.UTC()
+	switch interval {
+	case "minute":
+		return u.Truncate(time.Minute)
+	case "day":
+		return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+	default:
+		return u.Truncate(time.Hour)
+	}
+}
+
+func bucketStep(interval string) time.Duration {
+	switch interval {
+	case "minute":
+		return time.Minute
+	case "day":
+		return 24 * time.Hour
+	default:
+		return time.Hour
+	}
+}
+
+func convertVolume(vol []*storage.VolumePoint, start, end time.Time, interval string) []VolumeData {
 	if vol == nil {
 		return nil
 	}
-	result := make([]VolumeData, len(vol))
+	if len(vol) == 0 {
+		return []VolumeData{}
+	}
+
+	counts := make(map[int64]VolumeData, len(vol))
+	var volFirst, volLast time.Time
 	for i, v := range vol {
-		result[i] = VolumeData{
-			Timestamp:  v.Timestamp.Format("15:04"),
-			TotalCount: v.TotalCount,
-			ErrorCount: v.ErrorCount,
+		bucket := truncateBucket(v.Timestamp, interval)
+		key := bucket.Unix()
+		cur := counts[key]
+		cur.TotalCount += v.TotalCount
+		cur.ErrorCount += v.ErrorCount
+		counts[key] = cur
+		if i == 0 || bucket.Before(volFirst) {
+			volFirst = bucket
 		}
+		if i == 0 || bucket.After(volLast) {
+			volLast = bucket
+		}
+	}
+
+	first := truncateBucket(start, interval)
+	last := truncateBucket(end, interval)
+	if volLast.Before(first) || volFirst.After(last) {
+		first, last = volFirst, volLast
+	} else {
+		if volFirst.Before(first) {
+			first = volFirst
+		}
+		if volLast.After(last) {
+			last = volLast
+		}
+	}
+
+	step := bucketStep(interval)
+	n := int(last.Sub(first)/step) + 1
+	result := make([]VolumeData, 0, n)
+	for t := first; !t.After(last); t = t.Add(step) {
+		c := counts[t.Unix()]
+		result = append(result, VolumeData{
+			Timestamp:  t.Format(time.RFC3339),
+			TotalCount: c.TotalCount,
+			ErrorCount: c.ErrorCount,
+		})
 	}
 	return result
 }

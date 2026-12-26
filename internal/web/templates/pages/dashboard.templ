@@ -38,25 +38,28 @@ templ Dashboard(user *session.Session, stats DashboardStats, csrfToken string, c
 			</div>
 
 			@components.ErrorText("loadError")
+			<p id="dashboard-stale-notice" x-show="staleData && appliedRange" x-cloak class="text-sm text-caution" x-text="staleNotice()"></p>
 			<p x-show="noProject" x-cloak x-text="noProjectText" class="panel-soft p-4 text-sm"></p>
 
-			<!-- Stats Cards -->
-			<div id="stats-cards">
-				<div id="stats-container">
-					@StatsCards(stats)
+			<div id="dashboard-data" :class="staleData ? 'opacity-60 transition-opacity duration-150' : 'transition-opacity duration-150'" class="space-y-6">
+				<!-- Stats Cards -->
+				<div id="stats-cards">
+					<div id="stats-container">
+						@StatsCards(stats)
+					</div>
 				</div>
-			</div>
 
-			<!-- Charts Grid - Row 1 -->
-			<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-				@VolumeChart()
-				@LogLevelChart()
-			</div>
+				<!-- Charts Grid - Row 1 -->
+				<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+					@VolumeChart()
+					@LogLevelChart()
+				</div>
 
-			<!-- Charts Grid - Row 2 -->
-			<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-				@TopSourcesChart()
-				@HTTPStatusChart()
+				<!-- Charts Grid - Row 2 -->
+				<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+					@TopSourcesChart()
+					@HTTPStatusChart()
+				</div>
 			</div>
 		</div>
 
@@ -163,7 +166,10 @@ templ cardIcon(icon string) {
 // Chart containers
 templ VolumeChart() {
 	<div class="panel p-6">
-		<h3 class="text-lg font-semibold text-ink mb-4">Log Volume</h3>
+		<div class="flex items-baseline justify-between gap-2 mb-4">
+			<h3 class="text-lg font-semibold text-ink">Log Volume</h3>
+			<span id="volume-timezone" class="text-xs text-muted" x-text="volumeTimezoneLabel()"></span>
+		</div>
 		<div id="volume-chart" class="h-64"></div>
 	</div>
 }
@@ -197,9 +203,13 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 
 		Alpine.data('dashboardController', () => ({
 			timeRange: '24h',
+			appliedRange: '',
+			volumeInterval: 'hour',
 			refreshInterval: '30',
 			refreshTimer: null,
+			loadSequence: 0,
 			loadError: '',
+			staleData: false,
 			noProject: false,
 			noProjectText: window.noProjectText,
 
@@ -218,13 +228,13 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 				charts.volume = echarts.init(document.getElementById('volume-chart'));
 				charts.volume.setOption({
 					tooltip: { trigger: 'axis' },
-					legend: { data: ['Total', 'Errors'], bottom: 0 },
+					legend: { data: ['Total', 'Errors + fatal'], bottom: 0 },
 					grid: { left: '3%', right: '4%', bottom: '15%', containLabel: true },
 					xAxis: { type: 'category', data: [], boundaryGap: false },
 					yAxis: { type: 'value' },
 					series: [
 						{ name: 'Total', type: 'line', areaStyle: { opacity: 0.25 }, data: [], smooth: true, color: '#0ea5a4' },
-						{ name: 'Errors', type: 'line', data: [], smooth: true, color: '#f43f5e' }
+						{ name: 'Errors + fatal', type: 'line', data: [], smooth: true, color: '#f43f5e' }
 					]
 				});
 
@@ -286,22 +296,65 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 				charts.http.setOption({ tooltip, xAxis: axis, yAxis: axis });
 			},
 
+			volumeTimezoneLabel() {
+				if (this.volumeInterval === 'day') return 'UTC';
+				try {
+					return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local time';
+				} catch {
+					return 'Local time';
+				}
+			},
+
+			rangeLabel(range) {
+				const labels = {
+					'15m': '15 min',
+					'1h': '1 hour',
+					'6h': '6 hours',
+					'24h': '24 hours',
+					'7d': '7 days',
+					'30d': '30 days'
+				};
+				return labels[range] || range;
+			},
+
+			staleNotice() {
+				return 'Showing previous data for ' + this.rangeLabel(this.appliedRange) + '.';
+			},
+
+			formatVolumeTimestamp(ts, interval) {
+				const d = new Date(ts);
+				if (isNaN(d.getTime())) return ts;
+				if (interval === 'day') {
+					return d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' });
+				}
+				return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+			},
+
 			async loadData() {
+				const sequence = ++this.loadSequence;
 				const range = this.timeRange;
 				try {
 					const data = await (await request(`/dashboard/stats?range=${range}`)).json();
-					if (range !== this.timeRange) return; // another range was chosen meanwhile
+					if (sequence !== this.loadSequence) return;
 					this.loadError = '';
+					this.staleData = false;
+					this.appliedRange = range;
+					this.volumeInterval = data.interval || (range === '7d' || range === '30d' ? 'day' : (range === '15m' || range === '1h' ? 'minute' : 'hour'));
 					this.updateCharts(data);
 					this.updateStatsCards(data);
 					if (!{{ isAdmin }} && !data.total_logs) {
 						const projects = await (await request('/logs/projects')).json();
+						if (sequence !== this.loadSequence) return;
 						this.noProject = projects.length === 0;
 					} else {
 						this.noProject = false;
 					}
 				} catch (err) {
-					if (range === this.timeRange) this.loadError = err.message;
+					if (sequence !== this.loadSequence) return;
+					this.loadError = err.message;
+					if (this.appliedRange) {
+						this.staleData = true;
+					}
 				}
 			},
 
@@ -322,8 +375,9 @@ templ DashboardScript(isAdmin bool, cspNonce string) {
 			updateCharts(data) {
 				// Volume chart
 				const volume = data.volume || [];
+				const interval = this.volumeInterval;
 				charts.volume.setOption({
-					xAxis: { data: volume.map(v => v.timestamp) },
+					xAxis: { data: volume.map(v => this.formatVolumeTimestamp(v.timestamp, interval)) },
 					series: [
 						{ data: volume.map(v => v.total_count) },
 						{ data: volume.map(v => v.error_count) }
