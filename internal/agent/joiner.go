@@ -278,8 +278,8 @@ func (j *joiner) entry(open *openEntry) joined {
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
 		keepHidden(j.masker, entry, before)
 	}
-	_, placed := j.parser.(parser.SignInMasker)
-	wasCut = hideCrossed(entry, open.hidden, placed, left) || wasCut
+	// Only a format of the user takes parts of words by their place.
+	wasCut = hideCrossed(entry, open.hidden, entry.Type == models.LogTypeCustom, left) || wasCut
 	entry.FilePath = validText(open.last.FilePath)
 	pos := open.last.Position
 	entry.Position = &pos

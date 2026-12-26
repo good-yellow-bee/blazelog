@@ -379,11 +379,13 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	if len(loc) > 0 {
 		spans = p.hiddenSpans(first, loc, with)
 	}
-	// A cut line may no longer show the pattern what it holds.
-	// A cut line may no longer show the pattern what it holds.
-	group, signIn := p.groupNames["remote_user"]
-	if line != entry.Raw && (len(spans) == 0 || signIn && loc[2*group] < 0) {
-		spans = mergeSpans(append(spans, p.cutSpans(entry.Raw, line, with)...))
+	if line != entry.Raw {
+		// A cut line may no longer show the pattern what it holds.
+		group, signIn := p.groupNames["remote_user"]
+		if len(spans) == 0 || signIn && loc[2*group] < 0 {
+			spans = append(spans, p.wholeSpans(line, with)...)
+		}
+		spans = mergeSpans(clipSpans(spans, strings.LastIndex(entry.Raw, CutMark)))
 	}
 	if len(spans) == 0 {
 		return
@@ -409,15 +411,21 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, line, with string) {
 	}
 }
 
-// cutSpans returns the places found in the whole line, as far as the cut entry keeps it.
-func (p *CustomParser) cutSpans(raw, line, with string) []span {
+// wholeSpans returns the places found in the whole line, before the entry was cut.
+func (p *CustomParser) wholeSpans(line, with string) []span {
 	first, _, _ := strings.Cut(line, "\n")
 	loc := p.regex.FindStringSubmatchIndex(first)
-	end := strings.LastIndex(raw, CutMark)
-	if len(loc) == 0 || end < 0 {
+	if len(loc) == 0 {
 		return nil
 	}
-	spans := p.hiddenSpans(first, loc, with)
+	return p.hiddenSpans(first, loc, with)
+}
+
+// clipSpans keeps the places before end, where the mark on cut text begins.
+func clipSpans(spans []span, end int) []span {
+	if end < 0 {
+		return spans
+	}
 	for i := range spans {
 		spans[i].from, spans[i].to = min(spans[i].from, end), min(spans[i].to, end)
 	}

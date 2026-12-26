@@ -97,6 +97,10 @@ func TestAPauseTakesNothingFromTheRestOfAnEntry(t *testing.T) {
 	if !ok {
 		t.Fatal("no parser")
 	}
+	if got := rawOf(joinAll(t, auto, part("login password="), line("quartz-owl done"))); !strings.Contains(got, "done") || strings.Contains(got, "quartz") {
+		t.Errorf("auto: %q", got)
+	}
+
 	done := joinAll(t, auto, part("x password="), line(head), line("Stack trace:"), line("#0 a.php(1)"), line("#1 {main}"))
 	if len(done) != 2 {
 		t.Errorf("%d entries: %q", len(done), rawOf(done))
