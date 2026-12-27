@@ -80,18 +80,26 @@ for host in "$@"; do
     [[ "$host" =~ ^[A-Za-z0-9:][A-Za-z0-9.:-]*$ ]] || { echo "Invalid host" >&2; exit 1; }
 done
 
+env_file=
 # Let Compose read .env, so quotes, "export" and repeated lines count as they do for the server.
 compose_value() {
-    printf 'services: {x: {image: x, command: ["${%s-}"]}}' "$1" | docker compose -f - --project-directory . config
+    printf 'services: {x: {image: x, command: ["${%s-}"]}}' "$1" | docker compose ${env_file:+--env-file "$env_file"} -f - --project-directory . config
 }
-for secret in BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD; do
-    [ -n "${!secret+x}" ] || continue
-    in_shell=$(compose_value "$secret")
-    in_file=$(unset "$secret"; compose_value "$secret")
-    if [ "$in_shell" != "$in_file" ]; then
-        echo "This shell has another $secret than .env, and Compose would use it. Run: unset $secret" >&2; exit 1
-    fi
-done
+has_secret() { # name, file
+    grep -Eq "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[=:][[:space:]]*[\"']?[^\"'[:space:]]" "$2"
+}
+check_shell_secrets() {
+    local secret in_shell in_file
+    for secret in BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD; do
+        [ -n "${!secret+x}" ] || continue
+        in_shell=$(compose_value "$secret")
+        in_file=$(unset "$secret"; compose_value "$secret")
+        if [ "$in_shell" != "$in_file" ]; then
+            echo "This shell has another $secret than .env, and Compose would use it. Run: unset $secret" >&2; exit 1
+        fi
+    done
+}
+check_shell_secrets
 find config/server.yaml config/agent.yaml ! -perm -004 -exec chmod 644 {} + # read by the users of the images
 
 # Resolve the same project and YAML as the server before writing secrets.
@@ -182,7 +190,7 @@ if [ "$mode" != install ]; then
     [ $# = 0 ] || echo "Existing certificates are kept, names and addresses are ignored: $*" >&2
     for secret in BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD; do
         if [ $secret = BLAZELOG_CSRF_SECRET ] && grep -Eq "^(export )?BLAZELOG_WEB_UI_ENABLED=[\"']?false" .env; then continue; fi
-        if ! grep -Eq "^(export )?$secret=[\"']?[^\"'[:space:]]" .env; then
+        if ! has_secret "$secret" .env; then
             echo "$secret is missing. Restore the matching secret from your password manager." >&2; exit 1
         fi
     done
@@ -221,7 +229,7 @@ fi
 
 add_secret() { # name, bytes
     local value
-    if ! grep -Eq "^(export )?$1=[\"']?[^\"']" "$env_file"; then
+    if ! has_secret "$1" "$env_file"; then
         value=$(openssl rand -base64 "$2")
         echo "$1=$value" >> "$env_file"
         echo ".env: added $1"
@@ -233,7 +241,9 @@ add_secret BLAZELOG_JWT_SECRET 32
 add_secret BLAZELOG_CSRF_SECRET 32
 add_secret CLICKHOUSE_PASSWORD 24
 add_secret BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD 24
+check_shell_secrets # the new database must get the key that .env holds
 mv "$env_file" .env
+env_file=
 
 # 2. Certificates
 umask 022

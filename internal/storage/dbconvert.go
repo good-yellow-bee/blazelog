@@ -2669,7 +2669,7 @@ func AbortDatabaseOperation(ctx context.Context, opts AbortOptions) error {
 	}
 	if !unchanged {
 		if err := checkChangedSource(ctx, rec, opts.OldDBKey); err != nil {
-			return sanitizeKeyError(fmt.Errorf("cannot abort: %w; the file is damaged or already the new database: see 'blazelog db rollback' and the backup in %s", err, rec.BackupDir), opts.OldDBKey)
+			return sanitizeKeyError(fmt.Errorf("cannot abort, the original could not be verified: %w; only if it is damaged or already replaced, see 'blazelog db rollback' and the backup in %s", err, rec.BackupDir), opts.OldDBKey)
 		}
 	}
 

@@ -2487,7 +2487,11 @@ func TestConvertNeverLosesConcurrentWrite(t *testing.T) {
 						// Another process: SQLite does not ask the kernel about locks of its own process.
 						cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHelperWriteProcess$")
 						cmd.Env = append(os.Environ(), "BLAZELOG_TEST_WRITE_DB="+dbPath, "BLAZELOG_TEST_WRITE_SQL="+insert)
-						written <- cmd.Run() == nil
+						out, err := cmd.CombinedOutput()
+						if err != nil && !strings.Contains(string(out), "database is locked") {
+							t.Errorf("the writer failed for another reason: %v: %s", err, out)
+						}
+						written <- err == nil
 					}
 					return nil
 				}},

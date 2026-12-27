@@ -365,6 +365,32 @@ echo "value: ${BLAZELOG_DB_KEY-$(sed -n 's/^BLAZELOG_DB_KEY=//p' .env | tail -n 
 	}
 }
 
+// Compose also reads "NAME = value". A second, random key must not end up in .env then.
+func TestSetupKeepsKeyWrittenWithSpaces(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+	write(t, filepath.Join(dir, "config", "server.yaml"), "")
+	write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+	write(t, filepath.Join(dir, ".env"), "BLAZELOG_DB_KEY = in-file\n")
+	write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$*" in
+*"-f - "*) cat > /dev/null; echo same ;;
+"compose config"*) echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
+"compose run"*) echo /data/blazelog.db ;;
+"volume inspect"*) echo "no such volume" >&2; exit 1 ;;
+esac
+`)
+	out, err := run(dir, []string{withPath(filepath.Join(dir, "bin")), "BLAZELOG_DB_KEY=in-file"}, "bash", "setup.sh")
+	env := read(t, filepath.Join(dir, ".env"))
+	if err != nil || strings.Count(env, "BLAZELOG_DB_KEY") != 1 || !strings.Contains(env, "BLAZELOG_JWT_SECRET=") {
+		t.Fatalf("%v: %s\n%s", err, out, env)
+	}
+	out, _ = run(dir, []string{withPath(filepath.Join(dir, "bin"))}, "bash", "setup.sh", "--update")
+	if strings.Contains(out, "BLAZELOG_DB_KEY is missing") {
+		t.Fatalf("--update does not see the key: %s", out)
+	}
+}
+
 func TestSetupExistingModesNeverInitialize(t *testing.T) {
 	for _, mode := range []string{"--restore", "--update"} {
 		dir := t.TempDir()
