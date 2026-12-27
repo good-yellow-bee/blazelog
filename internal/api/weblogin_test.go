@@ -19,13 +19,10 @@ import (
 func webLoginForm(t *testing.T, lockoutThreshold int) (srv *Server, login func(username, extra string) int) {
 	t.Helper()
 	store := storage.NewSQLiteStorage(filepath.Join(t.TempDir(), "api.db"), nil, []byte("database-key-32-bytes-long-test!"))
-	if err := store.Open(); err != nil {
+	if err := store.Init(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
 	srv, err := New(&Config{
 		JWTSecret:        []byte("jwt-secret"),
 		CSRFSecret:       "csrf-secret-32-bytes-long-test!!",

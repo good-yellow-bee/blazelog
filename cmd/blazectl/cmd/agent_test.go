@@ -16,13 +16,10 @@ func TestAgentCommands(t *testing.T) {
 	t.Setenv("BLAZELOG_DB_KEY", "test-db-key")
 	path := filepath.Join(t.TempDir(), "test.db")
 	store := storage.NewSQLiteStorage(path, nil, []byte("test-db-key"))
-	if err := store.Open(); err != nil {
+	if err := store.Init(); err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
 	for _, id := range []string{"a", "b"} {
 		project := models.NewProject("shop-"+id, "")

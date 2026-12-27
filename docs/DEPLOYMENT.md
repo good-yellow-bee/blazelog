@@ -10,6 +10,8 @@ The supported way to install BlazeLog is Docker Compose: [First Run](guides/firs
 - [Settings and data](#settings-and-data)
 - [One server per table](#one-server-per-table)
 - [Backup](#backup)
+- [Restore](#restore)
+- [Offline SQLite maintenance](#offline-sqlite-maintenance)
 - [Upgrading](#upgrading)
 - [Development](#development)
 - [Systemd](#systemd)
@@ -21,12 +23,13 @@ All commands run in `deployments/docker` unless noted.
 
 ## Secrets
 
-`./setup.sh` writes random values to `.env`. The server refuses to start when a secret is missing, too short, a sample value or a shell command that was never run, and names the variable.
+For a new installation, `./setup.sh --install` writes random values to `.env`. Use `--update` for existing data and `--restore` after restoring volumes. Both require the matching secrets and certificates. The server refuses to start when a secret is missing, too short, a sample value or a shell command that was never run, and names the variable.
 
 | Variable | Rule | Purpose |
 |----------|------|---------|
 | `BLAZELOG_MASTER_KEY` | 32+ characters | Must be set. Encrypts SSH credentials stored by older versions; SSH collection is [switched off](future-features.md) |
-| `BLAZELOG_DB_KEY` | 32+ characters | Must be set. Doesn't encrypt the database file, see [Encryption at Rest](SECURITY.md#encryption-at-rest) |
+| `BLAZELOG_DB_KEY` | 32+ characters | Encrypts the SQLite database and active WAL with SQLCipher 4, see [Encryption at Rest](SECURITY.md#encryption-at-rest). Keep a safe backup; losing it locks out the database |
+| `BLAZELOG_BACKUP_KEY` | 32+ characters | Independent archive secret, supplied to offline commands only |
 | `BLAZELOG_JWT_SECRET` | 32+ characters | Signs API tokens |
 | `BLAZELOG_CSRF_SECRET` | 32+ characters | Protects web UI forms. Not needed with `BLAZELOG_WEB_UI_ENABLED=false` |
 | `CLICKHOUSE_PASSWORD` | 16+ characters | Password of the log database |
@@ -50,20 +53,7 @@ Make a value yourself with `openssl rand -base64 32` and put the **result** in `
 
 `check-install.sh` trusts only your own CA, so it does not work with a public certificate.
 
-Certificates from `setup.sh` are valid for one year. To renew one, delete its files, run `./setup.sh` again with the same names and restart. The CA stays the same, so everything else keeps working.
-
-| Certificate | Delete |
-|-------------|--------|
-| Server | `server.*` in `certs/server/`, and `web.*` unless it is from a public CA |
-| Agent on this machine | `agent.*` in `certs/agent/` |
-| Agent on another machine | `certs/<name>/` (keep its `blazelog-key` and put it back after), then `./setup.sh --agent <name>` and copy the folder again |
-
-The CA is valid for ten years. Once it has expired, nothing can be renewed: `setup.sh` stops with `CA certificate expired on <date>`. Start a new one:
-
-1. Delete `certs/ca/`, then `server.*`, `ca.crt` and, unless it is from a public CA, `web.*` in `certs/server/`, and `agent.*` in `certs/agent/`. Keep the `blazelog-key` files.
-2. Run `./setup.sh` again with the same names and restart.
-3. Renew every agent on another machine as in the table: until then the server refuses it.
-4. Give the clients of the API the new `certs/ca/ca.crt`.
+Certificates from `setup.sh` are valid for one year and the CA for ten. Plan renewal before expiry. Issue replacements in a separate directory, verify the names, trust chain and private key pairs, then switch the complete set and restart. For a CA change distribute the new trust chain to clients and renew every agent certificate. Preserve agent keys independently. Update and restore require the matching files.
 
 ## Agents
 
@@ -194,51 +184,242 @@ deletion is still running.
 
 ## Backup
 
-Keep copies of `.env`, `certs/` and the two data volumes. Their names start with the project name, `blazelog` unless you set `COMPOSE_PROJECT_NAME`:
+Run these blocks in Bash from `deployments/docker` using the supplied Compose layout, Docker Compose with `!reset` support and jq. Use the same image builds for recovery. The default ClickHouse database is `blazelog`, and the SQLite file must sit directly under `/data`. Check the [space and downtime limits](#offline-sqlite-maintenance) first.
+
+Save the exact configuration, image versions and a separate, protected copy of the environment in your password manager. Include the CA, server, web and agent private keys, any agent tokens and the independent archive secret. Keep secrets outside the data volumes. The backup includes public certificates only. Set `ARCHIVE` to an absolute path on separate encrypted storage, an existing empty directory owned by you. Export `BLAZELOG_BACKUP_KEY` from the password manager. The three numbers below identify the database, master and archive keys, in that order. Use the version numbers in your vault.
+
+The archive holds an encrypted database only. For a plain database follow [Upgrading a plain database](#upgrading-a-plain-database), which converts it first.
+
+1. Pause incoming logs and other jobs. Let the agent send its queue before stopping it, and check the queue with the second block: every `buffer.dat` must have the empty size of 20 bytes. If one is larger, start the agent again with the server running and repeat. Preserve the agent's reading positions separately. Never replace a live queue with older positions. Stop server writes and save the row count and content sum of each day with your recovery records.
 
 ```sh
-project=$(docker compose config | sed -n 's/^name: //p' | tr -d '"')
-docker compose stop
-for volume in "$project-data" "$project-clickhouse-data"; do
-  docker volume inspect "$volume" >/dev/null &&
-    docker run --rm -v "$volume:/from:ro" -v "$HOME:/to" alpine \
-      sh -c "umask 077 && tar -czf /to/$volume.tar.gz -C /from ."
-done
-docker compose start
+set -euo pipefail
+docker compose --profile agent stop agent server
+check='SELECT _date, count(), sum(cityHash64(*)) FROM blazelog.logs GROUP BY _date ORDER BY _date'
+docker compose exec -T clickhouse clickhouse-client --query "$check"
+docker compose stop clickhouse
 ```
-
-Check that both archives were written: a missing volume is reported and skipped.
-
-The queue of the agent on this machine (`<project>-agent-data`, entries not sent yet) is not part of the backup. Only when you move the installation to another machine, stop with `docker compose --profile agent stop`, add `"$project-agent-data"` to the volumes of both loops, leave out `docker compose start` and do not start the old installation again. Never restore this volume on the machine it came from: its old reading positions would replace the newer ones and drop the current queue.
-
-The archives are in your home folder and not encrypted: store them on an encrypted disk, readable only by their owner.
-
-To restore, put `.env` and `certs/` back, run `./setup.sh` (it keeps what is there and sets the owners of the keys), then replace both volumes with the archives. This deletes what the volumes hold now; a volume without its archive is left alone:
 
 ```sh
-project=$(docker compose config | sed -n 's/^name: //p' | tr -d '"')
-docker compose --profile agent down
-for volume in "$project-data" "$project-clickhouse-data"; do
-  [ -f "$HOME/$volume.tar.gz" ] || { echo "no $HOME/$volume.tar.gz, $volume is left alone" >&2; continue; }
-  docker volume rm -f "$volume" &&
-    docker run --rm -v "$volume:/to" -v "$HOME:/from:ro" alpine \
-      tar -xzf "/from/$volume.tar.gz" -C /to
-done
-docker compose up -d --wait
+docker compose --profile agent run --rm --no-deps -T --entrypoint sh agent -c \
+  'find /var/lib/blazelog -name buffer.dat -exec stat -c "%s %n" {} +'
 ```
 
-Add `--profile agent` to the last command if you use the agent on this machine. Compose may warn that it did not create the volumes; they are the right ones.
+Expect one line per day, followed by a stopped ClickHouse container. If any step fails, stop the procedure. Do not copy a running volume.
 
----
+2. Create the archive with read-only mounts. The offline container uses UID 0 to read both owners' files and has no network.
+
+```sh
+./installation.sh backup "$ARCHIVE" 1 1 1
+```
+
+Expect `backup complete`, a schema version, logical digest and SSH count. Record them. Keep `manifest.json`, `data.tar.enc`, `clickhouse.tar.enc` and `certs.tar.enc` together. The authenticated manifest binds the declared version and commit, SQLCipher format, versions, sizes, checksums and SQLite contents. Default build labels `dev` and `unknown` do not identify a unique build. Pin the exact image digest separately and use it for the rehearsal. An incomplete directory is unusable. Retry in a fresh directory.
+
+The image is not part of the archive, and a restore accepts only the same build. Save the images next to it, once per version. They hold no secrets.
+
+```sh
+docker pull -q alpine:3.25
+docker pull -q curlimages/curl:8.10.1
+docker save -o "$ARCHIVE-images.tar" alpine:3.25 curlimages/curl:8.10.1 $(docker compose --profile agent config --images | sort -u)
+```
+
+3. Restart the original installation after a backup or failed attempt. Expect `healthy`. Resume any agents you stopped, then resume traffic.
+
+```sh
+docker compose up -d --wait server
+docker compose exec -T server /blazelog-server health -c /etc/blazelog/server.yaml
+```
+
+## Restore
+
+Use a **separate checkout** with the matching build and configuration, no `certs/` directory and a fresh, unique `COMPOSE_PROJECT_NAME` exported in the shell. Check that the selected project is different from the active one. Restore its private `.env` from the vault with the new project name, the original keys and the matching ClickHouse password. Set `ARCHIVE` and export the archive key as above. Keep the active installation out of this project. Allow space on the Docker host for all decrypted tar files during verification.
+
+On another machine install Docker, jq and curl, copy the archive there and load the images first. Export the same `VERSION` if you set one.
+
+```sh
+docker load -i "$ARCHIVE-images.tar"
+```
+
+1. Restore only into new volumes. Expect `restore complete` and the same schema, digest and SSH count as the backup. An existing target, missing file, bad authentication, version mismatch or failed check stops recovery.
+
+```sh
+set -euo pipefail
+./installation.sh restore "$ARCHIVE" 1 1 1
+```
+
+2. Restore the matching private files from the vault into their original paths under `certs/`. Keep the CA key private. Verify certificate names, dates, chain and matching keys. The following command checks required files, adjusts service permissions and verifies the database. Expect `Existing installation verified.`
+
+```sh
+./setup.sh --restore
+```
+
+3. Use only internal networks and no published ports. Keep agents and external jobs stopped. Review retention and pending jobs before starting. Check ClickHouse **before** the server starts. Expect `1` and the recorded lines. ClickHouse deletes entries older than `retention_days` by itself soon after it starts, so days past that limit may be smaller or missing. Stop if any other day differs.
+
+```sh
+separator=${COMPOSE_PATH_SEPARATOR:-:}
+files=${COMPOSE_FILE:-docker-compose.yml}
+if [ -z "${COMPOSE_FILE:-}" ] && [ -f docker-compose.override.yml ]; then
+  files="$files${separator}docker-compose.override.yml"
+fi
+trial() { COMPOSE_FILE="$files${separator}restore-check.yml" docker compose "$@"; }
+check='SELECT _date, count(), sum(cityHash64(*)) FROM blazelog.logs GROUP BY _date ORDER BY _date'
+trial up -d --wait clickhouse
+trial exec -T clickhouse clickhouse-client --query "CHECK TABLE blazelog.logs"
+trial exec -T clickhouse clickhouse-client --query "$check"
+```
+
+4. Expect `healthy`. For the supplied CA, load `LOGIN_USER` and `LOGIN_PASSWORD` privately into the shell. Use a locally available curl image. The last line should print `true`. Neither token nor password is printed.
+
+```sh
+trial up -d --wait server
+trial exec -T server /blazelog-server health -c /etc/blazelog/server.yaml
+printf '%s\n' "$LOGIN_USER" "$LOGIN_PASSWORD" | jq -Rn '{username:input,password:input}' |
+  docker run --rm -i --memory 128m --name "$COMPOSE_PROJECT_NAME-login" --network "$COMPOSE_PROJECT_NAME" \
+    -v "$PWD/certs/ca/ca.crt:/ca.crt:ro" curlimages/curl:8.10.1 --fail --silent --show-error \
+    --cacert /ca.crt -H 'Content-Type: application/json' --data-binary @- https://server:8080/api/v1/auth/login |
+  jq -e '(.data.access_token | length)>0'
+```
+
+5. Stop the isolated project. Expect both services to stop. On failure keep the trial volumes separate for inspection. Leave the active set in place. Start a new attempt with another unused project name.
+
+```sh
+trial stop
+```
+
+For a rehearsal, finish here. For a live switch, stop the original project in its own checkout with its original project name. If writes occurred since backup, require explicit approval for any loss before proceeding. In the recovery checkout remove the isolated containers and networks without removing volumes. If an agent runs on this machine, copy its reading positions with the block below, or it skips the lines written meanwhile. Then start the entire verified project. Expect `healthy` before reconnecting agents and clients. If startup fails before writes, stop the new project and restart the original with its own secrets.
+
+```sh
+OLD=blazelog   # name of the original project, its agent is stopped
+docker volume inspect "$OLD-agent-data" >/dev/null &&
+docker volume create "$COMPOSE_PROJECT_NAME-agent-data" &&
+docker run --rm --network none -v "$OLD-agent-data:/from:ro" -v "$COMPOSE_PROJECT_NAME-agent-data:/to" alpine:3.25 cp -a /from/. /to/
+```
+
+```sh
+trial down
+docker compose up -d --wait server
+docker compose exec -T server /blazelog-server health -c /etc/blazelog/server.yaml
+```
+
+For trusted older plain copies use the [converter](#convert-an-existing-plain-database) on a fresh extracted volume before starting this server. Never pass an unauthenticated tar file to `db restore`.
+
+
+## Offline SQLite maintenance
+
+Use Bash on Linux or macOS with the matching `blazelog` binary in the current directory. Stop the server, agents and scheduled writers. Keep the entire file set together, including any WAL, SHM and journal. Work on a private encrypted disk. Use separate directories for the database, working files and cold copies. The examples use `convert/blazelog.db`, an existing empty `work/` and unused backup and target names. Substitute your paths consistently. Stop on any error.
+
+Allow at least **four times** the SQLite file set size in free space. On separate disks check each disk, including the temporary directory used for verification. Budget separately for ClickHouse, the encrypted archives, decrypted staging files and new volumes. Rehearse on a copy of comparable size on the same kind of storage. Time the entire stop through verification, login and restart. Include time to return to the old set. If the total exceeds **30 minutes**, postpone the operation. Set a cutoff that leaves time to restart the old set before that limit.
+
+```sh
+set -eu
+umask 077
+DB=$PWD/convert/blazelog.db
+df -k "$PWD" "$PWD/work"
+du -sk "$PWD/convert"
+```
+
+Compare available KiB with the size in the first column of the last line. Load secrets into the environment from a password manager. Keep shell tracing off. Use independent random keys, each at least 32 bytes. Keep the same `BLAZELOG_MASTER_KEY` throughout. Use `BLAZELOG_BACKUP_KEY` for the cold copy and a new `BLAZELOG_DB_KEY` for the destination. Keep the previous key in the vault as long as any copy depends on it.
+
+### Commands for the Docker installation
+
+There the database sits in the volume `<project>-data`. Set `MAINTENANCE` to an absolute path outside the checkout, on a private encrypted disk with the free space from above. Define this in the shell you work in:
+
+```sh
+umask 077
+mkdir -p "$MAINTENANCE/work"
+offline_db() {
+  docker compose run --rm --no-deps -T --user 0 -v "$MAINTENANCE:/maintenance" \
+    -e BLAZELOG_DB_KEY -e BLAZELOG_OLD_DB_KEY -e BLAZELOG_BACKUP_KEY server db "$@"
+}
+```
+
+Load the keys the command needs into these variables and `export` them. Passed by name like this, they do not show up in the process list.
+
+In the commands below write `offline_db` for `./blazelog db`, `/data/blazelog.db` for `$DB` and `/maintenance` for `$PWD`. The master key comes from `.env`. The free space inside Docker counts too: `docker compose run --rm --no-deps -T --entrypoint df server -k /data`.
+
+### Convert an existing plain database
+
+Keep the original offline. For a trusted old backup, first extract both complete volumes on protected storage into a new installation. Restore the matching certificate tree and secrets separately. Use the extracted SQLite directory for `DB`. Never initialize an empty database in its place.
+
+```sh
+./blazelog db convert --db "$DB" --backup-dir "$PWD/cold-v1" --work-dir "$PWD/work" --key-id v1
+./blazelog db verify --db "$DB"
+```
+
+Expect successful conversion followed by verification, identical `logical_digest` and the expected `ssh_creds_ok` count. Set the server's database key to v1 in its private environment. Run the isolated checks under [Restore](#restore) before directing traffic to the new set.
+
+### Change the database key
+
+Make a full backup first. Stop writers. With v1 still in the environment, keep it available for reading the source.
+
+```sh
+export BLAZELOG_OLD_DB_KEY="$BLAZELOG_DB_KEY"
+```
+
+Load a fresh v2 from the password manager into `BLAZELOG_DB_KEY`. Leave the old key, master key and cold copy secret available.
+
+```sh
+./blazelog db rotate-key --db "$DB" --backup-dir "$PWD/cold-v2" --work-dir "$PWD/work" --old-key-id v1 --key-id v2
+./blazelog db verify --db "$DB"
+```
+
+Expect a successful rotation and verification with matching digest and SSH count. Lines with `ERROR CORE` before the success message come from the check that the new key does not open the old file yet. Update the server environment to v2 before restarting. With Docker put v2 into `.env`, then run `unset BLAZELOG_DB_KEY BLAZELOG_OLD_DB_KEY`: a value in the shell wins over `.env` and would hide a mistake there until the next restart. A missing key cannot be replaced by generating a new value.
+
+### Interrupted operation
+
+Keep the server stopped. Load the same keys and mount the same directories. Use the original database path for the interrupted operation. Choose one action.
+
+* To continue from the recorded state, run the following. Expect a successful resume and verification. Resume needs the keys the operation started with and, until the original is replaced, its unchanged backup folder. Without them it refuses and leaves the original as it is: then use abort and start again with a new backup folder.
+
+```sh
+./blazelog db resume --db "$DB"
+./blazelog db verify --db "$DB"
+```
+
+* Before replacement, to keep a readable original including newer commits, run the following. Expect the maintenance marker to be cleared and the check to exit successfully. For rotation supply the original database key as `BLAZELOG_OLD_DB_KEY`. A refusal leaves the marker in place. Never remove it by hand.
+
+```sh
+./blazelog db abort --db "$DB"
+test ! -e "$DB.dbop.json"
+```
+
+A killed command can leave folders named `blazelog-*` in the work directory and, outside Docker, in the temporary directory. They can hold plain data. Remove them once the database is verified.
+
+### Roll back before accepting writes
+
+Keep the current database stopped. Choose only the command for your operation. The result must report a verified previous generation in a fresh directory. After conversion the result is plain and needs the matching previous software on protected storage.
+
+```sh
+./blazelog db rollback --db "$DB" --backup-dir "$PWD/cold-v1" --target-dir "$PWD/previous-plain"
+test -s "$PWD/previous-plain/blazelog.db"
+```
+
+After rotation use both key versions. The last check must pass with v1.
+
+```sh
+./blazelog db rollback --db "$DB" --backup-dir "$PWD/cold-v2" --target-dir "$PWD/previous-v1"
+BLAZELOG_DB_KEY="$BLAZELOG_OLD_DB_KEY" ./blazelog db verify --db "$PWD/previous-v1/blazelog.db"
+```
+
+Switch the directory, software, configuration and secrets together only after a successful isolated check. If newer writes exist, repair the current generation or arrange a verified export of all later changes. Restoring an older state loses later writes. Use `--accept-data-loss` only with separate explicit authorization for that loss.
+
+### Retire old copies
+
+Inventory plain archives, snapshots, replicas, extracted folders, temporary files, WAL, SHM and journals. Restrict access and keep them encrypted at the storage layer. After **30 days** the operator manually removes the old plain copies. Verify the replacement first, match the exact archived generation and date against the inventory, then delete just those entries in the storage console and verify they no longer appear. Check replica and snapshot retention separately. Unlinking files cannot guarantee physical erasure on SSDs or removal from snapshots. No maintenance command expires old backups. Keep the keys for all retained encrypted copies.
+
 
 ## Upgrading
 
+For a plain SQLite database start with [Upgrading a plain database](#upgrading-a-plain-database). Otherwise make a [backup](#backup) first. Prepare the new checkout with the same project name, configuration, secrets and certificates. Check retention before startup.
+
 ```sh
-git pull
-docker compose up -d --build --wait
+docker compose --profile agent stop
+./setup.sh --update
+docker compose up -d --wait server
+docker compose exec -T server /blazelog-server health -c /etc/blazelog/server.yaml
 ```
 
-Add `--profile agent` if you use the agent on this machine. Make a [backup](#backup) first. If `git pull` refuses because you changed a file such as `config/server.yaml`, run `git stash`, `git pull` and `git stash pop`.
+Expect successful verification and `healthy`. Resume the agent if used.
 
 **Before the first start of the new version**, check `retention_days` in `config/server.yaml`: the server deletes older logs at the start, and older versions kept 90 days instead of 30. See [Log Retention](CONFIGURATION.md#log-retention).
 
@@ -246,40 +427,63 @@ The first start adds a search index to the log table and builds it in the backgr
 
 ### Going back
 
-The log table keeps its data and only gets one more index, so you can install the older version again. An older agent cannot read the disk buffer of this one. Before going back, stop the agent and check that every `buffer.dat` under its `buffer_dir` has 20 bytes, which means empty. If one is larger, start the agent again with the server running and repeat. Only then delete these files: deleting a larger one loses the entries in it.
+Check [SQLite rollback](#roll-back-before-accepting-writes) and schema compatibility before starting any older binary. An older agent cannot read the disk buffer of this one. Before going back, stop the agent and check that every `buffer.dat` under its `buffer_dir` has 20 bytes, which means empty. If one is larger, start the agent again with the server running and repeat. Only then delete these files: deleting a larger one loses the entries in it.
 
 ### From a version without agent keys
 
 Agents authenticate with a key, so every agent needs one after this update, and the new agent version. Until then the server stores nothing from it, so plan both for the same time. The database gets its new tables by itself at the first start. (1) Update the server. (2) Create the project if there is none yet (`docker compose exec server /blazelog project list`, `... project create --name my-shop`), then a key for each agent: `docker compose exec -T server /blazelog agent create --name shop1 --project my-shop > blazelog-key` (after `umask 077`, so nobody else can read it). If `agent.id` is set in its `agent.yaml`, leave it there and add `--id <that ID>`; else, if there is a file `agent_id` in its `buffer_dir`, add the ID from it, so old and new entries show the same agent. (3) Put the file next to the agent's certificates, readable only by the user the agent runs as (1000 in Docker), and set `agent.key_file` to its path as the agent sees it. (4) If `project_id` is set, check that it is the ID of a project from step 2; with several projects set it for each source. (5) Update and restart the agent. Its log says `cannot connect` or names a refused source if something is still wrong; the entries wait on its disk meanwhile. Entries stored without a project before the update stay as they are.
 
-### From a version before encryption by default
+### Upgrading a plain database
 
-This version refuses weak secrets and unencrypted connections. Before you upgrade:
+The server opens encrypted databases only. It refuses to start with a plain file and leaves it unchanged, so convert the file once. The conversion first makes and checks its own encrypted copy of the plain file, and it does not touch ClickHouse. Rehearse on a copy, see the [space and time limits](#offline-sqlite-maintenance).
 
-1. **Stop the old containers**, still with the old files: `docker compose --profile dev --profile prod down`. Never add `-v`, it deletes the data.
-2. **Back up** `.env` and the volumes, with the commands from [Backup](#backup), but with `project=blazelog` as their first line: the old volumes always have that name. The containers are gone, so `stop` and `start` do nothing here. If you used certificates, copy them out of their old volume:
+1. Before the stop: prepare the new checkout with the same project name, `.env`, `config/` and `certs/`, and keep the old checkout and its images. Use `BLAZELOG_DB_KEY` from `.env`; if it is missing, add a random one, for example from `openssl rand -base64 32`. Create another random value as `BLAZELOG_BACKUP_KEY`, but do not add it to `.env`. Save both in the password manager as version 1. Then keep the old images under a name of their own, tell the **old** checkout to use them, and build the new one. If you use your own `VERSION`, set a new value in the new checkout instead.
 
-   ```sh
-   mkdir -p certs/server certs/ca
-   docker run --rm -v blazelog-certs:/from:ro -v "$PWD/certs:/to" alpine cp -r /from/. /to/server/
-   ```
+```sh
+for image in server agent; do
+  if docker image inspect "blazelog/$image:latest" >/dev/null 2>&1; then docker tag "blazelog/$image:latest" "blazelog/$image:before-upgrade"; fi
+done
+printf '\nVERSION=before-upgrade\n' >> /path/to/old/checkout/deployments/docker/.env
+docker compose build server
+```
 
-   Put `ca.key` and `ca.crt` of your CA in `certs/ca/`, so that your agents stay connected. `ca.key` is in the folder you gave to `ca init`; it is in the volume only if you copied it there, then move it from `certs/server/`. `setup.sh` refuses to run when `ca.crt` is there without `ca.key`.
-3. **Get the new version.** `git status` lists the files you edited, `docker-compose.yml` included. Copy them to another folder, then `git checkout -- . && git pull`. Repeat your changes in the new files; secrets you had written into a compose file go into `.env`. `config/server.yaml` replaces `server-prod.yaml` and `server-dev.yaml`. `docker-compose.prod.yml` and `docker-compose.override.yml` are gone, no extra file is needed.
-4. **Check `.env`.** Look for `$(openssl`, `ChangeMe`, `devpassword` and short or empty values. Older instructions could leave the text of a command as the secret. Treat such an install as open to strangers: replace the values and change all user passwords.
+2. Stop the installation as in step 1 of [Backup](#backup). In the new checkout load both keys into `BLAZELOG_DB_KEY` and `BLAZELOG_BACKUP_KEY`, `export` them, define `offline_db` from [Commands for the Docker installation](#commands-for-the-docker-installation), and convert:
 
-   | Variable | What to do, and the effect |
-   |----------|----------------------------|
-   | `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET` | Delete a bad line, step 5 makes a new value. Everybody signs in again |
-   | `CLICKHOUSE_PASSWORD` | Delete a bad line. No other effect, server and database both read it from `.env` |
-   | `BLAZELOG_DB_KEY` | Delete a bad line. No other effect in this version |
-   | `BLAZELOG_MASTER_KEY` | Delete a bad line. Stored SSH credentials can't be read any more; this version does not use them |
-   | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` | Delete the line, it is not used once `admin` exists, even if step 5 writes a new one. The account keeps its password: change it in step 6 |
+```sh
+offline_db convert --db /data/blazelog.db --backup-dir /maintenance/cold-v1 --work-dir /maintenance/work --key-id v1
+offline_db verify --db /data/blazelog.db
+```
 
-5. **Run `./setup.sh`** with the names your clients and agents use. It adds the missing secrets and certificates and keeps the existing ones. An old server certificate usually lacks the name `server`, which the agent on this machine connects to: if you use that agent, delete `certs/server/server.crt` and `server.key` first. The new ones come from the same CA.
-6. **Start**: `docker compose up -d --build --wait`. Compose may warn that the volumes were created for another project; they are the right ones. If `admin` still had a password from the old instructions, change it: `docker compose exec server /blazelog user passwd --username admin`.
-7. **Change every client** of the API from `http://` to `https://` and let it trust the certificate, see [Certificates](#certificates).
-8. **Give every agent** a certificate and a key, see [Agents on other machines](#agents-on-other-machines). An agent without `server.tls` settings no longer starts.
+Expect the same `logical_digest` twice and the number of your stored SSH connections as `ssh_creds_ok`. If the command was interrupted, see [Interrupted operation](#interrupted-operation).
+
+3. Make the full backup, step 2 of [Backup](#backup), then check and start the new version:
+
+```sh
+./setup.sh --update
+docker compose up -d --wait server
+docker compose exec -T server /blazelog-server health -c /etc/blazelog/server.yaml
+```
+
+Expect `Existing installation verified.` and `healthy`. Log in, then resume the agents.
+
+To go back before new data was accepted, stop everything and restore the old file into a clean directory. Then put it back into the volume, keep the encrypted one aside, and start the old checkout with `docker compose up -d --wait server`:
+
+```sh
+docker compose --profile agent down
+offline_db rollback --db /data/blazelog.db --backup-dir /maintenance/cold-v1 --target-dir /maintenance/previous-plain
+project=$(docker compose config --format json | jq -r .name)
+docker run --rm --network none -v "$project-data:/data" -v "$MAINTENANCE:/maintenance" alpine:3.25 sh -euc '
+  mkdir /maintenance/encrypted
+  mv /data/blazelog.db* /maintenance/encrypted/
+  cp /maintenance/previous-plain/blazelog.db /data/
+  chown 65532:65532 /data/blazelog.db'
+```
+
+A refusal that names newer writes means that the new version already stored something: keep it running, or accept the loss as described under [Roll back](#roll-back-before-accepting-writes).
+
+### Upgrading an existing installation
+
+Preserve the matching environment, certificates, private keys, configuration and both volumes. Check both volumes in isolation before switching. Keep the same master key. Replace any exposed signing secrets separately and require new logins. Update clients to use HTTPS and install the matching CA on each agent.
 
 Also changed:
 
@@ -295,7 +499,7 @@ Also changed:
 
 ## Development
 
-Needs the Go version in `go.mod` and a C compiler. Everything here runs in the root of the repository and without encryption, on `127.0.0.1` only.
+Needs the Go version in `go.mod`, a C compiler and the OpenSSL 3 development files (`libssl-dev` on Debian and Ubuntu, `brew install openssl@3` on macOS). Everything here runs in the root of the repository with encrypted SQLite and local HTTP on `127.0.0.1` only.
 
 ```sh
 make build
@@ -312,8 +516,10 @@ docker run -d --name blazelog-dev-clickhouse -p 127.0.0.1:9000:9000 \
   -e CLICKHOUSE_DB=blazelog -e CLICKHOUSE_USER=blazelog -e CLICKHOUSE_PASSWORD \
   clickhouse/clickhouse-server:24.3
 
-./scripts/blazelog-start.sh
+./scripts/blazelog-start.sh --install
 ```
+
+On later starts use `./scripts/blazelog-start.sh --update` with the existing database and secrets.
 
 Open <http://localhost:8080> and sign in as `admin` with `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD` from `.env.local`. The agent reads `logs/dev-access.log`:
 
@@ -367,9 +573,11 @@ Needs your own ClickHouse 24.3 with a database and user `blazelog`, reachable fr
 1. `make build`, then `make install-systemd`: copies the programs, the units, `configs/server.yaml` and `configs/agent.yaml`. Configs that are already in `/etc/blazelog/` are kept.
 2. Secrets: copy `deployments/docker/config/server.env.example` to `/etc/blazelog/server.env`, mode 600. Fill in results, not commands: systemd does not run them.
 3. Certificates: make `ca.crt`, `server.*` and `web.*` as in the [mTLS guide](guides/mtls.md) and put them in `/etc/blazelog/certs/`, the keys readable for the user `blazelog` only.
-4. Start:
+4. Initialize the encrypted database once (on a fresh install) and start:
 
    ```sh
+   sudo sh -c 'set -a; . /etc/blazelog/server.env; cd /var/lib/blazelog
+     runuser -u blazelog -- blazelog-server init-db -c /etc/blazelog/server.yaml'
    sudo systemctl enable --now blazelog-server
    sudo journalctl -u blazelog-server -f
    ```

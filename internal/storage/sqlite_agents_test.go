@@ -109,6 +109,13 @@ func TestMigrate_AddsAgentsToADatabaseWithData(t *testing.T) {
 	migrations = all[:3]
 
 	path := filepath.Join(t.TempDir(), "old.db")
+	initOld := func() *SQLiteStorage {
+		store := NewSQLiteStorage(path, []byte("master"), []byte("key"))
+		if err := store.Init(); err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
 	open := func() *SQLiteStorage {
 		store := NewSQLiteStorage(path, []byte("master"), []byte("key"))
 		if err := store.Open(); err != nil {
@@ -120,7 +127,7 @@ func TestMigrate_AddsAgentsToADatabaseWithData(t *testing.T) {
 		return store
 	}
 	ctx := context.Background()
-	old := open()
+	old := initOld()
 	addProjects(t, old, "a", "b")
 	user := models.NewUser("anna", "anna@example.com", models.RoleViewer)
 	user.ID = "u"

@@ -338,13 +338,8 @@ func validateCreateFlags() error {
 	return nil
 }
 
-// openDatabase opens the SQLite database.
+// openDatabase opens an existing encrypted SQLite database through the shared storage path.
 func openDatabase(path string) (*storage.SQLiteStorage, error) {
-	// Check if file exists
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return nil, fmt.Errorf("database file not found: %s", path)
-	}
-
 	dbKey := os.Getenv("BLAZELOG_DB_KEY")
 	if dbKey == "" {
 		return nil, fmt.Errorf("BLAZELOG_DB_KEY environment variable is required")
@@ -356,7 +351,7 @@ func openDatabase(path string) (*storage.SQLiteStorage, error) {
 		return nil, fmt.Errorf("open database at %s: %w", path, err)
 	}
 	if err := store.Migrate(); err != nil {
-		store.Close()
+		_ = store.Close()
 		return nil, fmt.Errorf("migrate database at %s: %w", path, err)
 	}
 

@@ -212,6 +212,20 @@ clickhouse:
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		return err
 	}
+	dbPath := filepath.Join(s.dir, "server.db")
+	dbExists := false
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm", dbPath + "-journal"} {
+		if _, err := os.Stat(p); err == nil {
+			dbExists = true
+			break
+		}
+	}
+	if !dbExists {
+		initCmd := exec.Command(filepath.Join(binDir, "server"), "init-db", "-c", path)
+		if out, err := initCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("init-db: %w: %s", err, out)
+		}
+	}
 	var err error
 	s.proc, err = startProcess(s.dir, filepath.Join(binDir, "server"), s.logPath(), "-c", path, "-a", s.grpc)
 	return err

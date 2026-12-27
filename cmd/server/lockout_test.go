@@ -28,13 +28,10 @@ func TestConfiguredLockoutDurationReachesWebLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := storage.NewSQLiteStorage(filepath.Join(t.TempDir(), "server.db"), nil, []byte(goodKey))
-	if err := store.Open(); err != nil {
+	if err := store.Init(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
 	srv, err := initAPIServer(cfg, store, nil)
 	if err != nil {
 		t.Fatal(err)

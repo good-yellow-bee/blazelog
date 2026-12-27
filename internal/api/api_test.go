@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,24 +20,13 @@ import (
 func testServer(t *testing.T) (*Server, storage.Storage, func()) {
 	t.Helper()
 
-	// Create temp DB
-	tmpFile, err := os.CreateTemp("", "blazelog-test-*.db")
-	if err != nil {
-		t.Fatalf("create temp file: %v", err)
-	}
-	tmpFile.Close()
+	dbPath := filepath.Join(t.TempDir(), "blazelog-test.db")
 
 	masterKey := []byte("test-master-key-32-bytes-long!!")
 	dbKey := []byte("test-db-key-32-bytes-long!!!!!")
-	store := storage.NewSQLiteStorage(tmpFile.Name(), masterKey, dbKey)
-	if err := store.Open(); err != nil {
-		os.Remove(tmpFile.Name())
-		t.Fatalf("open storage: %v", err)
-	}
-	if err := store.Migrate(); err != nil {
-		store.Close()
-		os.Remove(tmpFile.Name())
-		t.Fatalf("migrate storage: %v", err)
+	store := storage.NewSQLiteStorage(dbPath, masterKey, dbKey)
+	if err := store.Init(); err != nil {
+		t.Fatalf("init storage: %v", err)
 	}
 
 	cfg := &Config{
@@ -55,13 +44,11 @@ func testServer(t *testing.T) (*Server, storage.Storage, func()) {
 	srv, err := New(cfg, store, nil) // nil logStorage - ClickHouse not used in tests
 	if err != nil {
 		store.Close()
-		os.Remove(tmpFile.Name())
 		t.Fatalf("create server: %v", err)
 	}
 
 	cleanup := func() {
 		store.Close()
-		os.Remove(tmpFile.Name())
 	}
 
 	return srv, store, cleanup

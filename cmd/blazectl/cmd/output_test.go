@@ -23,13 +23,10 @@ func agentStore(t *testing.T) (*storage.SQLiteStorage, func(stdin string, args .
 	t.Setenv("BLAZELOG_DB_KEY", "test-db-key")
 	path := filepath.Join(t.TempDir(), "test.db")
 	store := storage.NewSQLiteStorage(path, nil, []byte("test-db-key"))
-	if err := store.Open(); err != nil {
+	if err := store.Init(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
 	if err := store.Projects().Create(context.Background(), models.NewProject("shop", "")); err != nil {
 		t.Fatal(err)
 	}

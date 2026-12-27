@@ -30,13 +30,10 @@ type loginServer struct {
 func newLoginServer(t *testing.T, secure bool, threshold int, duration time.Duration) loginServer {
 	t.Helper()
 	store := storage.NewSQLiteStorage(filepath.Join(t.TempDir(), "login.db"), []byte("master-key-32-bytes-long-test!!!"), []byte("database-key-32-bytes-long-test!"))
-	if err := store.Open(); err != nil {
+	if err := store.Init(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(loginPassword), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)

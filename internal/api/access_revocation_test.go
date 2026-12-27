@@ -34,13 +34,10 @@ func newRevocationFixture(t *testing.T) *revocationFixture {
 		[]byte("test-master-key-32-bytes-long!!"),
 		[]byte("test-db-key-32-bytes-long!!!!!"),
 	)
-	if err := store.Open(); err != nil {
-		t.Fatalf("open storage: %v", err)
+	if err := store.Init(); err != nil {
+		t.Fatalf("init storage: %v", err)
 	}
 	t.Cleanup(func() { store.Close() })
-	if err := store.Migrate(); err != nil {
-		t.Fatalf("migrate storage: %v", err)
-	}
 
 	now := time.Now().UTC()
 	ctx := context.Background()

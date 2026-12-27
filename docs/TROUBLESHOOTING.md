@@ -3,6 +3,7 @@
 Commands run in `deployments/docker`, unless noted. Problems of the first installation are in [First Run](guides/first-run.md#if-something-goes-wrong).
 
 - [Where to look first](#where-to-look-first)
+- [`setup.sh` stops](#setupsh-stops)
 - [The server does not start](#the-server-does-not-start)
 - [Agents](#agents)
 - [Entries are missing or wrong](#entries-are-missing-or-wrong)
@@ -25,6 +26,16 @@ Without Docker: `journalctl -u blazelog-server` and `journalctl -u blazelog-agen
 
 ---
 
+## `setup.sh` stops
+
+| Message | What to do |
+|---------|------------|
+| `Expected existing ClickHouse tables` or `Expected an existing database`, and the server **has run** before | The project name or the volumes are not the ones of your installation. Check `COMPOSE_PROJECT_NAME` and `docker volume ls`; do not start the server |
+| The same, on a new machine where the server **has never run** | Setup finished but nothing was started: run `docker compose up -d --wait`. If setup itself stopped half way and there is no database yet, remove `certs/` and run `./setup.sh --install` again |
+| `This shell has another BLAZELOG_DB_KEY than .env` | Run the `unset` command from the message, or open a new shell |
+
+---
+
 ## The server does not start
 
 The last line of its log says why.
@@ -35,6 +46,8 @@ The last line of its log says why.
 | `server.tls.enabled must be true unless ...`, `server.http_tls.enabled must be true unless ...` | Set up [certificates](DEPLOYMENT.md#certificates), or see [Trial without encryption](DEPLOYMENT.md#trial-without-encryption) |
 | `parse config` | The YAML is not valid; the message has the line |
 | `validate config` | A setting is missing or wrong; the message names it |
+| `unencrypted SQLite database detected` | The server opens encrypted databases only and left the file unchanged. [Convert it once](DEPLOYMENT.md#upgrading-a-plain-database) |
+| `database maintenance operation is in progress` | A conversion or key change was interrupted, see [Interrupted operation](DEPLOYMENT.md#interrupted-operation) |
 | `ping clickhouse` | ClickHouse does not run, or address, user or password are wrong |
 | `address already in use`, or `port is already allocated` from Docker | Another program uses the port. Change it in [`.env`](DEPLOYMENT.md#settings-and-data) or, without Docker, in `server.yaml` |
 | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD environment variable is required` | Set it for the first start |

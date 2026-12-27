@@ -4,30 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
-	"strings"
-	"unicode"
+
+	"github.com/good-yellow-bee/blazelog/internal/security"
 )
 
 const (
-	minKeyLength       = 32
+	minKeyLength       = security.MinKeyLength
 	minPasswordLength  = 16
 	minBootstrapLength = 12
-	minDistinctChars   = 8
 
-	makeKeyHint      = "make one with: openssl rand -base64 32"
+	makeKeyHint      = security.MakeKeyHint
 	makePasswordHint = "make one with: openssl rand -base64 24"
 )
-
-// placeholderMarkers are parts of sample values, compared without case and punctuation.
-var placeholderMarkers = []string{
-	"changeme", "changethis", "replaceme", "replacewith", "placeholder", "example",
-	"yourmaster", "yourdb", "yourjwt", "yourcsrf", "yoursecret", "yourpassword", "yourkey",
-	"generatedkey", "pleasechange", "supersecret", "secretkey", "devpassword", "strongpassword", "12345678",
-}
-
-// unexpandedPattern finds shell text that was stored instead of its result.
-var unexpandedPattern = regexp.MustCompile("\\$\\(|\\$\\{|`|openssl rand|^\\$+[A-Za-z_][A-Za-z0-9_]*$")
 
 // checkSecrets reports every secret that is missing or unusable. Values never appear in the message.
 func checkSecrets(cfg *Config) error {
@@ -70,46 +58,7 @@ func checkSecrets(cfg *Config) error {
 
 // secretProblem says what is wrong with a secret, or returns "" for a usable one.
 func secretProblem(value string, minLength int) string {
-	trimmed := strings.TrimSpace(value)
-	switch {
-	case trimmed == "":
-		return "is not set"
-	case unexpandedPattern.MatchString(trimmed):
-		return "holds a shell command or variable name instead of its result"
-	case isPlaceholder(trimmed):
-		return "is a sample value"
-	case len(trimmed) < minLength:
-		return fmt.Sprintf("is too short (%d characters, at least %d needed)", len(trimmed), minLength)
-	case distinctChars(trimmed) < minDistinctChars:
-		return "is not random (it repeats a few characters)"
-	}
-	return ""
-}
-
-func isPlaceholder(value string) bool {
-	if strings.HasPrefix(value, "<") && strings.HasSuffix(value, ">") {
-		return true
-	}
-	plain := strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return unicode.ToLower(r)
-		}
-		return -1
-	}, value)
-	for _, marker := range placeholderMarkers {
-		if strings.Contains(plain, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func distinctChars(value string) int {
-	seen := make(map[rune]struct{})
-	for _, r := range value {
-		seen[r] = struct{}{}
-	}
-	return len(seen)
+	return security.SecretProblem(value, minLength)
 }
 
 func webUIEnabled() bool {

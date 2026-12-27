@@ -27,15 +27,9 @@ func setupTestDB(t *testing.T) (*SQLiteStorage, func()) {
 	dbKey := []byte("test-db-key-32-bytes-long!!!!!")
 
 	store := NewSQLiteStorage(dbPath, masterKey, dbKey)
-	if err := store.Open(); err != nil {
+	if err := store.Init(); err != nil {
 		os.RemoveAll(tmpDir)
-		t.Fatalf("open database: %v", err)
-	}
-
-	if err := store.Migrate(); err != nil {
-		store.Close()
-		os.RemoveAll(tmpDir)
-		t.Fatalf("migrate database: %v", err)
+		t.Fatalf("init database: %v", err)
 	}
 
 	cleanup := func() {

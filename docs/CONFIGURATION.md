@@ -56,7 +56,7 @@ metrics:
   enabled: true
   address: ":9090"  # plain HTTP without login: limit it to this machine with "127.0.0.1:9090"
 
-# SQLite file with users, projects and agents. It is not encrypted, see SECURITY.md
+# Encrypted SQLite database (SQLCipher 4) with users, projects and agents, see SECURITY.md
 database:
   path: "./data/blazelog.db"
 

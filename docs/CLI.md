@@ -12,15 +12,29 @@
 
 ## Commands that need the database
 
-`user`, `project` and `agent` work directly on the server's database file, so run them on the server's machine. The server creates the file at its first start.
+`db`, `user`, `project` and `agent` work directly on the server's encrypted database file, so run them on the server's machine. A normal server start never creates a database file; initialize a new database explicitly first with `blazelog db init` or `blazelog-server init-db`.
 
-- `BLAZELOG_DB_KEY` must be set, to the same value as for the server.
+- `BLAZELOG_DB_KEY` must be set, to the exact same value as for the server.
 - `--db <path>` or `BLAZELOG_DB_PATH` names the file. Default: `/data/blazelog.db`, the path in the server image. A server started without Docker uses `./data/blazelog.db` unless its configuration says otherwise.
 
 ```bash
 export BLAZELOG_DB_PATH=./data/blazelog.db
+blazelog db init
 blazelog user list
 ```
+
+`db init` creates and initializes a new encrypted SQLite database into an empty location and refuses to overwrite an existing file or orphaned sidecar (`-wal`, `-shm`, `-journal`).
+
+Offline maintenance commands (also available as `blazelog-server db ...` using `database.path` from `-c <config>`):
+
+- `blazelog db convert --db <path> --backup-dir <dir>` — converts a stopped unencrypted SQLite database to encrypted SQLCipher 4 format offline using `BLAZELOG_DB_KEY` and an independent `BLAZELOG_BACKUP_KEY` for the verified cold backup (or `--unencrypted-backup` only when `--backup-dir` is on an independently encrypted volume). Never runs automatically on server startup; leaves an already-encrypted valid database or unknown file untouched.
+- `blazelog db rotate-key --db <path> --backup-dir <dir>` — rotates the database encryption key offline from `BLAZELOG_OLD_DB_KEY` to `BLAZELOG_DB_KEY` using the same durable procedure.
+- `blazelog db resume --db <path>` — explicitly resumes an interrupted `convert` or `rotate-key` operation after checking the files on disk independently of the operation record. Normal server and CLI opens refuse while an operation marker exists.
+- `blazelog db abort --db <path>` — safely clears an operation interrupted before the atomic swap, after verifying the original database is intact. Never deletes `--backup-dir`.
+- `blazelog db rollback --backup-dir <dir> --target-dir <clean-dir> (--db <path> | --accept-data-loss)` — restores the verified previous generation into a new, empty directory and verifies readability before switching. Requires `--db` with `BLAZELOG_DB_KEY` to confirm no new writes occurred, or explicit `--accept-data-loss`.
+- `blazelog db verify --db <path>` — performs a read-only SQLCipher 4, integrity, schema, foreign key, and SSH credential verification without modifying the database.
+
+Offline in-place conversion, key rotation, resume, abort, and rollback require POSIX atomic `rename` and directory `fsync` (Linux/macOS) and are refused on Windows; all CLI read/write commands (`db init`, `db verify`, `user`, `project`, `agent`, `ssh`) work on every supported platform.
 
 ## Users
 
@@ -170,9 +184,12 @@ blazelog cert agent --ca-dir ca --name agent1 --out agent
 ## Server
 
 ```bash
+blazelog-server init-db -c server.yaml
 blazelog-server -c server.yaml
 blazelog-server health -c server.yaml
 ```
+
+`init-db` explicitly initializes a new encrypted database at `database.path` using `BLAZELOG_DB_KEY` and refuses to overwrite an existing file. Normal startup opens only an existing encrypted database.
 
 | Flag | Meaning |
 |------|---------|

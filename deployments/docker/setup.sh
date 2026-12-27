@@ -2,12 +2,12 @@
 # Prepare the Docker install: random secrets in .env, certificates in certs/.
 # Existing secrets and certificates are kept, so it is safe to run again.
 #
-# Usage: ./setup.sh [name or IP address of this server ...]
+# Usage: ./setup.sh [--install|--update|--restore] [name or IP address of this server ...]
 #        ./setup.sh --agent <name>    certificate for one more agent, in certs/<name>/
 #        ./setup.sh --agent-key <name> <project>    key for an agent, in certs/<name>/ (server must run)
 
 set -euo pipefail
-cd "$(dirname "$0")"
+cd -P "$(dirname "$0")"
 
 # Run the blazelog command line tool from the server image, with certs/ mounted.
 in_server_image() {
@@ -72,41 +72,166 @@ if [ "${1:-}" = "--agent-key" ]; then
     exit 0
 fi
 
+mode=auto
+case "${1:-}" in
+    --install|--update|--restore) mode=${1#--}; shift ;;
+esac
 for host in "$@"; do
-    if [[ ! "$host" =~ ^[A-Za-z0-9:][A-Za-z0-9.:-]*$ ]] || [[ "$host" == *://* ]]; then
-        echo "not a host name or IP address: $host" >&2
-        exit 1
-    fi
+    [[ "$host" =~ ^[A-Za-z0-9:][A-Za-z0-9.:-]*$ ]] || { echo "Invalid host" >&2; exit 1; }
 done
 
-if [ ! -f certs/ca/ca.key ]; then
-    for file in certs/ca/ca.crt certs/server/ca.crt; do
-        if [ -f "$file" ]; then
-            echo "$file exists, but certs/ca/ca.key is missing: a new CA would lock out every agent." >&2
-            echo "Put ca.crt and ca.key of your CA in certs/ca/, or delete certs/ to start with a new CA." >&2
-            exit 1
+env_file=
+# Let Compose read .env, so quotes, "export" and repeated lines count as they do for the server.
+compose_value() { # name, operator and word of the substitution
+    printf 'services: {x: {image: x, command: ["${%s%s}"]}}' "$1" "${2--}" | docker compose ${env_file:+--env-file "$env_file"} -f - --project-directory . config
+}
+has_secret() { # name; does .env give it a value that is not empty?
+    local answer
+    answer=$(unset "$1"; compose_value "$1" ':+set') || exit 1
+    [[ "$answer" = *"- set"* ]]
+}
+check_shell_secrets() {
+    local secret in_shell in_file
+    for secret in BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD; do
+        [ -n "${!secret+x}" ] || continue
+        in_shell=$(compose_value "$secret")
+        in_file=$(unset "$secret"; compose_value "$secret")
+        if [ "$in_shell" != "$in_file" ]; then
+            echo "This shell has another $secret than .env, and Compose would use it. Run: unset $secret" >&2; exit 1
         fi
     done
-fi
+}
+check_shell_secrets
+find config/server.yaml config/agent.yaml ! -perm -004 -exec chmod 644 {} + # read by the users of the images
 
-# 1. Secrets
-# No CA yet: most likely a first install, also when .env was written by hand.
-first_install=false
-[ -f certs/ca/ca.key ] || first_install=true
+# Resolve the same project and YAML as the server before writing secrets.
+prepare() (
+    if [ "$mode" != restore ]; then
+        export BLAZELOG_MASTER_KEY=unused BLAZELOG_DB_KEY=unused BLAZELOG_JWT_SECRET=unused CLICKHOUSE_PASSWORD=unused
+    fi
+    docker compose "$@"
+)
+if [ "$mode" = restore ]; then
+    separator=${COMPOSE_PATH_SEPARATOR:-:}
+    if [ -z "${COMPOSE_FILE:-}" ]; then
+        COMPOSE_FILE=docker-compose.yml
+        if [ -f docker-compose.override.yml ]; then COMPOSE_FILE="$COMPOSE_FILE${separator}docker-compose.override.yml"; fi
+    fi
+    export COMPOSE_FILE="$COMPOSE_FILE${separator}restore-check.yml"
+fi
+project=$(prepare config --format json | jq -er --arg mode "$mode" --arg root "$(pwd -P)" '
+    def isolated:
+        .network_mode == null and (.ports | length) == 0 and
+        (.volumes_from | length) == 0 and (.privileged != true);
+    def mounted($source; $target):
+        any(.volumes[]; .type == "volume" and .source == $source and .target == $target and .volume.subpath == null);
+    def recovery:
+        .networks.blazelog.name == .name and .networks.database.name == (.name + "-database") and
+        all(.networks.blazelog,.networks.database; .internal == true and .external != true) and
+        .volumes["clickhouse-logs"].name == (.name + "-clickhouse-logs") and
+        all(.volumes.data,.volumes["clickhouse-data"],.volumes["clickhouse-logs"];
+            .external != true and (.driver // "local") == "local" and (.driver_opts | length) == 0) and
+        (.services.server | isolated and ((.depends_on // {} | keys) - ["clickhouse"] | length) == 0 and (.networks | keys) == ["blazelog","database"] and
+            (.volumes | length) == 3 and mounted("data";"/data") and
+            any(.volumes[]; .type == "bind" and .read_only == true and
+                .target == "/etc/blazelog/certs" and .source == ($root + "/certs/server")) and
+            any(.volumes[]; .type == "bind" and .read_only == true and
+                .target == "/etc/blazelog/server.yaml" and .source == ($root + "/config/server.yaml"))) and
+        (.services.clickhouse | isolated and (.depends_on | length) == 0 and (.networks | keys) == ["database"] and
+            (.volumes | length) == 2 and mounted("clickhouse-data";"/var/lib/clickhouse") and
+            mounted("clickhouse-logs";"/var/log/clickhouse-server"));
+    select($mode != "restore" or recovery) |
+    select(.volumes.data.name == (.name + "-data") and
+           .volumes["clickhouse-data"].name == (.name + "-clickhouse-data")) | .name') || {
+    echo "Check the standard Compose volumes and recovery network isolation" >&2; exit 1
+}
+[[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "Cannot resolve Compose project" >&2; exit 1; }
+if [ "$mode" != restore ]; then prepare build server; fi
+db=$(prepare run --rm --no-deps -T -v /data -v /etc/blazelog/certs server db-path -c /etc/blazelog/server.yaml)
+[[ "$db" =~ ^/data/[^/[:cntrl:]]+$ && "$db" != /data/. && "$db" != /data/.. ]] || {
+    echo "Expected database.path directly under /data" >&2; exit 1
+}
+
+existing=false
+db_exists=false
+logs_exist=false
+for vol in "$project-data" "$project-clickhouse-data"; do
+    if result=$(docker volume inspect "$vol" 2>&1); then
+        mount=/data
+        if [ "$vol" = "$project-clickhouse-data" ]; then mount=/var/lib/clickhouse; fi
+        probe=$(docker run --rm --name "$project-probe-$$" --network none --memory 128m -e "DB_PATH=$db" -v "$vol:$mount:ro" -e "MOUNT=$mount" alpine:3.25 sh -euc '
+            if [ "$MOUNT" = /var/lib/clickhouse ] && [ -d "$MOUNT/store" ]; then
+                for file in "$MOUNT/metadata/blazelog.sql" "$MOUNT/metadata/blazelog/logs.sql"; do
+                    if [ ! -f "$file" ] || [ ! -s "$file" ]; then echo occupied; exit 0; fi
+                done
+                echo clickhouse; exit 0
+            fi
+            if [ -f "$DB_PATH" ] && [ ! -L "$DB_PATH" ]; then echo exists
+            elif entries=$(find "$MOUNT" -mindepth 1 ! -path "$DB_PATH.dblock" -print -quit); then # a failed init-db leaves only its lock
+                if [ -n "$entries" ]; then echo occupied; else echo empty; fi
+            else exit 1; fi')
+        case "$probe" in
+            exists) existing=true; if [ "$vol" = "$project-data" ]; then db_exists=true; fi ;;
+            clickhouse) existing=true; logs_exist=true ;;
+            occupied) existing=true ;;
+            empty) ;;
+            *) echo "Cannot inspect $vol" >&2; exit 1 ;;
+        esac
+    elif ! grep -qi 'no such volume' <<<"$result"; then
+        echo "Cannot inspect $vol" >&2; exit 1
+    fi
+done
+if [ -d certs ]; then
+    cert_files=$(find certs ! -type d -print -quit)
+    if [ -n "$cert_files" ]; then existing=true; fi
+fi
+if [ "$mode" = auto ]; then
+    if $existing; then mode=update; else mode=install; fi
+fi
+if [ "$mode" != install ]; then
+    [ $# = 0 ] || echo "Existing certificates are kept, names and addresses are ignored: $*" >&2
+    for secret in BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD; do
+        if [ $secret = BLAZELOG_CSRF_SECRET ] && grep -Eq "^(export )?BLAZELOG_WEB_UI_ENABLED=[\"']?false" .env; then continue; fi
+        if ! has_secret "$secret"; then
+            echo "$secret is missing. Restore the matching secret from your password manager." >&2; exit 1
+        fi
+    done
+    if ! $logs_exist || ! $db_exists; then
+        $logs_exist || echo "Expected existing ClickHouse tables in $project-clickhouse-data" >&2
+        $db_exists || echo "Expected an existing database at $db in $project-data" >&2
+        echo "If this server has never run, see docs/TROUBLESHOOTING.md. Otherwise check the project name and the volumes." >&2
+        exit 1
+    fi
+    in_server_image '
+        for file in ca/ca server/server server/web agent/agent; do
+            test -s "$file.key" && test -s "$file.crt" || { echo "certs/$file.key or .crt is missing" >&2; exit 1; }
+            chmod 600 "$file.key"
+        done
+        test -s server/ca.crt && test -s agent/ca.crt || { echo "certs/server/ca.crt or certs/agent/ca.crt is missing" >&2; exit 1; }
+        chown 65532 server/*.key
+        chown 1000 agent/*.key
+        if [ -f agent/blazelog-key ]; then
+            chmod 600 agent/blazelog-key
+            chown 1000 agent/blazelog-key
+        fi'
+    docker compose run --rm --no-deps -T server db verify --allow-existing-fk-orphans -c /etc/blazelog/server.yaml
+    echo "Existing installation verified."
+    exit 0
+fi
+if $existing; then echo "Use --update or --restore with existing data" >&2; exit 1; fi
+
 umask 077
-new_env=true
 env_file=$(mktemp .env.XXXXXX) # replaces .env only when it is complete
 trap 'rm -f "$env_file"' EXIT
 echo "# Secrets of this BlazeLog install. Keep a safe copy, never commit this file." > "$env_file"
 if [ -f .env ]; then
-    new_env=false
     cat .env > "$env_file"
     [ -z "$(tail -c 1 .env)" ] || echo >> "$env_file"
 fi
 
 add_secret() { # name, bytes
     local value
-    if ! grep -Eq "^(export )?$1=[\"']?[^\"']" "$env_file"; then
+    if ! has_secret "$1"; then
         value=$(openssl rand -base64 "$2")
         echo "$1=$value" >> "$env_file"
         echo ".env: added $1"
@@ -117,21 +242,16 @@ add_secret BLAZELOG_DB_KEY 32
 add_secret BLAZELOG_JWT_SECRET 32
 add_secret BLAZELOG_CSRF_SECRET 32
 add_secret CLICKHOUSE_PASSWORD 24
-if $new_env || $first_install; then
-    add_secret BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD 24
-fi
+add_secret BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD 24
+check_shell_secrets # the new database must get the key that .env holds
 mv "$env_file" .env
+env_file=
 
 # 2. Certificates
 umask 022
 mkdir -p certs/server certs/agent logs
 touch logs/access.log
-chmod 644 config/server.yaml config/agent.yaml # read by the users of the images
 HOSTS=$(IFS=,; echo "$*")
-if [ -f certs/server/server.key ]; then
-    echo "certs/server: kept (to issue new certificates, delete server.* and web.* there and run this again)"
-fi
-docker compose build server
 in_server_image '
     issue() { # kind, folder, name, further options
         kind=$1 folder=$2 name=$3
@@ -148,8 +268,8 @@ in_server_image '
     chown 1000 agent/*.key   # user of the agent image
     [ ! -f agent/blazelog-key ] || chown 1000 agent/blazelog-key'
 
-echo
+# 3. Database initialization (runs as default nonroot user 65532 so DB file has right owner)
+docker compose run --rm --no-deps -T server init-db -c /etc/blazelog/server.yaml
+
 echo "Ready. Next: docker compose up -d --build --wait"
-if $new_env || $first_install; then
-    echo "On a new database, sign in as admin with BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD from .env"
-fi
+echo "On a new database, sign in as admin with BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD from .env"

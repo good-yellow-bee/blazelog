@@ -41,7 +41,7 @@ Then open <https://localhost:8080>. [First Run](docs/guides/first-run.md) explai
 
 ## Command Line Tool
 
-`make build` needs the Go version in `go.mod` and a C compiler. It creates `build/blazelog` (the command line tool), `build/blazelog-server` and `build/blazelog-agent`.
+`make build` needs the Go version in `go.mod`, a C compiler and the OpenSSL 3 development files (`libssl-dev`, or `openssl@3` from Homebrew). It creates `build/blazelog` (the command line tool), `build/blazelog-server` and `build/blazelog-agent`.
 
 These commands need no server:
 

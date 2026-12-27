@@ -43,13 +43,10 @@ func storeWithProject(t *testing.T) (*storage.SQLiteStorage, *models.Project) {
 	t.Helper()
 	store := storage.NewSQLiteStorage(filepath.Join(t.TempDir(), "p.db"),
 		[]byte("test-master-key-32-bytes-long!!"), []byte("test-db-key-32-bytes-long!!!!!"))
-	if err := store.Open(); err != nil {
+	if err := store.Init(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	if err := store.Migrate(); err != nil {
-		t.Fatal(err)
-	}
 	project := models.NewProject("first", "old")
 	project.ID = "p1"
 	if err := store.Projects().Create(context.Background(), project); err != nil {

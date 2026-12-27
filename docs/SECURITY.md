@@ -100,15 +100,21 @@ Add every operator and viewer to the projects they should see, under Settings, P
 
 | Data | Protection |
 |------|------------|
-| Passwords | bcrypt hash |
-| Refresh tokens, agent keys | Hash |
-| SSH credentials saved by an earlier version | AES-256-GCM with `BLAZELOG_MASTER_KEY`; without that key they can't be read |
-| Rest of the SQLite database (user names, emails, projects) | Not encrypted by BlazeLog |
+| SQLite database and active WAL (accounts, emails, roles, projects, memberships, alerts, tokens, agents) | Encrypted with SQLCipher 4 (AES-256-CBC with HMAC-SHA512 via OpenSSL 3) using `BLAZELOG_DB_KEY`; temporary tables stay in memory |
+| Passwords | bcrypt hash inside the encrypted SQLite database |
+| Refresh tokens, agent keys | Hash inside the encrypted SQLite database |
+| SSH credentials | AES-256-GCM with `BLAZELOG_MASTER_KEY` inside the encrypted SQLite database; without `BLAZELOG_MASTER_KEY` they can't be read |
 | Logs in ClickHouse, the agent's disk buffer | Not encrypted by BlazeLog |
 
-`BLAZELOG_DB_KEY` must be set, but does not encrypt the database file in this version.
+Keep separate, versioned copies of `BLAZELOG_DB_KEY`, `BLAZELOG_MASTER_KEY` and `BLAZELOG_BACKUP_KEY` in a password manager. Store encrypted archives elsewhere. Keep the matching versions for every retained generation, including TLS private keys and agent keys. The installation archive contains public certificates only.
 
-So protect the files on the server:
+- Losing the database key makes that generation unreadable. Recover a matching key or a verified older generation with all of its keys. An older copy omits later changes.
+- Losing the archive key prevents authentication and decryption of that backup. A database key alone cannot open the archive.
+- Losing the master key makes stored SSH credentials unreadable. Database key rotation leaves the master key unchanged. Changing it needs a separate migration and verification of every encrypted record.
+
+For a [database key change](DEPLOYMENT.md#change-the-database-key), stop all writers, keep the old key, rotate offline, verify the result and change the service environment before restart. To change the archive key, create and test a new full backup under the new version. Keep older keys until the last dependent copy expires.
+
+Protect the host files as well:
 
 - Keep the data on an encrypted disk.
 - Let only the BlazeLog user read the SQLite database, its `-wal` and `-shm` files and the folder they are in.
@@ -135,9 +141,7 @@ So protect the files on the server:
 | Agent key | [Renew it](DEPLOYMENT.md#agents); the old one stops working at once |
 | A user's password | Set a new one |
 | `BLAZELOG_JWT_SECRET`, `BLAZELOG_CSRF_SECRET` | Replace the value and restart the server |
-| The server or `.env` | Take the server off the network and keep a copy of its logs. Then replace all secrets, the CA and all certificates, renew all agent keys and set new passwords for all users |
-
-With a new `BLAZELOG_MASTER_KEY`, SSH credentials saved by an earlier version can't be read any more.
+| The server or `.env` | Take the server off the network and keep a copy of its logs. Then rotate keys as described above, replace signing secrets, the CA and certificates, renew agent keys and set new passwords for all users |
 
 ### Reporting a vulnerability
 

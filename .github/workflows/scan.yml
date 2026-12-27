@@ -16,6 +16,8 @@ jobs:
 
       - name: Set up Go and tools
         uses: ./.github/actions/setup
+        with:
+          openssl: "true"
 
       - name: Run govulncheck
         run: make vulncheck

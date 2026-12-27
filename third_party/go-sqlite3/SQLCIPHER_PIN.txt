@@ -1,0 +1,12 @@
+# Pinned upstream sources for the SQLCipher 4 SQLite driver
+base_driver: github.com/mattn/go-sqlite3@v1.14.55
+sqlcipher_version: v4.22.0
+sqlcipher_url: https://github.com/sqlcipher/sqlcipher/archive/refs/tags/v4.22.0.tar.gz
+sqlcipher_tar_sha256: da37fa00352b7f95fbea49edbe564bceb6279ba780fe011caf6c3bf4d9807089
+sqlcipher_sqlite3_c_sha256: 0f8237c71c862d8d57fbc93cfda5e275d19b5f40730b01290737cd86a133d319
+sqlcipher_sqlite3_h_sha256: 7112a45d5602ab2c4e2905b4ca64999fbc27a878a86b46d19251d078ad36eee6
+binding_sqlite3_c_sha256: 4db322858346a10de178794170bf9f82f5a5b712f70af8c792ed934eeb988fc7
+binding_sqlite3_h_sha256: 4bb073d5baacf3a3cb009c73365f4e36db1ca52587231a38d6179cab895b51ad
+openssl_version: 3.5.10
+openssl_url: https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+openssl_tar_sha256: 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03

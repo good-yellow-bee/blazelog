@@ -2,7 +2,7 @@
 
 From an empty folder to a log line in BlazeLog, encrypted all the way. Most of the time goes into the first build.
 
-You need Linux or macOS with Docker (Compose 2.20 or newer), `git`, `curl` and `openssl`, and the free ports 8080 (API and web UI), 9443 (agents) and 9090 (metrics).
+You need Linux or macOS with Docker (Compose 2.20 or newer), `git`, `curl`, `jq` and `openssl`, and the free ports 8080 (API and web UI), 9443 (agents) and 9090 (metrics).
 
 CI runs the commands of steps 1 to 5 exactly as written here.
 
@@ -21,11 +21,11 @@ cd blazelog/deployments/docker
 
 To open BlazeLog from other machines, add the names or addresses they will use: `./setup.sh logs.example.com 203.0.113.5`.
 
-The script builds the server image and writes:
+The script builds the server image, initializes the encrypted database in the data volume on a first install, and writes:
 
 | Path | Content |
 |------|---------|
-| `.env` | Random secrets, among them the first password of the user `admin` |
+| `.env` | Random secrets, including `BLAZELOG_DB_KEY` for the database and the first password of the user `admin` |
 | `certs/ca/` | Your own certificate authority (CA). Keep `ca.key` private |
 | `certs/server/` | Certificates of the server |
 | `certs/agent/` | Certificate of the agent on this machine |
@@ -97,12 +97,12 @@ docker compose --profile agent logs server agent
 
 | Message | What to do |
 |---------|------------|
-| `run ./setup.sh first` | `.env` is missing a secret: run step 2 |
+| `run ./setup.sh first` | For an existing installation recover the matching secrets from your vault. Only use step 2 for a new installation |
 | `check secrets: BLAZELOG_... is too short` or `is a sample value` | Replace the value in `.env`, see [Secrets](../DEPLOYMENT.md#secrets) |
 | `the agent has no key` or `read agent key` from the agent | Run the first command of step 4 |
 | `unknown agent key` from the agent | Its key was renewed or the agent removed, see [Agents](../DEPLOYMENT.md#agents) |
 | `port is already allocated` | Set another port in `.env`: `BLAZELOG_HTTP_PORT`, `BLAZELOG_GRPC_PORT` or `BLAZELOG_METRICS_PORT`, see [Settings](../DEPLOYMENT.md#settings-and-data) |
 | `file does not exist` from the agent | Create the log file or fix its path in `config/agent.yaml` |
-| `x509: certificate is valid for ..., not ...` | Delete `server.*` and `web.*` in `certs/server/`, then run `./setup.sh` with the right name and start again |
+| `x509: certificate is valid for ..., not ...` | [Renew the certificates](../DEPLOYMENT.md#certificates) with the right name before restarting |
 
 To start over and delete all data: `docker compose --profile agent down -v`, then delete `.env` and `certs/`.
