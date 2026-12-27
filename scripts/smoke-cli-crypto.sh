@@ -2,6 +2,7 @@
 # Smoke-test the CLI binary with an encrypted database:
 #   - Mode 1 (default): create a new DB with key, close, reopen, project create & list,
 #     refuse wrong and missing key, confirm no plaintext SQLite header, save DB copy if OUT_DB set.
+#     On Unix the saved copy comes from a converted plain database; Windows must refuse to convert it.
 #   - Mode 2 (--verify-existing <db> <expected-project> <new-project>):
 #     open an encrypted DB created on another OS/arch, list projects and confirm expected project,
 #     create a new project, reopen and confirm both, refuse wrong and missing key.
@@ -53,6 +54,7 @@ assert_refuses_bad_keys() {
     echo "OK: missing key rejected"
 }
 
+PLAIN_DB="$(cd "$(dirname "$0")" && pwd)/testdata/plain-v6.db"
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 
@@ -178,8 +180,7 @@ case "$LABEL" in
         # Offline conversion is unsupported on Windows and must refuse clearly without altering files.
         WIN_CONV_DIR="${WORK_DIR}/win-convert-check"
         mkdir -p "$WIN_CONV_DIR"
-        cp "$DB" "${WIN_CONV_DIR}/sample.db"
-        before_sum="$(sha256sum "${WIN_CONV_DIR}/sample.db" | awk '{print $1}')"
+        cp "$PLAIN_DB" "${WIN_CONV_DIR}/sample.db"
         win_err="$(BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_BACKUP_KEY="$BACKUP_KEY" \
             "$BIN" db convert --db "${WIN_CONV_DIR}/sample.db" --backup-dir "${WORK_DIR}/win-bkp" 2>&1)" && {
             echo "FAIL: db convert unexpectedly succeeded on Windows" >&2
@@ -189,14 +190,25 @@ case "$LABEL" in
             echo "FAIL: Windows db convert did not return an unsupported-OS message: ${win_err}" >&2
             exit 1
         fi
-        after_sum="$(sha256sum "${WIN_CONV_DIR}/sample.db" | awk '{print $1}')"
-        if [ "$before_sum" != "$after_sum" ]; then
-            echo "FAIL: Windows db convert refusal modified target file" >&2
+        if ! cmp "$PLAIN_DB" "${WIN_CONV_DIR}/sample.db" || [ "$(ls -A "$WIN_CONV_DIR")" != sample.db ] || [ -e "${WORK_DIR}/win-bkp" ]; then
+            echo "FAIL: Windows db convert refusal modified files" >&2
             exit 1
         fi
         echo "OK: Windows offline conversion refused clearly without modifying files"
         ;;
     *)
+        # Convert a plain database, so the saved cross-platform artifact holds converted data.
+        DB="${WORK_DIR}/converted/test.db"
+        mkdir -p "$(dirname "$DB")"
+        cp "$PLAIN_DB" "$DB"
+        BLAZELOG_DB_KEY="$RIGHT_KEY" BLAZELOG_BACKUP_KEY="$BACKUP_KEY" BLAZELOG_MASTER_KEY="$MASTER_KEY" \
+            "$BIN" db convert --db "$DB" --backup-dir "${WORK_DIR}/convert-bkp" --work-dir "${WORK_DIR}/convert-work" --key-id v1
+        assert_no_plain_header "$DB"
+        assert_refuses_bad_keys "$BIN" "$DB"
+        BLAZELOG_DB_KEY="$RIGHT_KEY" "$BIN" project create --db "$DB" --name "$P1" --description "created on ${LABEL}"
+        BLAZELOG_DB_KEY="$RIGHT_KEY" "$BIN" project show --db "$DB" --name converted-project >/dev/null
+        echo "OK: plain database converted on ${LABEL}"
+
         # Verify offline key rotation on Unix (RIGHT_KEY -> INITIAL_KEY -> RIGHT_KEY) so the saved
         # cross-platform artifact is also produced by the offline export/swap pipeline.
         ROT_BKP1="${WORK_DIR}/rot-bkp-1"

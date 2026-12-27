@@ -13,6 +13,7 @@ on:
       - scripts/build-openssl.sh
       - scripts/smoke-server.sh
       - scripts/smoke-cli-crypto.sh
+      - scripts/testdata/**
       - third_party/**
       - "**.go"
       - go.mod
@@ -136,18 +137,27 @@ jobs:
           name: xplat-db-${{ matrix.peer }}
           path: peer-db/
 
+      - name: Download database converted on Linux
+        if: matrix.goos == 'darwin'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xplat-db-linux-amd64
+          path: peer-db/
+
       - name: Verify cross-platform database compatibility
         shell: bash
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-          PEER: ${{ matrix.peer }}
         run: |
           ext=""
           if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
           bin="dist/blazelog-${GOOS}-${GOARCH}${ext}"
           chmod +x "$bin"
-          ./scripts/smoke-cli-crypto.sh --verify-existing "$bin" "peer-db/db-${PEER}.db" "proj-${PEER}-1" "xplat-${GOOS}"
+          for db in peer-db/*.db; do
+            case "$db" in *windows*) project=proj-windows-amd64-1 ;; *) project=converted-project ;; esac
+            ./scripts/smoke-cli-crypto.sh --verify-existing "$bin" "$db" "$project" "xplat-${GOOS}"
+          done
 
   docker-push:
     name: Docker Push
