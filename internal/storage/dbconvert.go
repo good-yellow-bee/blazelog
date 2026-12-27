@@ -693,15 +693,25 @@ func checkSpaceRequirements(reqs []spaceRequirement) error {
 }
 
 func ensureEmptyOrNewDir(dir string, perm os.FileMode) error {
+	return ensureDirSynced(dir, perm, syncDir)
+}
+
+func ensureDirSynced(dir string, perm os.FileMode, syncDir func(string) error) error {
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
+		ancestor := existingAncestorDir(filepath.Dir(dir))
 		if err := os.MkdirAll(dir, perm); err != nil {
 			return fmt.Errorf("create directory %s: %w", dir, err)
 		}
 		if err := os.Chmod(dir, perm); err != nil {
 			return fmt.Errorf("chmod directory %s: %w", dir, err)
 		}
-		return syncDir(filepath.Dir(filepath.Clean(dir)))
+		for current := filepath.Clean(dir); current != ancestor; current = filepath.Dir(current) {
+			if err := syncDir(current); err != nil {
+				return err
+			}
+		}
+		return syncDir(ancestor)
 	}
 	if err != nil {
 		return fmt.Errorf("stat directory %s: %w", dir, err)
@@ -1606,6 +1616,9 @@ func executeFromRecord(
 	started := time.Now()
 	allKeys := [][]byte{oldDBKey, newDBKey, backupKey, masterKey}
 	cleanOnErr := func(err error) error {
+		if ctx.Err() != nil {
+			err = errors.Join(err, safeRemoveWorkDir(rec.WorkDir))
+		}
 		return sanitizeKeyError(err, allKeys...)
 	}
 
@@ -1736,7 +1749,11 @@ func executeFromRecord(
 		if err := hooks.runBefore(StepCheckpointVerified); err != nil {
 			return nil, cleanOnErr(err)
 		}
-		origSHA, origSize, err := recoverAndCheckpointToDelete(ctx, rec.DBPath, rec.Operation, oldDBKey, true, rec.LogicalDigest)
+		if err := ctx.Err(); err != nil {
+			return nil, cleanOnErr(err)
+		}
+		// Finish the live checkpoint before honoring cancellation again.
+		origSHA, origSize, err := recoverAndCheckpointToDelete(context.WithoutCancel(ctx), rec.DBPath, rec.Operation, oldDBKey, true, rec.LogicalDigest)
 		if err != nil {
 			_ = safeRemoveWorkDir(rec.WorkDir)
 			return nil, cleanOnErr(fmt.Errorf("checkpoint original database (verified cold backup remains intact in %s; use 'blazelog db rollback' if recovery failed): %w", rec.BackupDir, err))
@@ -1923,6 +1940,9 @@ func executeFromRecord(
 					return err
 				}
 
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				if err := os.Rename(rec.StagingPath, rec.DBPath); err != nil {
 					return fmt.Errorf("atomic rename staging target into place: %w", err)
 				}
@@ -1952,6 +1972,8 @@ func executeFromRecord(
 
 	// Step 9: Post-swap verification, startup trial on separate copy, enable WAL via shared open path, finalize.
 	if rec.Step == StepSwapped || rec.Step == StepPostSwapVerified {
+		// The new generation is live. Finish verification and WAL setup even on interrupt.
+		ctx = context.WithoutCancel(ctx)
 		if err := hooks.runBefore(StepPostSwapVerified); err != nil {
 			return nil, cleanOnErr(err)
 		}
@@ -2969,6 +2991,9 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 	}
 
 	// Only after all checks succeed, restore verified old generation into clean --target-dir.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := ensureEmptyOrNewDir(absTarget, 0o700); err != nil {
 		return nil, fmt.Errorf("prepare --target-dir: %w", err)
 	}

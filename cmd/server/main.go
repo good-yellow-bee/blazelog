@@ -55,6 +55,7 @@ var healthCmd = &cobra.Command{
 
 var initDBCmd = &cobra.Command{
 	Use:   "init-db",
+	Args:  cobra.NoArgs,
 	Short: "Explicitly initialize a new encrypted SQLite database",
 	Long: `Create and initialize a new encrypted SQLite database at the configured
 database.path using BLAZELOG_DB_KEY. Refuses to overwrite an existing file or
@@ -64,6 +65,7 @@ orphaned WAL/SHM/journal sidecar.`,
 
 var dbPathCmd = &cobra.Command{
 	Use:   "db-path",
+	Args:  cobra.NoArgs,
 	Short: "Print the configured SQLite database path",
 	RunE:  runDBPath,
 }

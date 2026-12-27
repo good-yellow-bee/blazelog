@@ -323,3 +323,15 @@ func TestHealthCheckAsksOwnServer(t *testing.T) {
 		t.Error("--url: an untrusted certificate was accepted")
 	}
 }
+
+func TestDBCommandsRejectArgs(t *testing.T) {
+	for _, name := range []string{"init-db", "db-path"} {
+		cmd, _, err := rootCmd.Find([]string{name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.ValidateArgs([]string{"extra"}); err == nil {
+			t.Errorf("%s accepted an argument", name)
+		}
+	}
+}

@@ -132,7 +132,9 @@ func newServerDBConvertCmd() *cobra.Command {
 			masterKey := serverEnvBytes("BLAZELOG_MASTER_KEY")
 			defer zeroKeySlices(newKey, backupKey, masterKey)
 
-			res, err := storage.ConvertDatabase(cmd.Context(), &storage.ConvertOptions{
+			ctx, stop := dbcmd.SignalContext(cmd.Context())
+			defer stop()
+			res, err := storage.ConvertDatabase(ctx, &storage.ConvertOptions{
 				DBPath:                 resolvedPath,
 				BackupDir:              backupDir,
 				WorkDir:                workDir,
@@ -199,7 +201,9 @@ func newServerDBRotateKeyCmd() *cobra.Command {
 			masterKey := serverEnvBytes("BLAZELOG_MASTER_KEY")
 			defer zeroKeySlices(oldKey, newKey, backupKey, masterKey)
 
-			res, err := storage.RotateDatabaseKey(cmd.Context(), &storage.RotateKeyOptions{
+			ctx, stop := dbcmd.SignalContext(cmd.Context())
+			defer stop()
+			res, err := storage.RotateDatabaseKey(ctx, &storage.RotateKeyOptions{
 				DBPath:                 resolvedPath,
 				BackupDir:              backupDir,
 				WorkDir:                workDir,
@@ -255,7 +259,9 @@ func newServerDBResumeCmd() *cobra.Command {
 			masterKey := serverEnvBytes("BLAZELOG_MASTER_KEY")
 			defer zeroKeySlices(oldKey, newKey, backupKey, masterKey)
 
-			res, err := storage.ResumeDatabaseOperation(cmd.Context(), &storage.ResumeOptions{
+			ctx, stop := dbcmd.SignalContext(cmd.Context())
+			defer stop()
+			res, err := storage.ResumeDatabaseOperation(ctx, &storage.ResumeOptions{
 				DBPath:    resolvedPath,
 				StateFile: stateFile,
 				OldDBKey:  oldKey,
@@ -342,7 +348,9 @@ func newServerDBRollbackCmd() *cobra.Command {
 			masterKey := serverEnvBytes("BLAZELOG_MASTER_KEY")
 			defer zeroKeySlices(newKey, oldKey, backupKey, masterKey)
 
-			res, err := storage.RollbackDatabase(cmd.Context(), &storage.RollbackOptions{
+			ctx, stop := dbcmd.SignalContext(cmd.Context())
+			defer stop()
+			res, err := storage.RollbackDatabase(ctx, &storage.RollbackOptions{
 				BackupDir:              backupDir,
 				TargetDir:              targetDir,
 				DBPath:                 resolvedPath,

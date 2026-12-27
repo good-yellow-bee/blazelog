@@ -109,7 +109,9 @@ BLAZELOG_MASTER_KEY when encrypted SSH credentials are present.`,
 			masterKey := envBytes("BLAZELOG_MASTER_KEY")
 			defer zeroBytes(newKey, backupKey, masterKey)
 
-			res, err := storage.ConvertDatabase(cmd.Context(), &storage.ConvertOptions{
+			ctx, stop := dbcmd.SignalContext(cmd.Context())
+			defer stop()
+			res, err := storage.ConvertDatabase(ctx, &storage.ConvertOptions{
 				DBPath:                 dbPath,
 				BackupDir:              backupDir,
 				WorkDir:                workDir,
@@ -174,7 +176,9 @@ BLAZELOG_OLD_DB_KEY to BLAZELOG_DB_KEY using the same durable offline procedure.
 			masterKey := envBytes("BLAZELOG_MASTER_KEY")
 			defer zeroBytes(oldKey, newKey, backupKey, masterKey)
 
-			res, err := storage.RotateDatabaseKey(cmd.Context(), &storage.RotateKeyOptions{
+			ctx, stop := dbcmd.SignalContext(cmd.Context())
+			defer stop()
+			res, err := storage.RotateDatabaseKey(ctx, &storage.RotateKeyOptions{
 				DBPath:                 dbPath,
 				BackupDir:              backupDir,
 				WorkDir:                workDir,
@@ -228,7 +232,9 @@ the actual files on disk independently of the operation record.`,
 			masterKey := envBytes("BLAZELOG_MASTER_KEY")
 			defer zeroBytes(oldKey, newKey, backupKey, masterKey)
 
-			res, err := storage.ResumeDatabaseOperation(cmd.Context(), &storage.ResumeOptions{
+			ctx, stop := dbcmd.SignalContext(cmd.Context())
+			defer stop()
+			res, err := storage.ResumeDatabaseOperation(ctx, &storage.ResumeOptions{
 				DBPath:    dbPath,
 				StateFile: stateFile,
 				OldDBKey:  oldKey,
@@ -310,7 +316,9 @@ or explicit --accept-data-loss.`,
 			masterKey := envBytes("BLAZELOG_MASTER_KEY")
 			defer zeroBytes(newKey, oldKey, backupKey, masterKey)
 
-			res, err := storage.RollbackDatabase(cmd.Context(), &storage.RollbackOptions{
+			ctx, stop := dbcmd.SignalContext(cmd.Context())
+			defer stop()
+			res, err := storage.RollbackDatabase(ctx, &storage.RollbackOptions{
 				BackupDir:              backupDir,
 				TargetDir:              targetDir,
 				DBPath:                 dbPath,

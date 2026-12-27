@@ -24,6 +24,7 @@ Examples:
 
 var dbInitCmd = &cobra.Command{
 	Use:   "init",
+	Args:  cobra.NoArgs,
 	Short: "Initialize a new encrypted SQLite database",
 	Long: `Create and initialize a new encrypted SQLite database into an empty location
 using BLAZELOG_DB_KEY. Refuses to overwrite an existing file or orphaned sidecar.`,
