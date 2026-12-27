@@ -339,16 +339,29 @@ exit 0
 func TestSetupRefusesOtherSecretInShell(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
-	write(t, filepath.Join(dir, "docker"), "#!/bin/sh\ntouch called\n")
-	for _, name := range []string{"", "BLAZELOG_DB_KEY=in-file\n"} {
-		write(t, filepath.Join(dir, ".env"), name)
-		out, err := run(dir, []string{withPath(dir), "BLAZELOG_DB_KEY=in-shell"}, "bash", "setup.sh")
-		if err == nil || !strings.Contains(out, "unset BLAZELOG_DB_KEY") {
-			t.Errorf(".env %q: %v: %s", name, err, out)
+	write(t, filepath.Join(dir, "config", "server.yaml"), "")
+	write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+	// Resolves the key like Compose: the shell first, then the last line of .env.
+	write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$*" in *"-f - "*) ;; *) touch called; exit 1 ;; esac
+cat > /dev/null
+echo "value: ${BLAZELOG_DB_KEY-$(sed -n 's/^BLAZELOG_DB_KEY=//p' .env | tail -n 1)}"
+`)
+	write(t, filepath.Join(dir, "bin", "grep"), "#!/bin/sh\necho \"$*\" >> arguments\nexec /usr/bin/grep \"$@\"\n")
+	for content, refused := range map[string]bool{
+		"": true, "BLAZELOG_DB_KEY=in-file\n": true, "BLAZELOG_DB_KEY=in-shell\nBLAZELOG_DB_KEY=in-file\n": true,
+		"BLAZELOG_DB_KEY=in-shell\n": false,
+	} {
+		_ = os.Remove(filepath.Join(dir, "called"))
+		write(t, filepath.Join(dir, ".env"), content)
+		out, _ := run(dir, []string{withPath(filepath.Join(dir, "bin")), "BLAZELOG_DB_KEY=in-shell"}, "bash", "setup.sh")
+		_, err := os.Stat(filepath.Join(dir, "called"))
+		if strings.Contains(out, "unset BLAZELOG_DB_KEY") != refused || os.IsNotExist(err) != refused {
+			t.Errorf(".env %q: %s", content, out)
 		}
-		if _, err := os.Stat(filepath.Join(dir, "called")); !os.IsNotExist(err) {
-			t.Error("ran docker with a key that is not in .env")
-		}
+	}
+	if args, _ := os.ReadFile(filepath.Join(dir, "arguments")); strings.Contains(string(args), "in-shell") {
+		t.Error("the key is an argument of a command")
 	}
 }
 
@@ -376,7 +389,7 @@ esac
 
 // A first start that stopped before the agent was registered can be continued with --update.
 func TestLocalStartNeedsOnlyTheKeyOfARegisteredAgent(t *testing.T) {
-	for agents, refused := range map[string]bool{"No agents": false, "id-1  dev  (created 2026-12-27 10:00)": true} {
+	for agents, refused := range map[string]bool{"No agents": false, "id-1  dev  (created 2026-12-27 10:00)": true, "id-1  dev-west  (created 2026-12-27 10:00)\n    project id-2  dev": false} {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, "scripts", "start.sh"), read(t, "blazelog-start.sh"))
 		write(t, filepath.Join(dir, "configs", "server-local.yaml"), "")

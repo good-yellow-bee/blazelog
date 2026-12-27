@@ -290,7 +290,8 @@ For a rehearsal, finish here. For a live switch, stop the original project in it
 
 ```sh
 OLD=blazelog   # name of the original project, its agent is stopped
-docker volume create "$COMPOSE_PROJECT_NAME-agent-data"
+docker volume inspect "$OLD-agent-data" >/dev/null &&
+docker volume create "$COMPOSE_PROJECT_NAME-agent-data" &&
 docker run --rm --network none -v "$OLD-agent-data:/from:ro" -v "$COMPOSE_PROJECT_NAME-agent-data:/to" alpine:3.25 cp -a /from/. /to/
 ```
 
@@ -442,7 +443,7 @@ The server opens encrypted databases only. It refuses to start with a plain file
 for image in server agent; do
   if docker image inspect "blazelog/$image:latest" >/dev/null 2>&1; then docker tag "blazelog/$image:latest" "blazelog/$image:before-upgrade"; fi
 done
-echo VERSION=before-upgrade >> /path/to/old/checkout/deployments/docker/.env
+printf '\nVERSION=before-upgrade\n' >> /path/to/old/checkout/deployments/docker/.env
 docker compose build server
 ```
 

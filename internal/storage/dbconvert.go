@@ -865,7 +865,8 @@ func testEncryptedOnPrivateCopy(absPath string, key []byte) error {
 }
 
 // lockSource keeps other SQLite programs from changing the original until unlock is called.
-// A program that opened the file earlier cannot write to it after the rename: SQLite refuses a moved file.
+// A program that opened the file earlier cannot write to it after the rename: with a journal
+// on disk, SQLite refuses a moved file.
 func lockSource(ctx context.Context, rec *OperationRecord, oldDBKey []byte) (unlock func() error, err error) {
 	db, closeFn, err := openSourceDB(rec.DBPath, rec.Operation, oldDBKey, true)
 	if err != nil {
@@ -2668,7 +2669,7 @@ func AbortDatabaseOperation(ctx context.Context, opts AbortOptions) error {
 	}
 	if !unchanged {
 		if err := checkChangedSource(ctx, rec, opts.OldDBKey); err != nil {
-			return sanitizeKeyError(fmt.Errorf("cannot abort: %w; if the original is damaged, restore from %s with 'blazelog db rollback'", err, rec.BackupDir), opts.OldDBKey)
+			return sanitizeKeyError(fmt.Errorf("cannot abort: %w; the file is damaged or already the new database: see 'blazelog db rollback' and the backup in %s", err, rec.BackupDir), opts.OldDBKey)
 		}
 	}
 

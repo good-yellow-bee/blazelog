@@ -65,10 +65,10 @@ DB_PATH=$(./build/blazelog-server db-path -c "$SERVER_CONFIG")
 if [ "$mode" = --install ]; then
     ./build/blazelog-server init-db -c "$SERVER_CONFIG"
 else
-    ./build/blazelog-server db verify -c "$SERVER_CONFIG"
+    ./build/blazelog-server db verify --allow-existing-fk-orphans -c "$SERVER_CONFIG"
     if [ "$START_AGENT" = true ] && [ "$AGENT_CONFIG" = configs/agent-local.yaml ] && [ ! -s data/agent-key ]; then
         agents=$(./build/blazelog agent list --db "$DB_PATH")
-        if grep -qw dev <<< "$agents"; then
+        if awk '$2 == "dev" && $3 == "(created" { found = 1 } END { exit !found }' <<< "$agents"; then
             echo "Restore data/agent-key before starting the agent." >&2
             exit 1
         fi

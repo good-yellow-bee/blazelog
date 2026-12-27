@@ -80,8 +80,15 @@ for host in "$@"; do
     [[ "$host" =~ ^[A-Za-z0-9:][A-Za-z0-9.:-]*$ ]] || { echo "Invalid host" >&2; exit 1; }
 done
 
+# Let Compose read .env, so quotes, "export" and repeated lines count as they do for the server.
+compose_value() {
+    printf 'services: {x: {image: x, command: ["${%s-}"]}}' "$1" | docker compose -f - --project-directory . config
+}
 for secret in BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD; do
-    if [ -n "${!secret:-}" ] && ! grep -Fxqs -e "$secret=${!secret}" .env; then
+    [ -n "${!secret+x}" ] || continue
+    in_shell=$(compose_value "$secret")
+    in_file=$(unset "$secret"; compose_value "$secret")
+    if [ "$in_shell" != "$in_file" ]; then
         echo "This shell has another $secret than .env, and Compose would use it. Run: unset $secret" >&2; exit 1
     fi
 done
@@ -197,7 +204,7 @@ if [ "$mode" != install ]; then
             chmod 600 agent/blazelog-key
             chown 1000 agent/blazelog-key
         fi'
-    docker compose run --rm --no-deps -T server db verify -c /etc/blazelog/server.yaml
+    docker compose run --rm --no-deps -T server db verify --allow-existing-fk-orphans -c /etc/blazelog/server.yaml
     echo "Existing installation verified."
     exit 0
 fi

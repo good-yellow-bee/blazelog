@@ -2415,6 +2415,21 @@ func TestAbortReportsPlainCopyItCannotRemove(t *testing.T) {
 	}
 }
 
+func TestHelperWriteProcess(t *testing.T) {
+	path := os.Getenv("BLAZELOG_TEST_WRITE_DB")
+	if path == "" {
+		t.Skip("runs as a child process")
+	}
+	db, err := sql.Open("sqlite3", "file:"+path+"?mode=rw&_busy_timeout=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(), os.Getenv("BLAZELOG_TEST_WRITE_SQL")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A program that ignores the maintenance lock either fails to write or stops the conversion.
 func TestConvertNeverLosesConcurrentWrite(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -2437,10 +2452,10 @@ func TestConvertNeverLosesConcurrentWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			done, written := make(chan struct{}), make(chan bool, 1)
-			write := func(waitForLock bool) {
+			writeWhenUnlocked := func() {
 				ok := false
 				defer func() { written <- ok }()
-				for locked := !waitForLock; ; time.Sleep(200 * time.Microsecond) {
+				for locked := false; ; time.Sleep(200 * time.Microsecond) {
 					select {
 					case <-done:
 						return
@@ -2457,7 +2472,7 @@ func TestConvertNeverLosesConcurrentWrite(t *testing.T) {
 						locked = true
 					}
 					_ = w.Close()
-					if ok || !waitForLock {
+					if ok {
 						return
 					}
 				}
@@ -2467,19 +2482,21 @@ func TestConvertNeverLosesConcurrentWrite(t *testing.T) {
 				NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
 				hooks: &convertHooks{beforeStep: func(s DBOperationStep) error {
 					if s == step && step == StepCheckpointVerified {
-						go write(true)
+						go writeWhenUnlocked()
 					} else if s == step {
-						write(false)
+						// Another process: SQLite does not ask the kernel about locks of its own process.
+						cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHelperWriteProcess$")
+						cmd.Env = append(os.Environ(), "BLAZELOG_TEST_WRITE_DB="+dbPath, "BLAZELOG_TEST_WRITE_SQL="+insert)
+						written <- cmd.Run() == nil
 					}
 					return nil
 				}},
 			})
 			close(done)
-			if <-written && err == nil {
-				t.Fatal("a committed row is missing after a successful conversion")
-			}
 			if err != nil {
 				t.Logf("conversion stopped: %v", err)
+			} else if <-written {
+				t.Fatal("a committed row is missing after a successful conversion")
 			}
 		})
 	}
