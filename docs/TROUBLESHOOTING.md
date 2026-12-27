@@ -35,6 +35,8 @@ The last line of its log says why.
 | `server.tls.enabled must be true unless ...`, `server.http_tls.enabled must be true unless ...` | Set up [certificates](DEPLOYMENT.md#certificates), or see [Trial without encryption](DEPLOYMENT.md#trial-without-encryption) |
 | `parse config` | The YAML is not valid; the message has the line |
 | `validate config` | A setting is missing or wrong; the message names it |
+| `unencrypted SQLite database detected` | The server opens encrypted databases only and left the file unchanged. [Convert it once](DEPLOYMENT.md#upgrading-a-plain-database) |
+| `database maintenance operation is in progress` | A conversion or key change was interrupted, see [Interrupted operation](DEPLOYMENT.md#interrupted-operation) |
 | `ping clickhouse` | ClickHouse does not run, or address, user or password are wrong |
 | `address already in use`, or `port is already allocated` from Docker | Another program uses the port. Change it in [`.env`](DEPLOYMENT.md#settings-and-data) or, without Docker, in `server.yaml` |
 | `BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD environment variable is required` | Set it for the first start |
