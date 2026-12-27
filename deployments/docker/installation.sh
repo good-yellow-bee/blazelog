@@ -16,6 +16,7 @@ image=$(setting '.services.server.image')
 [[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]]
 [[ $(setting '.volumes.data.name') = "$project-data" ]]
 [[ $(setting '.volumes["clickhouse-data"].name') = "$project-clickhouse-data" ]]
+docker image inspect "$image" >/dev/null 2>&1 || { echo "Load or build $image first" >&2; exit 1; }
 running=$(docker compose --profile agent ps -q)
 if [[ -n $running ]]; then echo "Stop the project first" >&2; exit 1; fi
 for vol in "$project-data" "$project-clickhouse-data"; do
@@ -32,6 +33,7 @@ dst=
 if [[ $action = restore ]]; then
     src=
     dst=:ro
+    [[ ! -e certs ]] || { echo "Move certs/ out of this checkout first" >&2; exit 1; }
     mkdir -m 700 certs
     docker volume create "$project-data" >/dev/null
     docker volume create "$project-clickhouse-data" >/dev/null
@@ -40,7 +42,7 @@ owner=$(id -u):$(id -g)
 BLAZELOG_DB_KEY=$(setting '.services.server.environment.BLAZELOG_DB_KEY')
 BLAZELOG_MASTER_KEY=$(setting '.services.server.environment.BLAZELOG_MASTER_KEY')
 export BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY
-docker run --rm --name "$project-offline" --user 0 --network none --memory 1g \
+docker run --rm --pull never --name "$project-offline" --user 0 --network none --memory 1g \
     -e BLAZELOG_DB_KEY -e BLAZELOG_MASTER_KEY -e BLAZELOG_BACKUP_KEY -e "OWNER=$owner" \
     -v "$project-data:/sqlite$src" -v "$project-clickhouse-data:/var/lib/clickhouse$src" \
     -v "$PWD/certs:/certs$src" -v "$archive:/archive$dst" \

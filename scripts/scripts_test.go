@@ -362,7 +362,9 @@ func TestBackupCommandsUseProjectName(t *testing.T) {
 	log := filepath.Join(dir, "log")
 	write(t, filepath.Join(dir, "installation.sh"), read(t, "../deployments/docker/installation.sh"))
 	write(t, filepath.Join(dir, "docker"), `#!/bin/sh
+echo "$1 $2 $3" >> `+log+`-calls
 case "$1 $2" in
+"image inspect") [ -z "$NO_IMAGE" ] ;;
 "compose config") echo '{"name":"shop","services":{"server":{"image":"test","environment":{"BLAZELOG_MASTER_KEY":"test-master","BLAZELOG_DB_KEY":"test-db"}}},"volumes":{"data":{"name":"shop-data"},"clickhouse-data":{"name":"shop-clickhouse-data"}}}' ;;
 "run --rm") echo "$*" >> `+log+` ;;
 esac
@@ -387,6 +389,16 @@ esac
 	}
 	if read(t, log) != args {
 		t.Fatal("mounted existing project during restore")
+	}
+	if !strings.Contains(args, "--pull never") {
+		t.Error("may run an image from a registry")
+	}
+	write(t, log+"-calls", "")
+	if _, err := run(dir, append(env, "NO_IMAGE=1"), "bash", "installation.sh", "restore", t.TempDir(), "1", "1", "1"); err == nil {
+		t.Fatal("missing image accepted")
+	}
+	if calls := read(t, log+"-calls"); strings.Contains(calls, "volume create") || strings.Contains(calls, "run --rm") {
+		t.Errorf("continued without the image: %s", calls)
 	}
 }
 
@@ -527,7 +539,7 @@ func TestSetupRecoveryPreflight(t *testing.T) {
 	write(t, filepath.Join(dir, "docker"), `#!/bin/bash
 echo "$COMPOSE_FILE $*" >> calls
 case "$1 $2" in
-"compose config") cat model.json ;;
+"compose config") sed "s|ROOT|$PWD|g" model.json ;;
 "compose run") case "$*" in
  *db-path*) echo /data/blazelog.db ;;
  *"chmod 600"*) cd certs && sh -euc "${!#}" ;;
@@ -542,11 +554,10 @@ case "$1 $2" in
 esac
 `)
 	model := `{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"},"clickhouse-logs":{"name":"blazelog-clickhouse-logs"}},"networks":{"database":{"name":"blazelog-database","internal":true},"blazelog":{"name":"blazelog","internal":true}},"services":{"server":{"networks":{"blazelog":{},"database":null},"volumes":[{"type":"volume","source":"data","target":"/data"},{"type":"bind","source":"ROOT/certs/server","target":"/etc/blazelog/certs","read_only":true},{"type":"bind","source":"ROOT/config/server.yaml","target":"/etc/blazelog/server.yaml","read_only":true}]},"clickhouse":{"networks":{"database":null},"volumes":[{"type":"volume","source":"clickhouse-data","target":"/var/lib/clickhouse"},{"type":"volume","source":"clickhouse-logs","target":"/var/log/clickhouse-server"}]}}}`
-	physical, err := filepath.EvalSymlinks(dir)
-	if err != nil {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
-	model = strings.ReplaceAll(model, "ROOT", physical)
 	for _, bad := range []string{
 		strings.Replace(model, "/config/server.yaml", "/other/config.yaml", 1),
 		strings.Replace(model, "/certs/server", "/other/certs", 1),
@@ -559,7 +570,7 @@ esac
 	} {
 		write(t, filepath.Join(dir, "calls"), "")
 		write(t, filepath.Join(dir, "model.json"), bad)
-		_, err := run(dir, []string{withPath(dir)}, "bash", "setup.sh", "--restore")
+		_, err := run(dir, []string{withPath(dir)}, "bash", filepath.Join(link, "setup.sh"), "--restore")
 		if err == nil || strings.Contains(read(t, filepath.Join(dir, "calls")), "compose run") {
 			t.Error("unsafe recovery configuration reached a container")
 		}
@@ -588,7 +599,7 @@ esac
 		for _, mode := range []string{"--update", "--restore"} {
 			write(t, filepath.Join(dir, "calls"), "")
 			write(t, filepath.Join(dir, "owners"), "")
-			out, err := run(dir, []string{withPath(dir), "LOG_STATE=" + state, "COMPOSE_FILE=base.yml:pin.yml", "COMPOSE_PATH_SEPARATOR=:"}, "bash", "setup.sh", mode)
+			out, err := run(dir, []string{withPath(dir), "LOG_STATE=" + state, "COMPOSE_FILE=base.yml:pin.yml", "COMPOSE_PATH_SEPARATOR=:"}, "bash", filepath.Join(link, "setup.sh"), mode)
 			if (err == nil) != (state == "clickhouse") {
 				t.Errorf("%s %s: %v %s", mode, state, err, out)
 			}

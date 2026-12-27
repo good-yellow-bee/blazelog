@@ -7,7 +7,7 @@
 #        ./setup.sh --agent-key <name> <project>    key for an agent, in certs/<name>/ (server must run)
 
 set -euo pipefail
-cd "$(dirname "$0")"
+cd -P "$(dirname "$0")"
 
 # Run the blazelog command line tool from the server image, with certs/ mounted.
 in_server_image() {
