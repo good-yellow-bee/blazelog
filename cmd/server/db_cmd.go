@@ -119,6 +119,7 @@ func newServerDBConvertCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "convert",
+		Args:  cobra.NoArgs,
 		Short: "Convert an existing unencrypted SQLite database to encrypted SQLCipher 4 format offline",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
@@ -164,7 +165,7 @@ func newServerDBConvertCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dbPath, "db", "", "path to SQLite database file (defaults to database.path from server config)")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "empty directory for the verified cold backup (required)")
 	cmd.Flags().StringVar(&workDir, "work-dir", "", "base directory for the temporary recovery workspace")
-	cmd.Flags().StringVar(&stateFile, "state-file", "", "optional external path for the durable operation record")
+	cmd.Flags().StringVar(&stateFile, "state-file", "", "optional external path for the durable operation record, on storage that survives a reboot")
 	cmd.Flags().StringVar(&keyID, "key-id", "", "non-secret identifier for the new database key version")
 	cmd.Flags().BoolVar(&unencryptedBackup, "unencrypted-backup", false, "store cold backup unencrypted (use only on an independently encrypted backup volume)")
 	cmd.Flags().BoolVar(&allowExistingFKOrphans, "allow-existing-fk-orphans", false, "preserve pre-existing BlazeLog foreign key orphan rows verified identical in target")
@@ -184,6 +185,7 @@ func newServerDBRotateKeyCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "rotate-key",
+		Args:  cobra.NoArgs,
 		Short: "Rotate the encryption key of an encrypted SQLite database offline",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
@@ -224,7 +226,7 @@ func newServerDBRotateKeyCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dbPath, "db", "", "path to SQLite database file (defaults to database.path from server config)")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "empty directory for the verified cold backup (required)")
 	cmd.Flags().StringVar(&workDir, "work-dir", "", "base directory for the temporary recovery workspace")
-	cmd.Flags().StringVar(&stateFile, "state-file", "", "optional external path for the durable operation record")
+	cmd.Flags().StringVar(&stateFile, "state-file", "", "optional external path for the durable operation record, on storage that survives a reboot")
 	cmd.Flags().StringVar(&oldKeyID, "old-key-id", "", "non-secret identifier for the previous database key version")
 	cmd.Flags().StringVar(&newKeyID, "key-id", "", "non-secret identifier for the new database key version")
 	cmd.Flags().BoolVar(&unencryptedBackup, "unencrypted-backup", false, "store cold backup unencrypted (use only on an independently encrypted backup volume)")
@@ -239,6 +241,7 @@ func newServerDBResumeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "resume",
+		Args:  cobra.NoArgs,
 		Short: "Explicitly resume an interrupted offline convert or rotate-key operation",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
@@ -282,6 +285,7 @@ func newServerDBAbortCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "abort",
+		Args:  cobra.NoArgs,
 		Short: "Safely abort an operation interrupted before atomic swap",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
@@ -320,6 +324,7 @@ func newServerDBRollbackCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "rollback",
+		Args:  cobra.NoArgs,
 		Short: "Restore the verified previous database generation into a clean directory",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
@@ -377,6 +382,7 @@ func newServerDBVerifyCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "verify",
+		Args:  cobra.NoArgs,
 		Short: "Verify an encrypted SQLite database without modifying it",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true

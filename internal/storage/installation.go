@@ -81,7 +81,7 @@ func (o *InstallationOptions) validate() error {
 }
 
 func (o *InstallationOptions) verify(ctx context.Context) (*OperationResult, error) {
-	return VerifyDatabase(ctx, VerifyOptions{DBPath: filepath.Join(o.Data, o.DBName), DBKey: o.DBKey, MasterKey: o.MasterKey})
+	return VerifyDatabase(ctx, VerifyOptions{DBPath: filepath.Join(o.Data, o.DBName), DBKey: o.DBKey, MasterKey: o.MasterKey, AllowExistingFKOrphans: true})
 }
 
 func (o *InstallationOptions) metadata() installationManifest {
@@ -121,7 +121,7 @@ func BackupInstallation(ctx context.Context, o *InstallationOptions) (*Operation
 	if err := checkSQLiteProcessLocks(db); err != nil {
 		return nil, err
 	}
-	res, err := verifyLockedDatabase(ctx, db, VerifyOptions{DBPath: db, DBKey: o.DBKey, MasterKey: o.MasterKey})
+	res, err := verifyLockedDatabase(ctx, db, VerifyOptions{DBPath: db, DBKey: o.DBKey, MasterKey: o.MasterKey, AllowExistingFKOrphans: true})
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +237,9 @@ func packVolume(ctx context.Context, tw *tar.Writer, dir, part, db string) error
 		// A killed process can leave an operation record that never took effect.
 		if part == "data" && info.Mode().IsRegular() && strings.HasPrefix(name, filepath.Base(opStateMarkerPath(db))+".tmp.") {
 			return nil
+		}
+		if part == "clickhouse" && name == "preprocessed_configs" && info.IsDir() {
+			return fs.SkipDir // holds the password, ClickHouse writes it again
 		}
 		if name != "." {
 			if part == "data" && name != db && name != db+"-wal" && name != db+"-journal" && name != db+"-shm" && name != db+".dblock" {

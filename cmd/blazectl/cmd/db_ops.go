@@ -96,6 +96,7 @@ func newDBConvertCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "convert",
+		Args:  cobra.NoArgs,
 		Short: "Convert an existing unencrypted SQLite database to encrypted SQLCipher 4 format offline",
 		Long: `Convert an existing stopped unencrypted SQLite database to SQLCipher 4 encryption.
 Requires BLAZELOG_DB_KEY (target key), BLAZELOG_BACKUP_KEY (independent key for the cold
@@ -141,7 +142,7 @@ BLAZELOG_MASTER_KEY when encrypted SSH credentials are present.`,
 	cmd.Flags().StringVar(&dbPath, "db", defaultDBPath, "path to SQLite database file")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "empty directory for the verified cold backup of the original database set (required)")
 	cmd.Flags().StringVar(&workDir, "work-dir", "", "base directory for the temporary recovery workspace (recommended: encrypted filesystem)")
-	cmd.Flags().StringVar(&stateFile, "state-file", "", "optional external path for the durable operation record")
+	cmd.Flags().StringVar(&stateFile, "state-file", "", "optional external path for the durable operation record, on storage that survives a reboot")
 	cmd.Flags().StringVar(&keyID, "key-id", "", "non-secret identifier for the new database key version")
 	cmd.Flags().BoolVar(&unencryptedBackup, "unencrypted-backup", false, "store cold backup unencrypted (use only on an independently encrypted backup volume)")
 	cmd.Flags().BoolVar(&allowExistingFKOrphans, "allow-existing-fk-orphans", false, "preserve pre-existing BlazeLog foreign key orphan rows verified identical in target")
@@ -161,6 +162,7 @@ func newDBRotateKeyCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "rotate-key",
+		Args:  cobra.NoArgs,
 		Short: "Rotate the encryption key of an encrypted SQLite database offline",
 		Long: `Rotate the SQLCipher encryption key of a stopped encrypted database from
 BLAZELOG_OLD_DB_KEY to BLAZELOG_DB_KEY using the same durable offline procedure.`,
@@ -199,7 +201,7 @@ BLAZELOG_OLD_DB_KEY to BLAZELOG_DB_KEY using the same durable offline procedure.
 	cmd.Flags().StringVar(&dbPath, "db", defaultDBPath, "path to SQLite database file")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", "", "empty directory for the verified cold backup of the previous generation (required)")
 	cmd.Flags().StringVar(&workDir, "work-dir", "", "base directory for the temporary recovery workspace")
-	cmd.Flags().StringVar(&stateFile, "state-file", "", "optional external path for the durable operation record")
+	cmd.Flags().StringVar(&stateFile, "state-file", "", "optional external path for the durable operation record, on storage that survives a reboot")
 	cmd.Flags().StringVar(&oldKeyID, "old-key-id", "", "non-secret identifier for the previous database key version")
 	cmd.Flags().StringVar(&newKeyID, "key-id", "", "non-secret identifier for the new database key version")
 	cmd.Flags().BoolVar(&unencryptedBackup, "unencrypted-backup", false, "store cold backup unencrypted (use only on an independently encrypted backup volume)")
@@ -214,6 +216,7 @@ func newDBResumeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "resume",
+		Args:  cobra.NoArgs,
 		Short: "Explicitly resume an interrupted offline convert or rotate-key operation",
 		Long: `Resume an interrupted offline database conversion or key rotation after inspecting
 the actual files on disk independently of the operation record.`,
@@ -255,6 +258,7 @@ func newDBAbortCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "abort",
+		Args:  cobra.NoArgs,
 		Short: "Safely abort an operation interrupted before atomic swap",
 		Long: `Verify that the original database is intact (only allowed before the atomic rename
 has taken effect), remove uncommitted temporary/staging files, and clear the maintenance marker.
@@ -292,6 +296,7 @@ func newDBRollbackCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "rollback",
+		Args:  cobra.NoArgs,
 		Short: "Restore the verified previous database generation into a clean directory",
 		Long: `Explicitly restore the verified previous generation from --backup-dir into a new,
 empty --target-dir and confirm its readability before switching volumes or configuration.
@@ -346,6 +351,7 @@ func newDBVerifyCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "verify",
+		Args:  cobra.NoArgs,
 		Short: "Verify an encrypted SQLite database without modifying it",
 		Long: `Perform a read-only SQLCipher 4 engine, cipher_integrity_check, integrity_check,
 schema version history, foreign key, and SSH credentials check on an encrypted database.`,

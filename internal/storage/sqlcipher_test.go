@@ -1272,3 +1272,16 @@ func TestSQLCipher_DamagedPageDetected(t *testing.T) {
 	}
 	t.Logf("damaged page detected by cipher_integrity_check: %v", findings)
 }
+
+func TestSQLCipher_KeyErrorIsNeverNil(t *testing.T) {
+	db := sql.OpenDB(&sqlCipherConnector{dsn: ":memory:", drv: &sqlite3.SQLiteDriver{}})
+	defer db.Close()
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.Raw(func(c any) error { return c.(*sqlite3.SQLiteConn).KeyV2("no-such-schema", []byte(testKeyV1)) }); err == nil {
+		t.Fatal("a key that was not applied is reported as applied")
+	}
+}

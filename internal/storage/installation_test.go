@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,7 +29,11 @@ func TestInstallationArchive(t *testing.T) {
 	}
 	src := filepath.Join(o.Data, o.DBName)
 	createRichPlainDB(t, src, len(migrations), true)
-	converted, err := ConvertDatabase(ctx, &ConvertOptions{DBPath: src, BackupDir: t.TempDir(), WorkDir: t.TempDir(), NewDBKey: o.DBKey, MasterKey: o.MasterKey, BackupKey: o.BackupKey})
+	plain, err := sql.Open("sqlite3", src)
+	must(err)
+	_, err = plain.ExecContext(ctx, "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES ('orphan', 'deleted-user', 'hash', '2027-01-01T00:00:00Z', '2026-12-26T10:00:00Z')")
+	must(errors.Join(err, plain.Close()))
+	converted, err := ConvertDatabase(ctx, &ConvertOptions{DBPath: src, BackupDir: t.TempDir(), WorkDir: t.TempDir(), NewDBKey: o.DBKey, MasterKey: o.MasterKey, BackupKey: o.BackupKey, AllowExistingFKOrphans: true})
 	must(err)
 	ca := filepath.Join(o.Certificates, "ca")
 	must(security.GenerateCA(ca, 30))
@@ -41,6 +46,8 @@ func TestInstallationArchive(t *testing.T) {
 	}
 	must(os.WriteFile(filepath.Join(o.Certificates, ".env"), o.MasterKey, 0600))
 	must(os.Mkdir(filepath.Join(o.ClickHouse, "store"), 0700))
+	must(os.Mkdir(filepath.Join(o.ClickHouse, "preprocessed_configs"), 0700))
+	must(os.WriteFile(filepath.Join(o.ClickHouse, "preprocessed_configs/users.xml"), []byte("password"), 0600))
 	must(os.Mkdir(filepath.Join(o.ClickHouse, "store/abc"), 0700))
 	must(os.WriteFile(filepath.Join(o.ClickHouse, "store/abc/logs.sql"), []byte("table"), 0600))
 	must(os.Mkdir(filepath.Join(o.ClickHouse, "metadata"), 0700))
@@ -162,6 +169,9 @@ func TestInstallationArchive(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(target.Certificates, file)); !os.IsNotExist(err) {
 			t.Fatal("unexpected secret")
 		}
+	}
+	if _, err := os.Stat(filepath.Join(target.ClickHouse, "preprocessed_configs")); !os.IsNotExist(err) {
+		t.Fatal("archived the ClickHouse password")
 	}
 	if b, err := os.ReadFile(filepath.Join(target.ClickHouse, "metadata/blazelog.sql")); err != nil || string(b) != testRowSecret {
 		t.Fatal("ClickHouse mismatch")

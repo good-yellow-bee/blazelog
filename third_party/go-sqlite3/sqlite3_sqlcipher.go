@@ -7,6 +7,7 @@ package sqlite3
 #cgo CFLAGS: -DSQLITE_HAS_CODEC
 #cgo CFLAGS: -DSQLITE_TEMP_STORE=3
 #cgo CFLAGS: -DSQLCIPHER_CRYPTO_OPENSSL
+#cgo CFLAGS: -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init
 #cgo CFLAGS: -DSQLITE_EXTRA_INIT=sqlcipher_extra_init
 #cgo CFLAGS: -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown
 #cgo darwin,arm64 CFLAGS: -I/opt/homebrew/opt/openssl@3/include
@@ -229,6 +230,14 @@ import (
 	"unsafe"
 )
 
+// callError never returns nil: SQLCipher can fail without setting the error of the handle.
+func (c *SQLiteConn) callError(rv C.int) error {
+	if err := lastError(c.db); err != nil {
+		return err
+	}
+	return Error{Code: ErrNo(rv), err: C.GoString(C.sqlite3_errstr(rv))}
+}
+
 // Key sets the SQLCipher encryption key on the main database using sqlite3_key.
 // It must be called before any page read on the connection.
 func (c *SQLiteConn) Key(key []byte) error {
@@ -247,7 +256,7 @@ func (c *SQLiteConn) Key(key []byte) error {
 	defer C._sqlcipher_zero_and_free(buf, C.size_t(len(key)))
 	rv := C._sqlcipher_key(c.db, buf, C.int(len(key)))
 	if rv != C.SQLITE_OK {
-		return lastError(c.db)
+		return c.callError(rv)
 	}
 	return nil
 }
@@ -271,7 +280,7 @@ func (c *SQLiteConn) KeyV2(dbName string, key []byte) error {
 	defer C._sqlcipher_zero_and_free(buf, C.size_t(len(key)))
 	rv := C._sqlcipher_key_v2(c.db, cname, buf, C.int(len(key)))
 	if rv != C.SQLITE_OK {
-		return lastError(c.db)
+		return c.callError(rv)
 	}
 	return nil
 }
@@ -289,7 +298,7 @@ func (c *SQLiteConn) SetNoCkptOnClose(enable bool) error {
 	}
 	rv := C._sqlcipher_set_no_ckpt_on_close(c.db, val)
 	if rv != C.SQLITE_OK {
-		return lastError(c.db)
+		return c.callError(rv)
 	}
 	return nil
 }

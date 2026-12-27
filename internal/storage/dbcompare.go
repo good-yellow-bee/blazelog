@@ -175,7 +175,7 @@ func validateDatabaseStructure(ctx context.Context, db *sql.DB, allowExistingFKO
 
 	// Collect actual non-internal tables.
 	actualTables := make(map[string]bool)
-	rows, err := db.QueryContext(ctx, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+	rows, err := db.QueryContext(ctx, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'")
 	if err != nil {
 		return nil, fmt.Errorf("query sqlite_schema tables: %w", err)
 	}
@@ -441,7 +441,7 @@ func querySchemaObjects(ctx context.Context, db *sql.DB) ([]schemaObject, error)
 	rows, err := db.QueryContext(ctx, `
 		SELECT type, name, tbl_name, sql
 		FROM sqlite_schema
-		WHERE name NOT LIKE 'sqlite_%'
+		WHERE name NOT LIKE 'sqlite\_%' ESCAPE '\'
 		ORDER BY type ASC, name ASC, tbl_name ASC, COALESCE(sql, '') ASC
 	`)
 	if err != nil {
@@ -523,10 +523,17 @@ func buildExactSelectQuery(table string, cols []columnSpec, orderCols []string) 
 			fmt.Sprintf("CASE WHEN typeof(%s) IN ('text','blob') THEN CAST(%s AS BLOB) ELSE NULL END", q, q),
 		)
 	}
+	hasPK := false
+	for _, c := range cols {
+		hasPK = hasPK || c.PK > 0
+	}
 	ord := make([]string, 0, len(orderCols))
 	for _, c := range orderCols {
 		q := quoteIdent(c)
-		ord = append(ord, fmt.Sprintf("typeof(%s) ASC, %s ASC", q, q))
+		if !hasPK { // a primary key is unique without its type, and its index saves sorting the table in memory
+			ord = append(ord, fmt.Sprintf("typeof(%s) ASC", q))
+		}
+		ord = append(ord, q+" ASC")
 	}
 	return fmt.Sprintf("SELECT %s FROM %s ORDER BY %s", strings.Join(sel, ", "), quoteIdent(table), strings.Join(ord, ", "))
 }

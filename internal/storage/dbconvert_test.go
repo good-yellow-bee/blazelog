@@ -623,6 +623,7 @@ func TestDBConvert_AllSchemaVersionsAndOrphans(t *testing.T) {
 			{"version_gap", "DELETE FROM schema_migrations WHERE version = 2"},
 			{"newer_version", "INSERT INTO schema_migrations (version, name, applied_at) VALUES (99, 'future', '2026-12-26T10:00:00Z')"},
 			{"foreign_table", "CREATE TABLE foreign_extra (id INTEGER PRIMARY KEY)"},
+			{"foreign_table_like_internal", "CREATE TABLE sqliteXnote (id INTEGER PRIMARY KEY)"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				root := t.TempDir()
@@ -859,7 +860,7 @@ func TestDBConvert_InterruptBeforeAndAfterEveryStepAndBetweenRenameAndDirSync(t 
 	for _, st := range steps {
 		st := st
 		cases = append(cases, faultCase{
-			name:            "before_" + string(st),
+			name: "before_" + string(st),
 			hooks: &convertHooks{beforeStep: func(s DBOperationStep) error {
 				if s == st {
 					return errInjected
@@ -869,7 +870,7 @@ func TestDBConvert_InterruptBeforeAndAfterEveryStepAndBetweenRenameAndDirSync(t 
 			expectAbortOnly: st == StepLocked || st == StepColdCopyStarted || st == StepColdCopyVerified,
 		})
 		cases = append(cases, faultCase{
-			name:            "after_" + string(st),
+			name: "after_" + string(st),
 			hooks: &convertHooks{afterStep: func(s DBOperationStep) error {
 				if s == st {
 					return errInjected
@@ -1794,13 +1795,13 @@ func TestDBConvert_SecurityStateFileCollisionsAbortAndRotateInterruptions(t *tes
 			t.Fatal(err)
 		}
 		for name, badState := range map[string]string{
-			"equals_db":        dbPath,
-			"equals_wal":       dbPath + "-wal",
-			"equals_dblock":    dbLockPath(dbPath),
-			"inside_backup":    filepath.Join(root, "bkp", "state.json"),
-			"inside_work":      filepath.Join(root, "work", "state.json"),
-			"existing_dir":     dbDir,
-			"arbitrary_file":   arbitraryFile,
+			"equals_db":      dbPath,
+			"equals_wal":     dbPath + "-wal",
+			"equals_dblock":  dbLockPath(dbPath),
+			"inside_backup":  filepath.Join(root, "bkp", "state.json"),
+			"inside_work":    filepath.Join(root, "work", "state.json"),
+			"existing_dir":   dbDir,
+			"arbitrary_file": arbitraryFile,
 		} {
 			_, err := ConvertDatabase(ctx, &ConvertOptions{
 				DBPath:    dbPath,
@@ -2146,7 +2147,7 @@ func TestDBConvert_EmptyJournalLeftByKilledProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	createRichPlainDB(t, dbPath, len(migrations), true)
-	if _, err := recoverAndCheckpointToDelete(ctx, dbPath, OpConvert, nil, true, ""); err != nil {
+	if _, _, err := recoverAndCheckpointToDelete(ctx, dbPath, OpConvert, nil, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	leaveJournal(dbPath)
@@ -2187,7 +2188,6 @@ func TestDBConvert_EmptyJournalLeftByKilledProcess(t *testing.T) {
 	}
 }
 
-// The unchanged original must become usable again even when it never passed the checks.
 func TestOpenIgnoresEmptyJournal(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "blazelog.db")
 	store := NewSQLiteStorage(dbPath, []byte(testKeyV1), []byte(testMasterKey))
@@ -2210,6 +2210,7 @@ func TestOpenIgnoresEmptyJournal(t *testing.T) {
 	}
 }
 
+// The unchanged original must become usable again even when it never passed the checks.
 func TestAbortUnchangedDamagedSource(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("offline conversion")
@@ -2309,5 +2310,221 @@ func TestDBCompare_DetectsEverySchemaAndRowDifference(t *testing.T) {
 				t.Error("digest does not follow the content")
 			}
 		})
+	}
+}
+
+func TestExactSelectReadsTablesInIndexOrder(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "blazelog.db")
+	createRichPlainDB(t, dbPath, len(migrations), true)
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	tables, err := expectedSchemaTables(len(migrations))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for table := range tables {
+		cols, orderCols, err := queryTableColumns(ctx, db, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+buildExactSelectQuery(table, cols, orderCols))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(detail, "TEMP B-TREE") {
+				t.Errorf("%s is sorted in memory: %s", table, detail)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// interruptAfter leaves a conversion that stopped after a step.
+func interruptAfter(t *testing.T, step DBOperationStep) (dbPath, workDir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("offline conversion is refused on Windows")
+	}
+	dbPath, workDir = filepath.Join(t.TempDir(), "blazelog.db"), t.TempDir()
+	createRichPlainDB(t, dbPath, len(migrations), false)
+	errKilled := errors.New("killed")
+	if _, err := ConvertDatabase(t.Context(), &ConvertOptions{
+		DBPath: dbPath, BackupDir: t.TempDir(), WorkDir: workDir,
+		NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+		hooks: &convertHooks{afterStep: func(s DBOperationStep) error {
+			if s == step {
+				return errKilled
+			}
+			return nil
+		}},
+	}); !errors.Is(err, errKilled) {
+		t.Fatalf("convert: %v", err)
+	}
+	return dbPath, workDir
+}
+
+func TestResumeAfterDeviceNumberChanged(t *testing.T) {
+	dbPath, _ := interruptAfter(t, StepTargetVerified)
+	rec, err := loadOpRecord(dbPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.SourceCleanDev++ // as after a reboot
+	if err := saveOpRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResumeDatabaseOperation(t.Context(), &ResumeOptions{
+		DBPath: dbPath, NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAbortReportsPlainCopyItCannotRemove(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dbPath, workDir := interruptAfter(t, StepTargetVerified)
+	if err := os.Chmod(workDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(workDir, 0o700) })
+	if err := AbortDatabaseOperation(t.Context(), AbortOptions{DBPath: dbPath}); err == nil || !strings.Contains(err.Error(), workDir) {
+		t.Fatalf("leftover working copy not reported: %v", err)
+	}
+	if _, err := os.Stat(opStateMarkerPath(dbPath)); err != nil {
+		t.Fatalf("abort cannot be repeated: %v", err)
+	}
+	if err := os.Chmod(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := AbortDatabaseOperation(t.Context(), AbortOptions{DBPath: dbPath}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A program that ignores the maintenance lock either fails to write or stops the conversion.
+func TestConvertNeverLosesConcurrentWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("offline conversion is refused on Windows")
+	}
+	const insert = "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('late', 'late', '2026-12-26T10:00:00Z', '2026-12-26T10:00:00Z')"
+	for _, step := range []DBOperationStep{StepCheckpointVerified, StepSwapped} {
+		t.Run(string(step), func(t *testing.T) {
+			ctx := t.Context()
+			dbPath := filepath.Join(t.TempDir(), "blazelog.db")
+			createRichPlainDB(t, dbPath, len(migrations), false)
+			writer, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			// Enough rows to keep the original locked for a while.
+			if _, err := writer.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 40000)
+				INSERT INTO projects (id, name, created_at, updated_at) SELECT 'p'||i, 'p'||i, '2026-12-26T10:00:00Z', '2026-12-26T10:00:00Z' FROM n`); err != nil {
+				t.Fatal(err)
+			}
+			done, written := make(chan struct{}), make(chan bool, 1)
+			write := func(waitForLock bool) {
+				ok := false
+				defer func() { written <- ok }()
+				for locked := !waitForLock; ; time.Sleep(200 * time.Microsecond) {
+					select {
+					case <-done:
+						return
+					default:
+					}
+					w, err := sql.Open("sqlite3", "file:"+dbPath+"?mode=rw&_busy_timeout=0")
+					if err != nil {
+						return
+					}
+					if locked {
+						_, err = w.ExecContext(ctx, insert)
+						ok = err == nil
+					} else if _, err = w.ExecContext(ctx, "BEGIN EXCLUSIVE; ROLLBACK"); err != nil {
+						locked = true
+					}
+					_ = w.Close()
+					if ok || !waitForLock {
+						return
+					}
+				}
+			}
+			_, err = ConvertDatabase(ctx, &ConvertOptions{
+				DBPath: dbPath, BackupDir: t.TempDir(), WorkDir: t.TempDir(),
+				NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+				hooks: &convertHooks{beforeStep: func(s DBOperationStep) error {
+					if s == step && step == StepCheckpointVerified {
+						go write(true)
+					} else if s == step {
+						write(false)
+					}
+					return nil
+				}},
+			})
+			close(done)
+			if <-written && err == nil {
+				t.Fatal("a committed row is missing after a successful conversion")
+			}
+			if err != nil {
+				t.Logf("conversion stopped: %v", err)
+			}
+		})
+	}
+}
+
+func TestAbortKeepsNewerCommits(t *testing.T) {
+	for _, step := range []DBOperationStep{StepOriginalCheckpointStarted, StepCheckpointVerified, StepTargetVerified, StepSwapPrepared} {
+		t.Run(string(step), func(t *testing.T) {
+			dbPath, _ := interruptAfter(t, step)
+			db, err := sql.Open("sqlite3", dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.ExecContext(t.Context(), "UPDATE projects SET name = 'newer commit' WHERE id = 'proj-1'")
+			if err := errors.Join(err, db.Close()); err != nil {
+				t.Fatal(err)
+			}
+			newer, _, err := hashRegularFile(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := AbortDatabaseOperation(t.Context(), AbortOptions{DBPath: dbPath}); err != nil {
+				t.Fatal(err)
+			}
+			if now, _, err := hashRegularFile(dbPath); err != nil || now != newer {
+				t.Fatalf("abort changed the original: %v", err)
+			}
+		})
+	}
+}
+
+func TestStateFileCannotBeTheMarker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("offline conversion is refused on Windows")
+	}
+	dir, link := t.TempDir(), filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	createRichPlainDB(t, filepath.Join(dir, "blazelog.db"), len(migrations), false)
+	_, err := ConvertDatabase(t.Context(), &ConvertOptions{
+		DBPath: filepath.Join(link, "blazelog.db"), StateFile: filepath.Join(dir, "blazelog.db.dbop.json"), BackupDir: t.TempDir(), WorkDir: t.TempDir(),
+		NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+	})
+	if err == nil || !strings.Contains(err.Error(), "must not collide") {
+		t.Fatalf("state file over the marker: %v", err)
 	}
 }

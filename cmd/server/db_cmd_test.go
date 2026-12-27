@@ -110,3 +110,15 @@ func TestServerDBCommands_ConvertAndVerifyFromConfig(t *testing.T) {
 		t.Fatalf("unexpected rollback output: %s", out)
 	}
 }
+
+func TestServerDBCommands_RefuseStrayArguments(t *testing.T) {
+	for _, name := range []string{"convert", "rotate-key", "resume", "abort", "rollback", "verify"} {
+		cmd, _, err := rootCmd.Find([]string{"db", name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.ValidateArgs([]string{"false"}); err == nil {
+			t.Errorf("db %s ignores a stray argument", name)
+		}
+	}
+}

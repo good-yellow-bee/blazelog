@@ -402,7 +402,7 @@ func validateStateFilePath(statePath, absDB, absBackup, absWorkBase string, allo
 	if err != nil {
 		return fmt.Errorf("resolve database path %s: %w", absDB, err)
 	}
-	forbiddenFiles := append([]string{resolvedDB, dbLockPath(resolvedDB)}, sidecarPaths(resolvedDB)...)
+	forbiddenFiles := append([]string{resolvedDB, dbLockPath(resolvedDB), opStateMarkerPath(resolvedDB)}, sidecarPaths(resolvedDB)...)
 	for _, f := range forbiddenFiles {
 		if resolvedState == f {
 			return fmt.Errorf("--state-file %s must not collide with database or sidecar file %s", statePath, f)
@@ -864,6 +864,19 @@ func testEncryptedOnPrivateCopy(absPath string, key []byte) error {
 	return probe.validateWithPrivateCopy(absPath)
 }
 
+// lockSource keeps other SQLite programs from changing the original until unlock is called.
+// A program that opened the file earlier cannot write to it after the rename: SQLite refuses a moved file.
+func lockSource(ctx context.Context, rec *OperationRecord, oldDBKey []byte) (unlock func() error, err error) {
+	db, closeFn, err := openSourceDB(rec.DBPath, rec.Operation, oldDBKey, true)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
+		return nil, errors.Join(err, closeFn())
+	}
+	return closeFn, nil
+}
+
 func assertNoSidecars(path string) error {
 	for _, side := range sidecarPaths(path) {
 		if _, err := os.Lstat(side); err == nil {
@@ -888,52 +901,53 @@ func removeFileAndSidecars(path string) error {
 // recoverAndCheckpointToDelete lets SQLite recover any WAL/journal, checkpoints WAL with TRUNCATE
 // verifying busy==0 and zero remaining frames, switches to journal_mode=DELETE, checks logical_digest,
 // closes all handles, and verifies zero sidecars remain. Never deletes WAL manually.
-func recoverAndCheckpointToDelete(ctx context.Context, path string, op DBOperationKind, oldDBKey []byte, exclusive bool, expectedLogicalDigest string) (*LogicalSnapshot, error) {
+// The returned checksum is taken before the lock is released, so it cannot cover a later commit.
+func recoverAndCheckpointToDelete(ctx context.Context, path string, op DBOperationKind, oldDBKey []byte, exclusive bool, expectedLogicalDigest string) (sha string, size int64, err error) {
 	db, closeFn, err := openSourceDB(path, op, oldDBKey, exclusive)
 	if err != nil {
-		return nil, err
+		return "", 0, err
 	}
 
 	var jm string
 	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&jm); err != nil {
 		closeFn()
-		return nil, sanitizeKeyError(fmt.Errorf("read journal_mode: %w", err), oldDBKey)
+		return "", 0, sanitizeKeyError(fmt.Errorf("read journal_mode: %w", err), oldDBKey)
 	}
 	if strings.EqualFold(jm, "wal") {
 		var busy, logFrames, checkpointed int
 		if err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
 			closeFn()
-			return nil, sanitizeKeyError(fmt.Errorf("wal_checkpoint(TRUNCATE): %w", err), oldDBKey)
+			return "", 0, sanitizeKeyError(fmt.Errorf("wal_checkpoint(TRUNCATE): %w", err), oldDBKey)
 		}
 		if busy != 0 || logFrames < 0 || checkpointed != logFrames {
 			closeFn()
-			return nil, fmt.Errorf("wal_checkpoint(TRUNCATE) incomplete or busy (busy=%d log=%d checkpointed=%d)", busy, logFrames, checkpointed)
+			return "", 0, fmt.Errorf("wal_checkpoint(TRUNCATE) incomplete or busy (busy=%d log=%d checkpointed=%d)", busy, logFrames, checkpointed)
 		}
 		// Second TRUNCATE pass confirms zero frames remain in the WAL.
 		if err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
 			closeFn()
-			return nil, sanitizeKeyError(fmt.Errorf("verify empty wal_checkpoint(TRUNCATE): %w", err), oldDBKey)
+			return "", 0, sanitizeKeyError(fmt.Errorf("verify empty wal_checkpoint(TRUNCATE): %w", err), oldDBKey)
 		}
 		if busy != 0 || logFrames != 0 || checkpointed != 0 {
 			closeFn()
-			return nil, fmt.Errorf("wal_checkpoint(TRUNCATE) left uncheckpointed frames (busy=%d log=%d checkpointed=%d)", busy, logFrames, checkpointed)
+			return "", 0, fmt.Errorf("wal_checkpoint(TRUNCATE) left uncheckpointed frames (busy=%d log=%d checkpointed=%d)", busy, logFrames, checkpointed)
 		}
 	}
 
 	var newMode string
 	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode = DELETE").Scan(&newMode); err != nil {
 		_ = closeFn()
-		return nil, sanitizeKeyError(fmt.Errorf("switch to journal_mode=DELETE: %w", err), oldDBKey)
+		return "", 0, sanitizeKeyError(fmt.Errorf("switch to journal_mode=DELETE: %w", err), oldDBKey)
 	}
 	if !strings.EqualFold(newMode, "delete") {
 		_ = closeFn()
-		return nil, fmt.Errorf("failed to switch journal_mode to DELETE (got %q)", newMode)
+		return "", 0, fmt.Errorf("failed to switch journal_mode to DELETE (got %q)", newMode)
 	}
 	// A killed process can leave an empty -journal. SQLite ignores it when reading and unlinks it
 	// only when it commits a write, so store the unchanged user_version once.
 	if _, hasJournal, err := statRegularOptional(path + "-journal"); err != nil {
 		_ = closeFn()
-		return nil, err
+		return "", 0, err
 	} else if hasJournal {
 		var userVersion int64
 		err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion)
@@ -942,45 +956,50 @@ func recoverAndCheckpointToDelete(ctx context.Context, path string, op DBOperati
 		}
 		if err != nil {
 			_ = closeFn()
-			return nil, sanitizeKeyError(fmt.Errorf("clear leftover rollback journal: %w", err), oldDBKey)
+			return "", 0, sanitizeKeyError(fmt.Errorf("clear leftover rollback journal: %w", err), oldDBKey)
 		}
 	}
 
 	if err := checkSQLiteIntegrity(ctx, db); err != nil {
 		closeFn()
-		return nil, sanitizeKeyError(err, oldDBKey)
+		return "", 0, sanitizeKeyError(err, oldDBKey)
 	}
 	if op == OpRotateKey {
 		if err := checkCipherIntegrity(ctx, db); err != nil {
 			closeFn()
-			return nil, sanitizeKeyError(err, oldDBKey)
+			return "", 0, sanitizeKeyError(err, oldDBKey)
 		}
 	}
 
 	snap, err := computeLogicalSnapshot(ctx, db)
 	if err != nil {
 		closeFn()
-		return nil, sanitizeKeyError(err, oldDBKey)
+		return "", 0, sanitizeKeyError(err, oldDBKey)
 	}
 	if expectedLogicalDigest != "" && snap.LogicalDigest != expectedLogicalDigest {
 		closeFn()
-		return nil, fmt.Errorf("logical state mismatch after recovery/checkpoint (expected digest %s, got %s)", expectedLogicalDigest, snap.LogicalDigest)
+		return "", 0, fmt.Errorf("logical state mismatch after recovery/checkpoint (expected digest %s, got %s)", expectedLogicalDigest, snap.LogicalDigest)
 	}
 
+	sha, size, err = hashFileViaVFS(path)
+	if err != nil {
+		closeFn()
+		return "", 0, fmt.Errorf("hash checkpointed database: %w", err)
+	}
 	if err := closeFn(); err != nil {
-		return nil, sanitizeKeyError(fmt.Errorf("close database after checkpoint: %w", err), oldDBKey)
+		return "", 0, sanitizeKeyError(fmt.Errorf("close database after checkpoint: %w", err), oldDBKey)
 	}
 
 	if err := assertNoSidecars(path); err != nil {
-		return nil, err
+		return "", 0, err
 	}
 	if err := syncFilePath(path); err != nil {
-		return nil, err
+		return "", 0, err
 	}
 	if err := syncDir(filepath.Dir(path)); err != nil {
-		return nil, err
+		return "", 0, err
 	}
-	return snap, nil
+	return sha, size, nil
 }
 
 func canonicalManifestPayload(m *BackupManifest) ([]byte, error) {
@@ -1522,7 +1541,7 @@ func ensureRestoredWorkCopy(ctx context.Context, rec *OperationRecord, oldDBKey,
 
 	if freshlyRestored {
 		if _, exists, err := statRegularOptional(restoredDBPath); err == nil && exists {
-			if _, err := recoverAndCheckpointToDelete(ctx, restoredDBPath, rec.Operation, oldDBKey, false, rec.LogicalDigest); err != nil {
+			if _, _, err := recoverAndCheckpointToDelete(ctx, restoredDBPath, rec.Operation, oldDBKey, false, rec.LogicalDigest); err != nil {
 				return "", err
 			}
 			return restoredDBPath, nil
@@ -1561,7 +1580,7 @@ func ensureRestoredWorkCopy(ctx context.Context, rec *OperationRecord, oldDBKey,
 		return "", fmt.Errorf("restored work copy schema version mismatch (expected %d, got %d)", rec.SchemaVersion, valRes.SchemaVersion)
 	}
 
-	if _, err := recoverAndCheckpointToDelete(ctx, restoredDBPath, rec.Operation, oldDBKey, false, rec.LogicalDigest); err != nil {
+	if _, _, err := recoverAndCheckpointToDelete(ctx, restoredDBPath, rec.Operation, oldDBKey, false, rec.LogicalDigest); err != nil {
 		return "", err
 	}
 	return restoredDBPath, nil
@@ -1710,7 +1729,8 @@ func executeFromRecord(
 		if err := hooks.runBefore(StepCheckpointVerified); err != nil {
 			return nil, cleanOnErr(err)
 		}
-		if _, err := recoverAndCheckpointToDelete(ctx, rec.DBPath, rec.Operation, oldDBKey, true, rec.LogicalDigest); err != nil {
+		origSHA, origSize, err := recoverAndCheckpointToDelete(ctx, rec.DBPath, rec.Operation, oldDBKey, true, rec.LogicalDigest)
+		if err != nil {
 			_ = safeRemoveWorkDir(rec.WorkDir)
 			return nil, cleanOnErr(fmt.Errorf("checkpoint original database (verified cold backup remains intact in %s; use 'blazelog db rollback' if recovery failed): %w", rec.BackupDir, err))
 		}
@@ -1718,11 +1738,6 @@ func executeFromRecord(
 		if err != nil {
 			_ = safeRemoveWorkDir(rec.WorkDir)
 			return nil, cleanOnErr(err)
-		}
-		origSHA, origSize, err := hashFileViaVFS(rec.DBPath)
-		if err != nil {
-			_ = safeRemoveWorkDir(rec.WorkDir)
-			return nil, cleanOnErr(fmt.Errorf("hash checkpointed original: %w", err))
 		}
 		rec.SourceCleanSHA256 = origSHA
 		rec.SourceCleanSize = origSize
@@ -1859,47 +1874,58 @@ func executeFromRecord(
 		}
 
 		if needRename {
-			if err := verifyFileMatchesClean(rec.DBPath, rec.SourceCleanSHA256); err != nil {
-				return nil, cleanOnErr(fmt.Errorf("pre-rename source check: %w", err))
-			}
-			curID, err := fileIdentity(rec.DBPath)
-			if err != nil {
-				return nil, cleanOnErr(err)
-			}
-			if curID.Dev != rec.SourceCleanDev || curID.Ino != rec.SourceCleanIno {
-				return nil, cleanOnErr(fmt.Errorf("source database identity changed before rename (expected dev=%d ino=%d, got dev=%d ino=%d)",
-					rec.SourceCleanDev, rec.SourceCleanIno, curID.Dev, curID.Ino))
-			}
-			if err := verifyFileMatchesClean(rec.StagingPath, rec.TargetCleanSHA256); err != nil {
-				return nil, cleanOnErr(fmt.Errorf("pre-rename staging target check: %w", err))
-			}
-			if err := ensureOwnerAndMode(rec.StagingPath, rec.SourceUID, rec.SourceGID, 0o600); err != nil {
-				return nil, cleanOnErr(err)
-			}
-
-			// Always persist StepSwapPrepared and any updated TargetCleanSHA256/Size before rename.
-			if rec.Step != StepSwapPrepared || rec.TargetCleanSHA256 != prevTargetSHA || rec.TargetCleanSize != prevTargetSize {
-				rec.Step = StepSwapPrepared
-				if err := saveOpRecord(rec); err != nil {
-					return nil, cleanOnErr(err)
+			swap := func() error {
+				unlock, err := lockSource(ctx, rec, oldDBKey)
+				if err != nil {
+					return fmt.Errorf("lock original database before rename: %w", err)
 				}
-				if err := hooks.runAfter(StepSwapPrepared); err != nil {
-					return nil, cleanOnErr(err)
+				defer unlock()
+				if err := verifyFileMatchesClean(rec.DBPath, rec.SourceCleanSHA256); err != nil {
+					return fmt.Errorf("pre-rename source check: %w", err)
 				}
-			}
+				curID, err := fileIdentity(rec.DBPath)
+				if err != nil {
+					return err
+				}
+				if curID.Dev != rec.SourceCleanDev || curID.Ino != rec.SourceCleanIno {
+					return fmt.Errorf("source database identity changed before rename (expected dev=%d ino=%d, got dev=%d ino=%d)",
+						rec.SourceCleanDev, rec.SourceCleanIno, curID.Dev, curID.Ino)
+				}
+				if err := verifyFileMatchesClean(rec.StagingPath, rec.TargetCleanSHA256); err != nil {
+					return fmt.Errorf("pre-rename staging target check: %w", err)
+				}
+				if err := ensureOwnerAndMode(rec.StagingPath, rec.SourceUID, rec.SourceGID, 0o600); err != nil {
+					return err
+				}
 
-			if err := hooks.runBefore(StepSwapped); err != nil {
-				return nil, cleanOnErr(err)
-			}
+				// Always persist StepSwapPrepared and any updated TargetCleanSHA256/Size before rename.
+				if rec.Step != StepSwapPrepared || rec.TargetCleanSHA256 != prevTargetSHA || rec.TargetCleanSize != prevTargetSize {
+					rec.Step = StepSwapPrepared
+					if err := saveOpRecord(rec); err != nil {
+						return err
+					}
+					if err := hooks.runAfter(StepSwapPrepared); err != nil {
+						return err
+					}
+				}
 
-			if err := os.Rename(rec.StagingPath, rec.DBPath); err != nil {
-				return nil, cleanOnErr(fmt.Errorf("atomic rename staging target into place: %w", err))
+				if err := hooks.runBefore(StepSwapped); err != nil {
+					return err
+				}
+
+				if err := os.Rename(rec.StagingPath, rec.DBPath); err != nil {
+					return fmt.Errorf("atomic rename staging target into place: %w", err)
+				}
+				if err := hooks.runAfterRenameBeforeDirSync(); err != nil {
+					return err
+				}
+				if err := syncDir(filepath.Dir(rec.DBPath)); err != nil {
+					return fmt.Errorf("fsync database directory after rename: %w", err)
+				}
+				return nil
 			}
-			if err := hooks.runAfterRenameBeforeDirSync(); err != nil {
+			if err := swap(); err != nil {
 				return nil, cleanOnErr(err)
-			}
-			if err := syncDir(filepath.Dir(rec.DBPath)); err != nil {
-				return nil, cleanOnErr(fmt.Errorf("fsync database directory after rename: %w", err))
 			}
 		}
 
@@ -2068,7 +2094,7 @@ func verifyFileMatchesClean(path, expectedSHA string) error {
 	if err := assertNoSidecars(path); err != nil {
 		return err
 	}
-	gotSHA, _, err := hashRegularFile(path)
+	gotSHA, _, err := hashFileViaVFS(path) // closing an ordinary handle would drop the locks of lockSource
 	if err != nil {
 		return fmt.Errorf("hash %s: %w", path, err)
 	}
@@ -2456,6 +2482,16 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 	if err := checkSQLiteProcessLocks(absDB); err != nil {
 		return nil, sanitizeKeyError(err, allKeys...)
 	}
+	// Device numbers can change with a reboot. The checksum taken before the rename identifies the file.
+	if _, isRegular, err := statRegularOptional(rec.DBPath); err != nil {
+		return nil, err
+	} else if isRegular {
+		id, err := fileIdentity(rec.DBPath)
+		if err != nil {
+			return nil, err
+		}
+		rec.SourceCleanDev, rec.SourceCleanIno = id.Dev, id.Ino
+	}
 
 	if rec.Status == OpStatusAborted {
 		return nil, fmt.Errorf("operation %s was already marked aborted; run 'blazelog db abort --db %s' to finish removing the marker", rec.OpID, absDB)
@@ -2477,7 +2513,9 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 		if snap.LogicalDigest != rec.LogicalDigest {
 			return nil, fmt.Errorf("completed database logical digest mismatch on resume (expected %s, got %s)", rec.LogicalDigest, snap.LogicalDigest)
 		}
-		_ = safeRemoveWorkDir(rec.WorkDir)
+		if err := safeRemoveWorkDir(rec.WorkDir); err != nil {
+			warnOut(opts.Warnf, "remove %s by hand, it can hold plain data: %v", rec.WorkDir, err)
+		}
 		markerPath := opStateMarkerPath(rec.DBPath)
 		if err := os.Remove(markerPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("remove completed marker %s: %w", markerPath, err)
@@ -2610,83 +2648,38 @@ func AbortDatabaseOperation(ctx context.Context, opts AbortOptions) error {
 		return fmt.Errorf("cannot abort operation %s at step %s: atomic swap already occurred (use 'blazelog db resume' to complete verification, or 'blazelog db rollback' to restore the old generation)", rec.OpID, rec.Step)
 	}
 
+	unchanged := false
 	switch rec.Step {
 	case StepLocked, StepColdCopyStarted:
 		if _, _, _, err := checkSourceRegularSet(rec.DBPath); err != nil {
 			return fmt.Errorf("cannot abort: original database check failed: %w", err)
 		}
+		unchanged = true
 	case StepColdCopyVerified, StepTrialRestoreVerified:
-		// No live file has been changed by the operation yet.
-		if verifySourceSetMatchesRecord(rec) == nil {
-			break
-		}
-		// Newer writes: recover the current WAL only on a copy.
-		if _, _, _, err := checkSourceRegularSet(absDB); err != nil {
-			return fmt.Errorf("cannot abort: %w", err)
-		}
-		if rec.Operation == OpRotateKey && len(opts.OldDBKey) == 0 {
-			return errors.New("BLAZELOG_OLD_DB_KEY is required to verify the original database")
-		}
-		probe, cleanup, err := copyDBSetForReadOnlyCheckIn(absDB, filepath.Dir(rec.WorkDir))
-		if err != nil {
-			return fmt.Errorf("cannot abort: %w", err)
-		}
-		defer cleanup()
-		db, closeFn, err := openSourceDB(probe, rec.Operation, opts.OldDBKey, false)
-		if err != nil {
-			return sanitizeKeyError(fmt.Errorf("cannot abort: %w", err), opts.OldDBKey)
-		}
-		_, checkErr := validateDatabaseStructure(ctx, db, rec.AllowExistingFKOrphans, rec.Operation == OpRotateKey)
-		if err := errors.Join(checkErr, closeFn()); err != nil {
-			return sanitizeKeyError(fmt.Errorf("cannot abort: %w", err), opts.OldDBKey)
-		}
-	case StepOriginalCheckpointStarted:
-		if rec.Operation == OpRotateKey && len(opts.OldDBKey) == 0 {
-			return errors.New("BLAZELOG_OLD_DB_KEY is required to verify the original encrypted database before aborting a rotation interrupted during checkpoint")
-		}
-		db, closeFn, err := openSourceDB(rec.DBPath, rec.Operation, opts.OldDBKey, true)
-		if err != nil {
-			return sanitizeKeyError(fmt.Errorf("cannot abort: original database cannot be opened (%w); restore from verified backup %s with 'blazelog db rollback'", err, rec.BackupDir), opts.OldDBKey)
-		}
-		icErr := checkSQLiteIntegrity(ctx, db)
-		var snap *LogicalSnapshot
-		var snapErr error
-		if icErr == nil {
-			snap, snapErr = computeLogicalSnapshot(ctx, db)
-		}
-		closeErr := closeFn()
-		if icErr != nil || snapErr != nil || closeErr != nil || (rec.LogicalDigest != "" && snap.LogicalDigest != rec.LogicalDigest) {
-			return fmt.Errorf("cannot abort: original database integrity or logical digest failed verification; restore from verified backup %s with 'blazelog db rollback'", rec.BackupDir)
-		}
-	case StepCheckpointVerified, StepExportStarted, StepExportDone, StepTargetVerified:
-		if err := verifyFileMatchesClean(rec.DBPath, rec.SourceCleanSHA256); err != nil {
-			return fmt.Errorf("cannot abort: original database does not match clean pre-swap checksum (%w); restore from %s with 'blazelog db rollback'", err, rec.BackupDir)
-		}
-	case StepSwapPrepared:
-		if _, exists, serr := statRegularOptional(rec.DBPath); serr != nil || !exists {
-			return fmt.Errorf("cannot abort: %s is missing or non-regular; restore from %s with 'blazelog db rollback'", rec.DBPath, rec.BackupDir)
-		}
-		curSHA, _, err := hashRegularFile(rec.DBPath)
-		if err != nil {
-			return fmt.Errorf("cannot abort: %s is unreadable (%w); restore from %s with 'blazelog db rollback'", rec.DBPath, err, rec.BackupDir)
-		}
-		if curSHA == rec.TargetCleanSHA256 {
+		unchanged = verifySourceSetMatchesRecord(rec) == nil
+	case StepOriginalCheckpointStarted: // the checkpoint may have stopped half way
+	case StepCheckpointVerified, StepExportStarted, StepExportDone, StepTargetVerified, StepSwapPrepared:
+		if rec.TargetCleanSHA256 != "" && verifyFileMatchesClean(rec.DBPath, rec.TargetCleanSHA256) == nil {
 			return fmt.Errorf("cannot abort operation %s: atomic swap already took effect on disk (use 'blazelog db resume' or 'blazelog db rollback')", rec.OpID)
 		}
-		if curSHA != rec.SourceCleanSHA256 {
-			return fmt.Errorf("cannot abort: %s matches neither source nor target checksum; restore from %s with 'blazelog db rollback'", rec.DBPath, rec.BackupDir)
-		}
-		if err := assertNoSidecars(rec.DBPath); err != nil {
-			return fmt.Errorf("cannot abort: %w", err)
-		}
+		unchanged = verifyFileMatchesClean(rec.DBPath, rec.SourceCleanSHA256) == nil
 	default:
 		return fmt.Errorf("cannot abort unrecognized step %q", rec.Step)
 	}
+	if !unchanged {
+		if err := checkChangedSource(ctx, rec, opts.OldDBKey); err != nil {
+			return sanitizeKeyError(fmt.Errorf("cannot abort: %w; if the original is damaged, restore from %s with 'blazelog db rollback'", err, rec.BackupDir), opts.OldDBKey)
+		}
+	}
 
 	if rec.StagingPath != "" {
-		_ = removeFileAndSidecars(rec.StagingPath)
+		if err := removeFileAndSidecars(rec.StagingPath); err != nil {
+			return fmt.Errorf("remove staging file %s, then repeat the abort: %w", rec.StagingPath, err)
+		}
 	}
-	_ = safeRemoveWorkDir(rec.WorkDir)
+	if err := safeRemoveWorkDir(rec.WorkDir); err != nil {
+		return fmt.Errorf("remove work directory %s, it can hold plain data, then repeat the abort: %w", rec.WorkDir, err)
+	}
 
 	rec.Status = OpStatusAborted
 	rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -2701,6 +2694,28 @@ func AbortDatabaseOperation(ctx context.Context, opts AbortOptions) error {
 		return fmt.Errorf("remove operation marker %s: %w", markerPath, err)
 	}
 	return syncDir(filepath.Dir(rec.DBPath))
+}
+
+// checkChangedSource checks an original that the operation itself or newer commits changed.
+// It recovers a WAL or journal only on a private copy.
+func checkChangedSource(ctx context.Context, rec *OperationRecord, oldDBKey []byte) error {
+	if _, _, _, err := checkSourceRegularSet(rec.DBPath); err != nil {
+		return err
+	}
+	if rec.Operation == OpRotateKey && len(oldDBKey) == 0 {
+		return errors.New("BLAZELOG_OLD_DB_KEY is required to verify the original database")
+	}
+	probe, cleanup, err := copyDBSetForReadOnlyCheckIn(rec.DBPath, filepath.Dir(rec.WorkDir))
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	db, closeFn, err := openSourceDB(probe, rec.Operation, oldDBKey, false)
+	if err != nil {
+		return err
+	}
+	_, checkErr := validateDatabaseStructure(ctx, db, rec.AllowExistingFKOrphans, rec.Operation == OpRotateKey)
+	return errors.Join(checkErr, closeFn())
 }
 
 // RollbackDatabase explicitly restores the verified old generation from BackupDir into a clean,
