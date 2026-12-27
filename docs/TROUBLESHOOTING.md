@@ -3,6 +3,7 @@
 Commands run in `deployments/docker`, unless noted. Problems of the first installation are in [First Run](guides/first-run.md#if-something-goes-wrong).
 
 - [Where to look first](#where-to-look-first)
+- [`setup.sh` stops](#setupsh-stops)
 - [The server does not start](#the-server-does-not-start)
 - [Agents](#agents)
 - [Entries are missing or wrong](#entries-are-missing-or-wrong)
@@ -22,6 +23,16 @@ curl --cacert certs/ca/ca.crt https://localhost:8080/health/ready
 The last command names the part that does not work, such as `clickhouse`. With a certificate of a public CA, leave out `--cacert` and use the server's name.
 
 Without Docker: `journalctl -u blazelog-server` and `journalctl -u blazelog-agent`.
+
+---
+
+## `setup.sh` stops
+
+| Message | What to do |
+|---------|------------|
+| `Expected existing ClickHouse tables` or `Expected an existing database`, and the server **has run** before | The project name or the volumes are not the ones of your installation. Check `COMPOSE_PROJECT_NAME` and `docker volume ls`; do not start the server |
+| The same, on a new machine where the server **has never run** | Setup finished but nothing was started: run `docker compose up -d --wait`. If setup itself stopped half way and there is no database yet, remove `certs/` and run `./setup.sh --install` again |
+| `This shell has another BLAZELOG_DB_KEY than .env` | Run the `unset` command from the message, or open a new shell |
 
 ---
 

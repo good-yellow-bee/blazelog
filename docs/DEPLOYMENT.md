@@ -190,12 +190,12 @@ Save the exact configuration, image versions and a separate, protected copy of t
 
 The archive holds an encrypted database only. For a plain database follow [Upgrading a plain database](#upgrading-a-plain-database), which converts it first.
 
-1. Pause incoming logs and other jobs. Let the agent send its queue before stopping it, and check the queue with the second block: every `buffer.dat` must have the empty size of 20 bytes. If one is larger, start the agent again with the server running and repeat. Preserve the agent's reading positions separately. Never replace a live queue with older positions. Stop server writes and save the row count and content sum with your recovery records.
+1. Pause incoming logs and other jobs. Let the agent send its queue before stopping it, and check the queue with the second block: every `buffer.dat` must have the empty size of 20 bytes. If one is larger, start the agent again with the server running and repeat. Preserve the agent's reading positions separately. Never replace a live queue with older positions. Stop server writes and save the row count and content sum of each day with your recovery records.
 
 ```sh
 set -euo pipefail
 docker compose --profile agent stop agent server
-check='SELECT count(), sum(cityHash64(*)) FROM blazelog.logs'
+check='SELECT _date, count(), sum(cityHash64(*)) FROM blazelog.logs GROUP BY _date ORDER BY _date'
 docker compose exec -T clickhouse clickhouse-client --query "$check"
 docker compose stop clickhouse
 ```
@@ -205,7 +205,7 @@ docker compose --profile agent run --rm --no-deps -T --entrypoint sh agent -c \
   'find /var/lib/blazelog -name buffer.dat -exec stat -c "%s %n" {} +'
 ```
 
-Expect two numbers, followed by a stopped ClickHouse container. If any step fails, stop the procedure. Do not copy a running volume.
+Expect one line per day, followed by a stopped ClickHouse container. If any step fails, stop the procedure. Do not copy a running volume.
 
 2. Create the archive with read-only mounts. The offline container uses UID 0 to read both owners' files and has no network.
 
@@ -253,7 +253,7 @@ set -euo pipefail
 ./setup.sh --restore
 ```
 
-3. Use only internal networks and no published ports. Keep agents and external jobs stopped. Review retention and pending jobs before starting. Check ClickHouse **before** the server starts. Expect `1` and the two recorded numbers. Stop if either differs.
+3. Use only internal networks and no published ports. Keep agents and external jobs stopped. Review retention and pending jobs before starting. Check ClickHouse **before** the server starts. Expect `1` and the recorded lines. ClickHouse deletes entries older than `retention_days` by itself soon after it starts, so days past that limit may be smaller or missing. Stop if any other day differs.
 
 ```sh
 separator=${COMPOSE_PATH_SEPARATOR:-:}
@@ -262,7 +262,7 @@ if [ -z "${COMPOSE_FILE:-}" ] && [ -f docker-compose.override.yml ]; then
   files="$files${separator}docker-compose.override.yml"
 fi
 trial() { COMPOSE_FILE="$files${separator}restore-check.yml" docker compose "$@"; }
-check='SELECT count(), sum(cityHash64(*)) FROM blazelog.logs'
+check='SELECT _date, count(), sum(cityHash64(*)) FROM blazelog.logs GROUP BY _date ORDER BY _date'
 trial up -d --wait clickhouse
 trial exec -T clickhouse clickhouse-client --query "CHECK TABLE blazelog.logs"
 trial exec -T clickhouse clickhouse-client --query "$check"
@@ -286,7 +286,13 @@ printf '%s\n' "$LOGIN_USER" "$LOGIN_PASSWORD" | jq -Rn '{username:input,password
 trial stop
 ```
 
-For a rehearsal, finish here. For a live switch, stop the original project in its own checkout with its original project name. If writes occurred since backup, require explicit approval for any loss before proceeding. In the recovery checkout remove the isolated containers and networks without removing volumes, then start the entire verified project. Expect `healthy` before reconnecting agents and clients. If startup fails before writes, stop the new project and restart the original with its own secrets.
+For a rehearsal, finish here. For a live switch, stop the original project in its own checkout with its original project name. If writes occurred since backup, require explicit approval for any loss before proceeding. In the recovery checkout remove the isolated containers and networks without removing volumes. If an agent runs on this machine, copy its reading positions with the block below, or it skips the lines written meanwhile. Then start the entire verified project. Expect `healthy` before reconnecting agents and clients. If startup fails before writes, stop the new project and restart the original with its own secrets.
+
+```sh
+OLD=blazelog   # name of the original project, its agent is stopped
+docker volume create "$COMPOSE_PROJECT_NAME-agent-data"
+docker run --rm --network none -v "$OLD-agent-data:/from:ro" -v "$COMPOSE_PROJECT_NAME-agent-data:/to" alpine:3.25 cp -a /from/. /to/
+```
 
 ```sh
 trial down
@@ -322,9 +328,11 @@ umask 077
 mkdir -p "$MAINTENANCE/work"
 offline_db() {
   docker compose run --rm --no-deps -T --user 0 -v "$MAINTENANCE:/maintenance" \
-    -e "BLAZELOG_DB_KEY=${BLAZELOG_DB_KEY:?}" -e BLAZELOG_OLD_DB_KEY -e BLAZELOG_BACKUP_KEY server db "$@"
+    -e BLAZELOG_DB_KEY -e BLAZELOG_OLD_DB_KEY -e BLAZELOG_BACKUP_KEY server db "$@"
 }
 ```
+
+Load the keys the command needs into these variables and `export` them. Passed by name like this, they do not show up in the process list.
 
 In the commands below write `offline_db` for `./blazelog db`, `/data/blazelog.db` for `$DB` and `/maintenance` for `$PWD`. The master key comes from `.env`. The free space inside Docker counts too: `docker compose run --rm --no-deps -T --entrypoint df server -k /data`.
 
@@ -354,7 +362,7 @@ Load a fresh v2 from the password manager into `BLAZELOG_DB_KEY`. Leave the old 
 ./blazelog db verify --db "$DB"
 ```
 
-Expect a successful rotation and verification with matching digest and SSH count. Lines with `ERROR CORE` before the success message come from the check that the new key does not open the old file yet. Update the server environment to v2 before restarting. A missing key cannot be replaced by generating a new value.
+Expect a successful rotation and verification with matching digest and SSH count. Lines with `ERROR CORE` before the success message come from the check that the new key does not open the old file yet. Update the server environment to v2 before restarting. With Docker put v2 into `.env`, then run `unset BLAZELOG_DB_KEY BLAZELOG_OLD_DB_KEY`: a value in the shell wins over `.env` and would hide a mistake there until the next restart. A missing key cannot be replaced by generating a new value.
 
 ### Interrupted operation
 
@@ -428,13 +436,17 @@ Agents authenticate with a key, so every agent needs one after this update, and 
 
 The server opens encrypted databases only. It refuses to start with a plain file and leaves it unchanged, so convert the file once. The conversion first makes and checks its own encrypted copy of the plain file, and it does not touch ClickHouse. Rehearse on a copy, see the [space and time limits](#offline-sqlite-maintenance).
 
-1. Before the stop: prepare the new checkout with the same project name, `.env`, `config/` and `certs/`, and keep the old checkout and its images. Use `BLAZELOG_DB_KEY` from `.env`; if it is missing, add a random one, for example from `openssl rand -base64 32`. Create another random value as `BLAZELOG_BACKUP_KEY`, but do not add it to `.env`. Save both in the password manager as version 1. Then build the image:
+1. Before the stop: prepare the new checkout with the same project name, `.env`, `config/` and `certs/`, and keep the old checkout and its images. Use `BLAZELOG_DB_KEY` from `.env`; if it is missing, add a random one, for example from `openssl rand -base64 32`. Create another random value as `BLAZELOG_BACKUP_KEY`, but do not add it to `.env`. Save both in the password manager as version 1. Then keep the old images under a name of their own, tell the **old** checkout to use them, and build the new one. If you use your own `VERSION`, set a new value in the new checkout instead.
 
 ```sh
+for image in server agent; do
+  if docker image inspect "blazelog/$image:latest" >/dev/null 2>&1; then docker tag "blazelog/$image:latest" "blazelog/$image:before-upgrade"; fi
+done
+echo VERSION=before-upgrade >> /path/to/old/checkout/deployments/docker/.env
 docker compose build server
 ```
 
-2. Stop the installation as in step 1 of [Backup](#backup). In the new checkout load both keys into `BLAZELOG_DB_KEY` and `BLAZELOG_BACKUP_KEY`, define `offline_db` from [Commands for the Docker installation](#commands-for-the-docker-installation), and convert:
+2. Stop the installation as in step 1 of [Backup](#backup). In the new checkout load both keys into `BLAZELOG_DB_KEY` and `BLAZELOG_BACKUP_KEY`, `export` them, define `offline_db` from [Commands for the Docker installation](#commands-for-the-docker-installation), and convert:
 
 ```sh
 offline_db convert --db /data/blazelog.db --backup-dir /maintenance/cold-v1 --work-dir /maintenance/work --key-id v1
@@ -453,7 +465,7 @@ docker compose exec -T server /blazelog-server health -c /etc/blazelog/server.ya
 
 Expect `Existing installation verified.` and `healthy`. Log in, then resume the agents.
 
-To go back before new data was accepted, stop everything and restore the old file into a clean directory. Then put it back into the volume, keep the encrypted one aside, and start the old checkout:
+To go back before new data was accepted, stop everything and restore the old file into a clean directory. Then put it back into the volume, keep the encrypted one aside, and start the old checkout with `docker compose up -d --wait server`:
 
 ```sh
 docker compose --profile agent down
@@ -486,7 +498,7 @@ Also changed:
 
 ## Development
 
-Needs the Go version in `go.mod` and a C compiler. Everything here runs in the root of the repository with encrypted SQLite and local HTTP on `127.0.0.1` only.
+Needs the Go version in `go.mod`, a C compiler and the OpenSSL 3 development files (`libssl-dev` on Debian and Ubuntu, `brew install openssl@3` on macOS). Everything here runs in the root of the repository with encrypted SQLite and local HTTP on `127.0.0.1` only.
 
 ```sh
 make build

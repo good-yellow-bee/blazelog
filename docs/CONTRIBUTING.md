@@ -12,6 +12,7 @@ How to set up a development environment and contribute code.
 |------|---------|--------------|
 | Go | 1.27.5+ (see `go.mod`) | [golang.org](https://golang.org/dl/) |
 | C compiler | - | gcc or clang, for SQLite |
+| OpenSSL development files | 3.x | `libssl-dev`, or `openssl@3` from Homebrew |
 | Node.js | 20 (used by CI) | For the browser tests in `e2e/` |
 | Docker | - | For ClickHouse and the [test bench](../test/bench/README.md) |
 | Make | - | Build automation |
