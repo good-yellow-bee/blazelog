@@ -706,27 +706,33 @@ func ensureDirSynced(dir string, perm os.FileMode, syncDir func(string) error) (
 			missing = append(missing, current)
 		}
 		// Remove only empty directories we created, so a retry repeats any failed sync.
-		for i := len(missing) - 1; i >= 0; i-- {
-			if err := os.Mkdir(missing[i], perm); err != nil {
-				return fmt.Errorf("create directory %s: %w", missing[i], err)
+		created := make([]os.FileInfo, len(missing))
+		defer func() {
+			if err == nil {
+				return
 			}
-			created, statErr := os.Lstat(missing[i])
-			if statErr != nil {
-				return statErr
-			}
-			defer func(path string) {
-				if err == nil {
-					return
+			for i, path := range missing {
+				if created[i] == nil {
+					continue
 				}
 				current, statErr := os.Lstat(path)
-				if statErr != nil || !os.SameFile(created, current) {
+				if statErr != nil || !os.SameFile(created[i], current) {
 					err = errors.Join(err, statErr)
-					return
+					continue
 				}
 				if removeErr := syscall.Rmdir(path); removeErr != nil {
 					err = errors.Join(err, fmt.Errorf("remove directory %s: %w", path, removeErr))
 				}
-			}(missing[i])
+			}
+		}()
+		for i := len(missing) - 1; i >= 0; i-- {
+			if err := os.Mkdir(missing[i], perm); err != nil {
+				return fmt.Errorf("create directory %s: %w", missing[i], err)
+			}
+			created[i], err = os.Lstat(missing[i])
+			if err != nil {
+				return err
+			}
 		}
 		if err := os.Chmod(dir, perm); err != nil {
 			return fmt.Errorf("chmod directory %s: %w", dir, err)
