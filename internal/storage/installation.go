@@ -234,6 +234,10 @@ func packVolume(ctx context.Context, tw *tar.Writer, dir, part, db string) error
 		if err != nil {
 			return err
 		}
+		// A killed process can leave an operation record that never took effect.
+		if part == "data" && info.Mode().IsRegular() && strings.HasPrefix(name, filepath.Base(opStateMarkerPath(db))+".tmp.") {
+			return nil
+		}
 		if name != "." {
 			if part == "data" && name != db && name != db+"-wal" && name != db+"-journal" && name != db+"-shm" && name != db+".dblock" {
 				return errors.New("unexpected SQLite volume entry")

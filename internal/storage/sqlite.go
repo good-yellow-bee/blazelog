@@ -906,7 +906,7 @@ func (s *SQLiteStorage) Open() error {
 
 	// Validate key, engine, and BlazeLog schema BEFORE creating .dblock or opening rw,
 	// so any refusal leaves the directory byte-for-byte unchanged.
-	_, hasJournal, err := statRegularOptional(absPath + "-journal")
+	journal, hasJournal, err := statRegularOptional(absPath + "-journal")
 	if err != nil {
 		return err
 	}
@@ -914,7 +914,7 @@ func (s *SQLiteStorage) Open() error {
 	if err != nil {
 		return err
 	}
-	if hasJournal {
+	if hasJournal && journal.Size() > 0 { // SQLite has nothing to recover from an empty one
 		if err := s.validateWithPrivateCopy(absPath); err != nil {
 			return err
 		}

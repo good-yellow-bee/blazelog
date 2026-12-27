@@ -59,6 +59,8 @@ func TestInstallationArchive(t *testing.T) {
 		t.Fatalf("busy database: %v", err)
 	}
 	must(busy.Close())
+	leftover := o.DBName + ".dbop.json.tmp.1234abcd"
+	must(os.WriteFile(filepath.Join(o.Data, leftover), []byte("{"), 0600))
 	res, err := BackupInstallation(ctx, &o)
 	must(err)
 	if res.LogicalDigest != converted.LogicalDigest || res.SSHCredentialsChecked == 0 {
@@ -152,6 +154,9 @@ func TestInstallationArchive(t *testing.T) {
 	must(err)
 	if restored.LogicalDigest != res.LogicalDigest || restored.SSHCredentialsChecked != res.SSHCredentialsChecked {
 		t.Fatal("restore differs")
+	}
+	if _, err := os.Stat(filepath.Join(target.Data, leftover)); !os.IsNotExist(err) {
+		t.Fatal("restored an unfinished operation record")
 	}
 	for _, file := range []string{"ca/ca.key", ".env"} {
 		if _, err := os.Stat(filepath.Join(target.Certificates, file)); !os.IsNotExist(err) {

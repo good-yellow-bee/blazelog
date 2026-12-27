@@ -860,12 +860,22 @@ func TestDBConvert_InterruptBeforeAndAfterEveryStepAndBetweenRenameAndDirSync(t 
 		st := st
 		cases = append(cases, faultCase{
 			name:            "before_" + string(st),
-			hooks:           &convertHooks{beforeStep: func(s DBOperationStep) error { if s == st { return errInjected }; return nil }},
+			hooks: &convertHooks{beforeStep: func(s DBOperationStep) error {
+				if s == st {
+					return errInjected
+				}
+				return nil
+			}},
 			expectAbortOnly: st == StepLocked || st == StepColdCopyStarted || st == StepColdCopyVerified,
 		})
 		cases = append(cases, faultCase{
 			name:            "after_" + string(st),
-			hooks:           &convertHooks{afterStep: func(s DBOperationStep) error { if s == st { return errInjected }; return nil }},
+			hooks: &convertHooks{afterStep: func(s DBOperationStep) error {
+				if s == st {
+					return errInjected
+				}
+				return nil
+			}},
 			expectAbortOnly: st == StepLocked || st == StepColdCopyStarted,
 			wipeWorkDir:     st == StepExportDone || st == StepSwapPrepared,
 		})
@@ -2115,5 +2125,189 @@ func TestAbortLiveSource(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A process killed right after SQLite created its rollback journal leaves an empty file behind.
+// Outside WAL mode, reading alone never removes it.
+func TestDBConvert_EmptyJournalLeftByKilledProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("offline conversion is refused on Windows")
+	}
+	ctx := context.Background()
+	leaveJournal := func(dbPath string) {
+		if err := os.WriteFile(dbPath+"-journal", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "db", "blazelog.db")
+	if err := os.Mkdir(filepath.Dir(dbPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	createRichPlainDB(t, dbPath, len(migrations), true)
+	if _, err := recoverAndCheckpointToDelete(ctx, dbPath, OpConvert, nil, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	leaveJournal(dbPath)
+
+	errKilled := errors.New("killed")
+	opts := &ConvertOptions{
+		DBPath: dbPath, BackupDir: filepath.Join(root, "cold-1"), WorkDir: filepath.Join(root, "work"),
+		NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+		hooks: &convertHooks{afterStep: func(s DBOperationStep) error {
+			if s == StepOriginalCheckpointStarted {
+				leaveJournal(dbPath)
+				return errKilled
+			}
+			return nil
+		}},
+	}
+	if _, err := ConvertDatabase(ctx, opts); !errors.Is(err, errKilled) {
+		t.Fatalf("convert with an empty journal: %v", err)
+	}
+	if _, err := ResumeDatabaseOperation(ctx, &ResumeOptions{
+		DBPath: dbPath, NewDBKey: opts.NewDBKey, BackupKey: opts.BackupKey, MasterKey: opts.MasterKey,
+	}); err != nil {
+		t.Fatalf("resume with an empty journal: %v", err)
+	}
+	leaveJournal(dbPath)
+	res, err := RotateDatabaseKey(ctx, &RotateKeyOptions{
+		DBPath: dbPath, BackupDir: filepath.Join(root, "cold-2"), WorkDir: opts.WorkDir,
+		OldDBKey: []byte(testKeyV1), NewDBKey: []byte(testKeyV2), BackupKey: opts.BackupKey, MasterKey: opts.MasterKey,
+	})
+	if err != nil {
+		t.Fatalf("rotate with an empty journal: %v", err)
+	}
+	if res.TableCounts["users"] != 3 {
+		t.Fatalf("users = %d, want 3", res.TableCounts["users"])
+	}
+	if err := assertNoSidecars(dbPath); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The unchanged original must become usable again even when it never passed the checks.
+func TestOpenIgnoresEmptyJournal(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "blazelog.db")
+	store := NewSQLiteStorage(dbPath, []byte(testKeyV1), []byte(testMasterKey))
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath+"-journal", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BLAZELOG_TEMP_DIR", dbPath) // a file: no place for a full copy
+	store = NewSQLiteStorage(dbPath, []byte(testKeyV1), []byte(testMasterKey))
+	if err := store.Open(); err != nil {
+		t.Fatalf("empty journal needs a full copy of the database: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAbortUnchangedDamagedSource(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("offline conversion")
+	}
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "live.db")
+	createRichPlainDB(t, path, len(migrations), false)
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(bytes.Repeat([]byte{0xff}, 4096), 3*4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := hashRegularFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConvertDatabase(ctx, &ConvertOptions{DBPath: path, BackupDir: t.TempDir(), WorkDir: t.TempDir(), NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey)}); err == nil {
+		t.Fatal("converted a damaged database")
+	}
+	if _, err := os.Stat(opStateMarkerPath(path)); err != nil {
+		t.Fatalf("marker: %v", err)
+	}
+	if err := AbortDatabaseOperation(ctx, AbortOptions{DBPath: path}); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	if after, _, err := hashRegularFile(path); err != nil || before != after {
+		t.Fatalf("source changed: %v", err)
+	}
+	if err := checkOpMarkerAbsent(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDBCompare_DetectsEverySchemaAndRowDifference(t *testing.T) {
+	ctx := t.Context()
+	open := func(change string) *sql.DB {
+		db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "x.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		db.SetMaxOpenConns(1)
+		if _, err := db.ExecContext(ctx, `
+			CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT);
+			INSERT INTO schema_migrations VALUES (1,'one'),(2,'two');
+			CREATE TABLE seq (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT);
+			INSERT INTO seq(v) VALUES ('a'),('b');
+			CREATE TABLE pair (a TEXT, b TEXT, role TEXT, PRIMARY KEY (a, b));
+			INSERT INTO pair VALUES ('p1','u1','viewer'),('p1','u2','viewer'),('p2','u1','viewer');
+			CREATE INDEX pair_role ON pair(role);
+			CREATE VIEW v AS SELECT a FROM pair;
+			CREATE TRIGGER trg AFTER DELETE ON pair BEGIN DELETE FROM seq WHERE v = old.a; END;
+			PRAGMA user_version = 5; PRAGMA application_id = 7;`+change); err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	base := open("")
+	want, err := computeLogicalSnapshot(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]string{
+		"nothing":              "",
+		"table definition":     "ALTER TABLE seq ADD COLUMN extra TEXT",
+		"index definition":     "DROP INDEX pair_role; CREATE INDEX pair_role ON pair(role, a)",
+		"index missing":        "DROP INDEX pair_role",
+		"view definition":      "DROP VIEW v; CREATE VIEW v AS SELECT b FROM pair",
+		"trigger definition":   "DROP TRIGGER trg; CREATE TRIGGER trg AFTER DELETE ON pair BEGIN DELETE FROM seq WHERE v = old.b; END",
+		"trigger missing":      "DROP TRIGGER trg",
+		"sequence":             "UPDATE sqlite_sequence SET seq = 9 WHERE name = 'seq'",
+		"row missing":          "DROP TRIGGER trg; DELETE FROM pair WHERE a = 'p2'; CREATE TRIGGER trg AFTER DELETE ON pair BEGIN DELETE FROM seq WHERE v = old.a; END",
+		"row added":            "INSERT INTO pair VALUES ('p3','u1','viewer')",
+		"composite key":        "UPDATE pair SET b = 'u3' WHERE a = 'p1' AND b = 'u2'",
+		"value":                "UPDATE pair SET role = 'admin' WHERE a = 'p2'",
+		"migration history":    "UPDATE schema_migrations SET name = 'other' WHERE version = 2",
+		"user_version":         "PRAGMA user_version = 6",
+		"application_id":       "PRAGMA application_id = 8",
+		"insertion order only": "DROP TRIGGER trg; DELETE FROM pair; INSERT INTO pair VALUES ('p2','u1','viewer'),('p1','u2','viewer'),('p1','u1','viewer'); CREATE TRIGGER trg AFTER DELETE ON pair BEGIN DELETE FROM seq WHERE v = old.a; END",
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := open(change)
+			same := name == "nothing" || name == "insertion order only"
+			if err := compareDatabasesFull(ctx, base, other); (err == nil) != same {
+				t.Errorf("comparison: %v", err)
+			}
+			got, err := computeLogicalSnapshot(ctx, other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.LogicalDigest == want.LogicalDigest) != same {
+				t.Error("digest does not follow the content")
+			}
+		})
 	}
 }

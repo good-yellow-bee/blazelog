@@ -929,11 +929,20 @@ func recoverAndCheckpointToDelete(ctx context.Context, path string, op DBOperati
 		_ = closeFn()
 		return nil, fmt.Errorf("failed to switch journal_mode to DELETE (got %q)", newMode)
 	}
-	// If a rollback -journal file still exists (e.g. from PERSIST/TRUNCATE mode or an unsynced
-	// crash header), run a no-op IMMEDIATE transaction so SQLite itself finalizes and unlinks it.
-	if _, hasJournal, jerr := statRegularOptional(path + "-journal"); jerr == nil && hasJournal {
-		if _, berr := db.ExecContext(ctx, "BEGIN IMMEDIATE"); berr == nil {
-			_, _ = db.ExecContext(ctx, "ROLLBACK")
+	// A killed process can leave an empty -journal. SQLite ignores it when reading and unlinks it
+	// only when it commits a write, so store the unchanged user_version once.
+	if _, hasJournal, err := statRegularOptional(path + "-journal"); err != nil {
+		_ = closeFn()
+		return nil, err
+	} else if hasJournal {
+		var userVersion int64
+		err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&userVersion)
+		if err == nil {
+			_, err = db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", userVersion))
+		}
+		if err != nil {
+			_ = closeFn()
+			return nil, sanitizeKeyError(fmt.Errorf("clear leftover rollback journal: %w", err), oldDBKey)
 		}
 	}
 
@@ -2607,7 +2616,11 @@ func AbortDatabaseOperation(ctx context.Context, opts AbortOptions) error {
 			return fmt.Errorf("cannot abort: original database check failed: %w", err)
 		}
 	case StepColdCopyVerified, StepTrialRestoreVerified:
-		// No live file has been changed by the operation yet. Recover the current WAL only on a copy.
+		// No live file has been changed by the operation yet.
+		if verifySourceSetMatchesRecord(rec) == nil {
+			break
+		}
+		// Newer writes: recover the current WAL only on a copy.
 		if _, _, _, err := checkSourceRegularSet(absDB); err != nil {
 			return fmt.Errorf("cannot abort: %w", err)
 		}
@@ -2623,9 +2636,7 @@ func AbortDatabaseOperation(ctx context.Context, opts AbortOptions) error {
 		if err != nil {
 			return sanitizeKeyError(fmt.Errorf("cannot abort: %w", err), opts.OldDBKey)
 		}
-		// An unchanged source may have been rejected precisely because of existing orphans.
-		allowOrphans := rec.AllowExistingFKOrphans || verifySourceSetMatchesRecord(rec) == nil
-		_, checkErr := validateDatabaseStructure(ctx, db, allowOrphans, rec.Operation == OpRotateKey)
+		_, checkErr := validateDatabaseStructure(ctx, db, rec.AllowExistingFKOrphans, rec.Operation == OpRotateKey)
 		if err := errors.Join(checkErr, closeFn()); err != nil {
 			return sanitizeKeyError(fmt.Errorf("cannot abort: %w", err), opts.OldDBKey)
 		}
