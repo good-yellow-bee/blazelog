@@ -156,6 +156,7 @@ func TestSetupAddsAdminPassword(t *testing.T) {
 		}
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
+"compose -f"|"compose --env-file") cat > /dev/null ;;
 "compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") echo /data/blazelog.db ;;
 "volume inspect") echo "no such volume" >&2; exit 1 ;;
@@ -183,6 +184,7 @@ func TestSetupRefusesMissingDBKeyWhenDBExists(t *testing.T) {
 		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
+"compose -f"|"compose --env-file") cat > /dev/null ;;
 "compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
@@ -210,6 +212,7 @@ exit 0
 		write(t, filepath.Join(dir, ".env"), "BLAZELOG_MASTER_KEY=existing-master-key-32-bytes-long!!\n")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
+"compose -f"|"compose --env-file") cat > /dev/null ;;
 "compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
@@ -235,6 +238,7 @@ exit 0
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 echo "$*" >> `+log+`
 case "$1 $2" in
+"compose -f"|"compose --env-file") cat > /dev/null ;;
 "compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo "Error response from daemon: get blazelog-data: no such volume" >&2; exit 1 ;;
@@ -258,6 +262,7 @@ exit 0
 		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
+"compose -f"|"compose --env-file") cat > /dev/null ;;
 "compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
@@ -310,6 +315,7 @@ exit 0
 				write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 echo "$*" >> `+log+`
 case "$1 $2" in
+"compose -f"|"compose --env-file") cat > /dev/null ;;
 "compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") case "$*" in *db-path*) echo "${TEST_DB:-/data/blazelog.db}";; esac ;;
 "volume inspect") echo '[{"Name":"blazelog-data"}]'; exit 0 ;;
@@ -374,7 +380,7 @@ func TestSetupKeepsKeyWrittenWithSpaces(t *testing.T) {
 	write(t, filepath.Join(dir, ".env"), "BLAZELOG_DB_KEY = in-file\n")
 	write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$*" in
-*"-f - "*) cat > /dev/null; echo same ;;
+*"-f - "*) case "$(cat)" in *"BLAZELOG_DB_KEY:+set"*) echo "- set" ;; *":+set"*) ;; *) echo same ;; esac ;;
 "compose config"*) echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run"*) echo /data/blazelog.db ;;
 "volume inspect"*) echo "no such volume" >&2; exit 1 ;;
@@ -391,6 +397,51 @@ esac
 	}
 }
 
+// setup.sh keeps or adds a secret by the value Compose reads from .env, not by the look of its lines.
+func TestSetupJudgesSecretsLikeCompose(t *testing.T) {
+	docker, err := exec.LookPath("docker")
+	if err != nil || exec.CommandContext(t.Context(), docker, "compose", "version").Run() != nil {
+		t.Skip("needs docker compose")
+	}
+	for name, tc := range map[string]struct {
+		env  string
+		kept bool
+	}{
+		"quoted, starts with a space": {`CLICKHOUSE_PASSWORD=" pass word"`, true},
+		"spaces around the sign":      {"CLICKHOUSE_PASSWORD = pass", true},
+		"last line has the value":     {"CLICKHOUSE_PASSWORD=\nexport CLICKHOUSE_PASSWORD=pass", true},
+		"last line is empty":          {"CLICKHOUSE_PASSWORD=pass\nCLICKHOUSE_PASSWORD=", false},
+		"empty quotes":                {`CLICKHOUSE_PASSWORD=""`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+			write(t, filepath.Join(dir, "config", "server.yaml"), "")
+			write(t, filepath.Join(dir, "config", "agent.yaml"), "")
+			write(t, filepath.Join(dir, ".env"), "BLAZELOG_DB_KEY=x\nBLAZELOG_MASTER_KEY=x\nBLAZELOG_JWT_SECRET=x\nBLAZELOG_CSRF_SECRET=x\n"+tc.env+"\n")
+			write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
+case "$*" in
+*"-f - "*) exec `+docker+` "$@" ;;
+"compose config"*) echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
+"compose run"*) echo /data/blazelog.db ;;
+"volume inspect"*) echo "no such volume" >&2; exit 1 ;;
+esac
+`)
+			env := []string{withPath(filepath.Join(dir, "bin"))}
+			if out, _ := run(dir, env, "bash", "setup.sh", "--update"); strings.Contains(out, "CLICKHOUSE_PASSWORD is missing") == tc.kept {
+				t.Errorf("--update: %s", out)
+			}
+			if out, err := run(dir, env, "bash", "setup.sh", "--install"); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			added := strings.Count(read(t, filepath.Join(dir, ".env")), "CLICKHOUSE_PASSWORD") > strings.Count(tc.env, "CLICKHOUSE_PASSWORD")
+			if added == tc.kept {
+				t.Errorf("new password added = %v", added)
+			}
+		})
+	}
+}
+
 func TestSetupExistingModesNeverInitialize(t *testing.T) {
 	for _, mode := range []string{"--restore", "--update"} {
 		dir := t.TempDir()
@@ -399,6 +450,7 @@ func TestSetupExistingModesNeverInitialize(t *testing.T) {
 		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
+"compose -f"|"compose --env-file") cat > /dev/null ;;
 "compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
 "compose run") echo /data/blazelog.db ;;
 "volume inspect") echo "no such volume" >&2; exit 1 ;;
@@ -440,6 +492,7 @@ func TestBackupCommandsUseProjectName(t *testing.T) {
 	write(t, filepath.Join(dir, "docker"), `#!/bin/sh
 echo "$1 $2 $3" >> `+log+`-calls
 case "$1 $2" in
+"compose -f"|"compose --env-file") cat > /dev/null ;;
 "image inspect") [ -z "$NO_IMAGE" ] ;;
 "compose config") echo '{"name":"shop","services":{"server":{"image":"test","environment":{"BLAZELOG_MASTER_KEY":"test-master","BLAZELOG_DB_KEY":"test-$$db"}}},"volumes":{"data":{"name":"'"${DATA:-shop-data}"'"},"clickhouse-data":{"name":"shop-clickhouse-data"}}}' ;;
 "run --rm") echo "$*" >> `+log+`; echo "$BLAZELOG_DB_KEY" > `+log+`-key ;;
@@ -627,6 +680,7 @@ func TestSetupRecoveryPreflight(t *testing.T) {
 	write(t, filepath.Join(dir, "docker"), `#!/bin/bash
 echo "$COMPOSE_FILE $*" >> calls
 case "$1 $2" in
+"compose -f") cat > /dev/null; echo "- set" ;;
 "compose config") sed "s|ROOT|$PWD|g" model.json ;;
 "compose run") case "$*" in
  *db-path*) echo /data/blazelog.db ;;

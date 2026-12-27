@@ -82,11 +82,13 @@ done
 
 env_file=
 # Let Compose read .env, so quotes, "export" and repeated lines count as they do for the server.
-compose_value() {
-    printf 'services: {x: {image: x, command: ["${%s-}"]}}' "$1" | docker compose ${env_file:+--env-file "$env_file"} -f - --project-directory . config
+compose_value() { # name, operator and word of the substitution
+    printf 'services: {x: {image: x, command: ["${%s%s}"]}}' "$1" "${2--}" | docker compose ${env_file:+--env-file "$env_file"} -f - --project-directory . config
 }
-has_secret() { # name, file
-    grep -Eq "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[=:][[:space:]]*[\"']?[^\"'[:space:]]" "$2"
+has_secret() { # name; does .env give it a value that is not empty?
+    local answer
+    answer=$(unset "$1"; compose_value "$1" ':+set') || exit 1
+    [[ "$answer" = *"- set"* ]]
 }
 check_shell_secrets() {
     local secret in_shell in_file
@@ -165,7 +167,7 @@ for vol in "$project-data" "$project-clickhouse-data"; do
                 echo clickhouse; exit 0
             fi
             if [ -f "$DB_PATH" ] && [ ! -L "$DB_PATH" ]; then echo exists
-            elif entries=$(find "$MOUNT" -mindepth 1 -print -quit); then
+            elif entries=$(find "$MOUNT" -mindepth 1 ! -path "$DB_PATH.dblock" -print -quit); then # a failed init-db leaves only its lock
                 if [ -n "$entries" ]; then echo occupied; else echo empty; fi
             else exit 1; fi')
         case "$probe" in
@@ -190,7 +192,7 @@ if [ "$mode" != install ]; then
     [ $# = 0 ] || echo "Existing certificates are kept, names and addresses are ignored: $*" >&2
     for secret in BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD; do
         if [ $secret = BLAZELOG_CSRF_SECRET ] && grep -Eq "^(export )?BLAZELOG_WEB_UI_ENABLED=[\"']?false" .env; then continue; fi
-        if ! has_secret "$secret" .env; then
+        if ! has_secret "$secret"; then
             echo "$secret is missing. Restore the matching secret from your password manager." >&2; exit 1
         fi
     done
@@ -229,7 +231,7 @@ fi
 
 add_secret() { # name, bytes
     local value
-    if ! has_secret "$1" "$env_file"; then
+    if ! has_secret "$1"; then
         value=$(openssl rand -base64 "$2")
         echo "$1=$value" >> "$env_file"
         echo ".env: added $1"

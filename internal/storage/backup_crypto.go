@@ -7,12 +7,14 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"golang.org/x/crypto/pbkdf2"
 )
@@ -27,6 +29,8 @@ const (
 	backupMaxChunkSize   = 4 * 1024 * 1024
 	backupHeaderSize     = 8 + backupSaltSize + backupNonceSize + 4
 	backupManifestDomain = "manifest-mac:"
+	keyCheckDomain       = "new-db-key-check:"
+	keyCheckPBKDF2Iters  = 256000 // as SQLCipher 4, so guessing is no cheaper than with the database file
 )
 
 func deriveBackupKey(password, salt []byte) []byte {
@@ -344,6 +348,32 @@ func verifyManifestMAC(payload []byte, backupKey []byte, saltHex, wantMACHex str
 	want, err := hex.DecodeString(wantMACHex)
 	if err != nil || !hmac.Equal(got, want) {
 		return errors.New("backup manifest authentication failed (wrong BLAZELOG_BACKUP_KEY or tampered manifest)")
+	}
+	return nil
+}
+
+// newKeyCheck returns "salt:value", which recognizes dbKey later without revealing it.
+func newKeyCheck(dbKey []byte) (string, error) {
+	salt := make([]byte, backupSaltSize)
+	if _, err := rand.Read(salt); err != nil {
+		return "", fmt.Errorf("generate key check salt: %w", err)
+	}
+	return hex.EncodeToString(salt) + ":" + hex.EncodeToString(deriveKeyCheck(dbKey, salt)), nil
+}
+
+func deriveKeyCheck(dbKey, salt []byte) []byte {
+	return pbkdf2.Key(dbKey, append([]byte(keyCheckDomain), salt...), keyCheckPBKDF2Iters, backupKeySize, sha512.New)
+}
+
+func verifyKeyCheck(check string, dbKey []byte) error {
+	saltHex, valueHex, _ := strings.Cut(check, ":")
+	salt, saltErr := hex.DecodeString(saltHex)
+	value, valueErr := hex.DecodeString(valueHex)
+	if saltErr != nil || valueErr != nil || len(salt) != backupSaltSize || len(value) != backupKeySize {
+		return errors.New("the operation record has no valid check value for BLAZELOG_DB_KEY")
+	}
+	if !hmac.Equal(value, deriveKeyCheck(dbKey, salt)) {
+		return errors.New("BLAZELOG_DB_KEY is not the new key this operation started with")
 	}
 	return nil
 }

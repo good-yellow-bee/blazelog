@@ -2549,3 +2549,187 @@ func TestStateFileCannotBeTheMarker(t *testing.T) {
 		t.Fatalf("state file over the marker: %v", err)
 	}
 }
+
+func resumeWith(t *testing.T, dbPath, stateFile, newKey string) error {
+	t.Helper()
+	_, err := ResumeDatabaseOperation(t.Context(), &ResumeOptions{
+		DBPath: dbPath, StateFile: stateFile, NewDBKey: []byte(newKey), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+	})
+	return err
+}
+
+func fileSHA(t *testing.T, path string) string {
+	t.Helper()
+	sha, _, err := hashRegularFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha
+}
+
+func TestResumeNeedsIntactBackupBeforeSwap(t *testing.T) {
+	damage := []func(dir string) error{
+		func(dir string) error { return os.Remove(filepath.Join(dir, backupManifestName)) },
+		func(dir string) error { return os.Remove(filepath.Join(dir, "blazelog.db.enc")) },
+		func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, "blazelog.db.enc"), []byte("damaged"), 0o600)
+		},
+	}
+	for i, step := range []DBOperationStep{StepColdCopyVerified, StepTrialRestoreVerified, StepOriginalCheckpointStarted, StepCheckpointVerified, StepExportStarted, StepExportDone, StepTargetVerified, StepSwapPrepared} {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			dbPath, _ := interruptAfter(t, step)
+			rec, err := loadOpRecord(dbPath, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := damage[i%len(damage)](rec.BackupDir); err != nil {
+				t.Fatal(err)
+			}
+			before := fileSHA(t, dbPath)
+			if err := resumeWith(t, dbPath, "", testKeyV1); err == nil || !strings.Contains(err.Error(), "cold backup") {
+				t.Fatalf("resume without a usable backup: %v", err)
+			}
+			if fileSHA(t, dbPath) != before {
+				t.Fatal("the original changed")
+			}
+			if err := AbortDatabaseOperation(t.Context(), AbortOptions{DBPath: dbPath}); err != nil {
+				t.Fatalf("abort: %v", err)
+			}
+		})
+	}
+}
+
+func TestResumeRefusesKeysTheOperationDidNotStartWith(t *testing.T) {
+	for _, step := range []DBOperationStep{StepColdCopyVerified, StepCheckpointVerified, StepExportStarted, StepTargetVerified, StepSwapPrepared} {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			dbPath, _ := interruptAfter(t, step)
+			rec, err := loadOpRecord(dbPath, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(rec.StagingPath) // the export is then made again, with the key given to resume
+			before := fileSHA(t, dbPath)
+			for _, key := range []string{testBackupKey, testKeyV2} {
+				if err := resumeWith(t, dbPath, "", key); err == nil || !strings.Contains(err.Error(), "BLAZELOG_DB_KEY") {
+					t.Errorf("resume with another key: %v", err)
+				}
+			}
+			if fileSHA(t, dbPath) != before {
+				t.Fatal("the original changed")
+			}
+			if err := resumeWith(t, dbPath, "", testKeyV1); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(filepath.Join(rec.BackupDir, backupAuditRecordName))
+			if err != nil || strings.Contains(string(raw), "new_key_check") {
+				t.Fatalf("the finished record keeps the check value of the key: %v", err)
+			}
+		})
+	}
+}
+
+func TestOperationRecordMustBelongToTheActiveOperation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("offline conversion is refused on Windows")
+	}
+	ctx := t.Context()
+	dbPath, state := filepath.Join(t.TempDir(), "blazelog.db"), filepath.Join(t.TempDir(), "op.json")
+	createRichPlainDB(t, dbPath, len(migrations), false)
+	if _, err := ConvertDatabase(ctx, &ConvertOptions{
+		DBPath: dbPath, StateFile: state, BackupDir: t.TempDir(), WorkDir: t.TempDir(),
+		NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	earlier, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "earlier.json")
+	if err := os.WriteFile(other, earlier, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	errKilled := errors.New("killed")
+	for _, external := range []bool{true, false} {
+		opts := &RotateKeyOptions{
+			DBPath: dbPath, BackupDir: t.TempDir(), WorkDir: t.TempDir(),
+			OldDBKey: []byte(testKeyV1), NewDBKey: []byte(testKeyV2), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+			hooks: &convertHooks{afterStep: func(s DBOperationStep) error {
+				if s == StepCheckpointVerified {
+					return errKilled
+				}
+				return nil
+			}},
+		}
+		given := other
+		if external {
+			opts.StateFile, given = state, state
+		}
+		if _, err := RotateDatabaseKey(ctx, opts); !errors.Is(err, errKilled) {
+			t.Fatal(err)
+		}
+		current, _ := os.ReadFile(state)
+		if err := os.WriteFile(state, earlier, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := resumeWith(t, dbPath, given, testKeyV1); err == nil || !strings.Contains(err.Error(), "state file") {
+			t.Errorf("external=%v: resume with the record of an earlier operation: %v", external, err)
+		}
+		if err := AbortDatabaseOperation(ctx, AbortOptions{DBPath: dbPath, StateFile: given, OldDBKey: []byte(testKeyV1)}); err == nil || !strings.Contains(err.Error(), "state file") {
+			t.Errorf("external=%v: abort with the record of an earlier operation: %v", external, err)
+		}
+		if err := checkOpMarkerAbsent(dbPath); err == nil {
+			t.Fatalf("external=%v: the interrupted operation was released", external)
+		}
+		if external {
+			if err := os.WriteFile(state, current, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := AbortDatabaseOperation(ctx, AbortOptions{DBPath: dbPath, OldDBKey: []byte(testKeyV1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Another operation that takes the lock during Init must never lose the database under it.
+func TestInitHoldsTheMaintenanceLock(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "blazelog.db")
+	release, stopped := make(chan struct{}), make(chan bool)
+	go func() {
+		for {
+			select {
+			case <-release:
+				stopped <- false
+				return
+			default:
+			}
+			if _, err := os.Stat(dbPath); err != nil {
+				continue
+			}
+			if lock, err := acquireDBLock(dbLockPath(dbPath), true, true, -1, -1); err == nil {
+				<-release
+				_ = lock.Close()
+				stopped <- true
+				return
+			}
+		}
+	}()
+	store := NewSQLiteStorage(dbPath, []byte(testMasterKey), []byte(testKeyV1))
+	initErr := store.Init()
+	_ = store.Close()
+	close(release)
+	taken := <-stopped
+	t.Logf("lock taken by the other operation: %v, Init: %v", taken, initErr)
+	if initErr != nil && !taken {
+		t.Fatal(initErr)
+	}
+	again := NewSQLiteStorage(dbPath, []byte(testMasterKey), []byte(testKeyV1))
+	defer again.Close()
+	if err := again.Open(); err != nil {
+		t.Fatalf("the new database is gone or incomplete: %v", err)
+	}
+}

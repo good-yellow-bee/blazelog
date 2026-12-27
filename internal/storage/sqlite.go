@@ -974,28 +974,24 @@ func (s *SQLiteStorage) Init() error {
 	if err != nil {
 		return err
 	}
-	if err := checkOpMarkerAbsent(absPath); err != nil {
-		return err
-	}
 	dsn, err := buildSQLiteURI(absPath, "rw")
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(absPath); err == nil {
-		return fmt.Errorf("%w: %s", ErrDatabaseAlreadyExists, absPath)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("stat database %s: %w", absPath, err)
-	}
-	for _, side := range sidecarPaths(absPath) {
-		if _, err := os.Lstat(side); err == nil {
-			return fmt.Errorf("%w: %s exists at target location", ErrDatabaseOrphanedSidecar, side)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("stat sidecar %s: %w", side, err)
-		}
+	if err := checkNoDatabaseAt(absPath); err != nil {
+		return err
 	}
 
 	if err := os.MkdirAll(filepath.Dir(absPath), 0o750); err != nil {
 		return fmt.Errorf("create database directory: %w", err)
+	}
+	lock, err := acquireDBLock(dbLockPath(absPath), true, true, -1, -1)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := checkNoDatabaseAt(absPath); err != nil { // again, now that nothing else can start
+		return err
 	}
 
 	f, err := os.OpenFile(absPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
@@ -1042,8 +1038,38 @@ func (s *SQLiteStorage) Init() error {
 		return cleanupCreated(fmt.Errorf("close initialized database: %w", err))
 	}
 
-	if err := s.Open(); err != nil {
+	if err := s.openAsLockOwner(absPath); err != nil {
 		return cleanupCreated(fmt.Errorf("verify initialized database: %w", err))
+	}
+	if err := s.closeDB(); err != nil {
+		return cleanupCreated(fmt.Errorf("close verified database: %w", err))
+	}
+
+	// From here the database is complete and another operation may own it: never remove it.
+	if err := lock.Close(); err != nil {
+		return fmt.Errorf("release database lock: %w", err)
+	}
+	if err := s.Open(); err != nil {
+		return fmt.Errorf("the new database %s is complete, but could not be opened: %w", absPath, err)
+	}
+	return nil
+}
+
+func checkNoDatabaseAt(absPath string) error {
+	if err := checkOpMarkerAbsent(absPath); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(absPath); err == nil {
+		return fmt.Errorf("%w: %s", ErrDatabaseAlreadyExists, absPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat database %s: %w", absPath, err)
+	}
+	for _, side := range sidecarPaths(absPath) {
+		if _, err := os.Lstat(side); err == nil {
+			return fmt.Errorf("%w: %s exists at target location", ErrDatabaseOrphanedSidecar, side)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stat sidecar %s: %w", side, err)
+		}
 	}
 	return nil
 }

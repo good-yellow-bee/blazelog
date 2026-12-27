@@ -120,6 +120,7 @@ type OperationRecord struct {
 	AllowExistingFKOrphans    bool              `json:"allow_existing_fk_orphans,omitempty"`
 	OldKeyID                  string            `json:"old_key_id,omitempty"`
 	NewKeyID                  string            `json:"new_key_id,omitempty"`
+	NewKeyCheck               string            `json:"new_key_check,omitempty"` // newKeyCheck, only while in progress
 	SourceUID                 int               `json:"source_uid"`
 	SourceGID                 int               `json:"source_gid"`
 	SourceMode                uint32            `json:"source_mode"`
@@ -561,9 +562,9 @@ func saveOpRecord(rec *OperationRecord) error {
 func loadOpRecord(absDBPath, explicitStateFile string) (*OperationRecord, error) {
 	markerPath := opStateMarkerPath(absDBPath)
 	targetPath := markerPath
+	var ptr opMarkerPointer
 
 	if data, err := os.ReadFile(markerPath); err == nil {
-		var ptr opMarkerPointer
 		if jerr := json.Unmarshal(data, &ptr); jerr == nil && ptr.Pointer && ptr.StateFile != "" {
 			if explicitStateFile != "" {
 				absExplicit, err := filepath.Abs(explicitStateFile)
@@ -575,8 +576,10 @@ func loadOpRecord(absDBPath, explicitStateFile string) (*OperationRecord, error)
 				}
 			}
 			targetPath = ptr.StateFile
+		} else if explicitStateFile != "" {
+			return nil, fmt.Errorf("the active operation does not use a state file, its record is %s; repeat the command without --state-file", markerPath)
 		}
-	} else if explicitStateFile != "" {
+	} else if explicitStateFile != "" && errors.Is(err, os.ErrNotExist) {
 		absExplicit, err := filepath.Abs(explicitStateFile)
 		if err != nil {
 			return nil, err
@@ -599,6 +602,9 @@ func loadOpRecord(absDBPath, explicitStateFile string) (*OperationRecord, error)
 	}
 	if filepath.Clean(rec.DBPath) != filepath.Clean(absDBPath) {
 		return nil, fmt.Errorf("operation record %s belongs to %s, not %s", targetPath, rec.DBPath, absDBPath)
+	}
+	if targetPath != markerPath && ptr.OpID != "" && rec.OpID != ptr.OpID {
+		return nil, fmt.Errorf("state file %s belongs to operation %s, but %s was interrupted; put back the state file of that operation", targetPath, rec.OpID, ptr.OpID)
 	}
 	return &rec, nil
 }
@@ -1853,6 +1859,9 @@ func executeFromRecord(
 				if err := assertNoSidecars(rec.DBPath); err != nil {
 					return nil, cleanOnErr(err)
 				}
+				if err := verifyRecordedBackup(rec, backupKey); err != nil {
+					return nil, cleanOnErr(err)
+				}
 				var err error
 				restoredDBPath, err = ensureRestoredWorkCopy(ctx, rec, oldDBKey, backupKey, masterKey, false)
 				if err != nil {
@@ -2050,6 +2059,7 @@ func executeFromRecord(
 	}
 	rec.Status = OpStatusCompleted
 	rec.Step = StepCompleted
+	rec.NewKeyCheck = ""
 	rec.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	rec.UpdatedAt = rec.CompletedAt
 
@@ -2105,35 +2115,42 @@ func verifyFileMatchesClean(path, expectedSHA string) error {
 	return nil
 }
 
+func validateOpKeys(op DBOperationKind, oldDBKey, newDBKey, backupKey []byte, backupEncrypted bool) error {
+	if problem := security.SecretProblem(string(newDBKey), security.MinKeyLength); problem != "" {
+		return fmt.Errorf("BLAZELOG_DB_KEY %s; %s", problem, security.MakeKeyHint)
+	}
+	if op == OpRotateKey {
+		if len(oldDBKey) == 0 {
+			return errors.New("BLAZELOG_OLD_DB_KEY is required for key rotation")
+		}
+		if err := ensureDistinctKeys("BLAZELOG_DB_KEY", newDBKey, "BLAZELOG_OLD_DB_KEY", oldDBKey); err != nil {
+			return err
+		}
+	}
+	if !backupEncrypted {
+		return nil
+	}
+	if problem := security.SecretProblem(string(backupKey), security.MinKeyLength); problem != "" {
+		return fmt.Errorf("BLAZELOG_BACKUP_KEY %s (or pass --unencrypted-backup only on an encrypted backup volume); %s", problem, security.MakeKeyHint)
+	}
+	if err := ensureDistinctKeys("BLAZELOG_BACKUP_KEY", backupKey, "BLAZELOG_DB_KEY", newDBKey); err != nil {
+		return err
+	}
+	if op == OpRotateKey {
+		return ensureDistinctKeys("BLAZELOG_BACKUP_KEY", backupKey, "BLAZELOG_OLD_DB_KEY", oldDBKey)
+	}
+	return nil
+}
+
 func validateNewOpInputs(op DBOperationKind, dbPath, backupDir, workDir, stateFile string, oldDBKey, newDBKey, backupKey []byte, unencryptedBackup bool) (absDB, absBackup, absWorkBase, absState string, err error) {
 	if err := conversionSupportedOS(); err != nil {
 		return "", "", "", "", err
 	}
-	if problem := security.SecretProblem(string(newDBKey), security.MinKeyLength); problem != "" {
-		return "", "", "", "", fmt.Errorf("BLAZELOG_DB_KEY %s; %s", problem, security.MakeKeyHint)
+	if unencryptedBackup && len(backupKey) > 0 {
+		return "", "", "", "", errors.New("--unencrypted-backup cannot be combined with BLAZELOG_BACKUP_KEY; unset BLAZELOG_BACKUP_KEY or omit --unencrypted-backup")
 	}
-	if op == OpRotateKey {
-		if len(oldDBKey) == 0 {
-			return "", "", "", "", errors.New("BLAZELOG_OLD_DB_KEY is required for key rotation")
-		}
-		if err := ensureDistinctKeys("BLAZELOG_DB_KEY", newDBKey, "BLAZELOG_OLD_DB_KEY", oldDBKey); err != nil {
-			return "", "", "", "", err
-		}
-	}
-	if unencryptedBackup {
-		if len(backupKey) > 0 {
-			return "", "", "", "", errors.New("--unencrypted-backup cannot be combined with BLAZELOG_BACKUP_KEY; unset BLAZELOG_BACKUP_KEY or omit --unencrypted-backup")
-		}
-	} else {
-		if problem := security.SecretProblem(string(backupKey), security.MinKeyLength); problem != "" {
-			return "", "", "", "", fmt.Errorf("BLAZELOG_BACKUP_KEY %s (or pass --unencrypted-backup only on an encrypted backup volume); %s", problem, security.MakeKeyHint)
-		}
-		if err := ensureDistinctKeys("BLAZELOG_BACKUP_KEY", backupKey, "BLAZELOG_DB_KEY", newDBKey); err != nil {
-			return "", "", "", "", err
-		}
-		if err := ensureDistinctKeys("BLAZELOG_BACKUP_KEY", backupKey, "BLAZELOG_OLD_DB_KEY", oldDBKey); err != nil {
-			return "", "", "", "", err
-		}
+	if err := validateOpKeys(op, oldDBKey, newDBKey, backupKey, !unencryptedBackup); err != nil {
+		return "", "", "", "", err
 	}
 	if strings.TrimSpace(backupDir) == "" {
 		return "", "", "", "", errors.New("--backup-dir is required")
@@ -2268,6 +2285,10 @@ func ConvertDatabase(ctx context.Context, opts *ConvertOptions) (*OperationResul
 	}
 
 	opID := uuid.NewString()
+	keyCheck, err := newKeyCheck(opts.NewDBKey)
+	if err != nil {
+		return nil, err
+	}
 	keyID := strings.TrimSpace(opts.KeyID)
 	if keyID == "" {
 		keyID = "unspecified"
@@ -2287,6 +2308,7 @@ func ConvertDatabase(ctx context.Context, opts *ConvertOptions) (*OperationResul
 		AllowExistingFKOrphans: opts.AllowExistingFKOrphans,
 		OldKeyID:               "plain",
 		NewKeyID:               keyID,
+		NewKeyCheck:            keyCheck,
 		SourceUID:              sourceID.UID,
 		SourceGID:              sourceID.GID,
 		SourceMode:             uint32(sourceID.Mode),
@@ -2393,6 +2415,10 @@ func RotateDatabaseKey(ctx context.Context, opts *RotateKeyOptions) (*OperationR
 	}
 
 	opID := uuid.NewString()
+	keyCheck, err := newKeyCheck(opts.NewDBKey)
+	if err != nil {
+		return nil, err
+	}
 	oldKeyID := strings.TrimSpace(opts.OldKeyID)
 	if oldKeyID == "" {
 		oldKeyID = "previous"
@@ -2416,6 +2442,7 @@ func RotateDatabaseKey(ctx context.Context, opts *RotateKeyOptions) (*OperationR
 		AllowExistingFKOrphans: opts.AllowExistingFKOrphans,
 		OldKeyID:               oldKeyID,
 		NewKeyID:               newKeyID,
+		NewKeyCheck:            keyCheck,
 		SourceUID:              sourceID.UID,
 		SourceGID:              sourceID.GID,
 		SourceMode:             uint32(sourceID.Mode),
@@ -2459,19 +2486,16 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 		return nil, sanitizeKeyError(err, allKeys...)
 	}
 
-	if problem := security.SecretProblem(string(opts.NewDBKey), security.MinKeyLength); problem != "" {
-		return nil, fmt.Errorf("BLAZELOG_DB_KEY %s; %s", problem, security.MakeKeyHint)
-	}
-	if rec.Operation == OpRotateKey {
-		if len(opts.OldDBKey) == 0 {
-			return nil, errors.New("BLAZELOG_OLD_DB_KEY is required to resume key rotation")
-		}
-		if err := ensureDistinctKeys("BLAZELOG_DB_KEY", opts.NewDBKey, "BLAZELOG_OLD_DB_KEY", opts.OldDBKey); err != nil {
-			return nil, err
-		}
-	}
 	if rec.BackupEncrypted && len(opts.BackupKey) == 0 {
 		return nil, errors.New("BLAZELOG_BACKUP_KEY is required to resume operation with encrypted backup")
+	}
+	if err := validateOpKeys(rec.Operation, opts.OldDBKey, opts.NewDBKey, opts.BackupKey, rec.BackupEncrypted); err != nil {
+		return nil, err
+	}
+	if rec.Status == OpStatusInProgress {
+		if err := verifyKeyCheck(rec.NewKeyCheck, opts.NewDBKey); err != nil {
+			return nil, fmt.Errorf("operation %s (key id %q): %w", rec.OpID, rec.NewKeyID, err)
+		}
 	}
 
 	lock, err := acquireDBLock(dbLockPath(absDB), true, true, rec.SourceUID, rec.SourceGID)
@@ -2546,24 +2570,24 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 	}
 
 	switch rec.Step {
+	case StepSwapPrepared, StepSwapped, StepPostSwapVerified: // executeFromRecord checks it when the rename is still to come
+	default:
+		if err := verifyRecordedBackup(rec, opts.BackupKey); err != nil {
+			return nil, sanitizeKeyError(err, allKeys...)
+		}
+	}
+
+	switch rec.Step {
 	case StepColdCopyVerified, StepTrialRestoreVerified:
 		if err := verifySourceSetMatchesRecord(rec); err != nil {
 			return nil, sanitizeKeyError(err, allKeys...)
 		}
 	case StepOriginalCheckpointStarted:
-		if _, sha, err := loadAndVerifyBackupManifest(rec.BackupDir, opts.BackupKey, !rec.BackupEncrypted); err != nil {
-			return nil, sanitizeKeyError(err, allKeys...)
-		} else if rec.BackupManifestSHA256 != "" && sha != rec.BackupManifestSHA256 {
-			return nil, errors.New("backup manifest digest mismatch on resume")
-		}
 	case StepCheckpointVerified, StepExportStarted:
 		if err := verifyFileMatchesClean(rec.DBPath, rec.SourceCleanSHA256); err != nil {
 			return nil, sanitizeKeyError(fmt.Errorf("resume check failed on source database: %w", err), allKeys...)
 		}
 		_ = removeFileAndSidecars(rec.StagingPath)
-		if rec.NewKeyID != "" && rec.NewKeyID != "unspecified" {
-			warnOut(opts.Warnf, "resuming export from scratch: ensure BLAZELOG_DB_KEY matches recorded key-id %q", rec.NewKeyID)
-		}
 	case StepExportDone, StepTargetVerified:
 		if err := verifyFileMatchesClean(rec.DBPath, rec.SourceCleanSHA256); err != nil {
 			return nil, sanitizeKeyError(fmt.Errorf("resume check failed on source database: %w", err), allKeys...)
@@ -2580,6 +2604,18 @@ func ResumeDatabaseOperation(ctx context.Context, opts *ResumeOptions) (*Operati
 	}
 
 	return executeFromRecord(ctx, rec, nil, opts.OldDBKey, opts.NewDBKey, opts.BackupKey, opts.MasterKey, opts.Warnf, opts.hooks)
+}
+
+// verifyRecordedBackup proves that the way back still exists before the original can be replaced.
+func verifyRecordedBackup(rec *OperationRecord, backupKey []byte) error {
+	_, sha, err := loadAndVerifyBackupManifest(rec.BackupDir, backupKey, !rec.BackupEncrypted)
+	if err == nil && sha != rec.BackupManifestSHA256 {
+		err = errors.New("the manifest is not the one this operation wrote")
+	}
+	if err != nil {
+		return fmt.Errorf("the cold backup in %s could not be verified, the original database was not replaced; put the backup back, or run 'blazelog db abort' and start again with a fresh --backup-dir: %w", rec.BackupDir, err)
+	}
+	return nil
 }
 
 func verifySourceSetMatchesRecord(rec *OperationRecord) error {
@@ -2683,6 +2719,7 @@ func AbortDatabaseOperation(ctx context.Context, opts AbortOptions) error {
 	}
 
 	rec.Status = OpStatusAborted
+	rec.NewKeyCheck = ""
 	rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if rec.StateFile != "" && filepath.Clean(rec.StateFile) != filepath.Clean(opStateMarkerPath(rec.DBPath)) {
 		if err := writeJSONAtomic(rec.StateFile, rec); err != nil {

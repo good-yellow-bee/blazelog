@@ -369,7 +369,7 @@ Expect a successful rotation and verification with matching digest and SSH count
 
 Keep the server stopped. Load the same keys and mount the same directories. Use the original database path for the interrupted operation. Choose one action.
 
-* To continue from the recorded state, run the following. Expect a successful resume and verification.
+* To continue from the recorded state, run the following. Expect a successful resume and verification. Resume needs the keys the operation started with and, until the original is replaced, its unchanged backup folder. Without them it refuses and leaves the original as it is: then use abort and start again with a new backup folder.
 
 ```sh
 ./blazelog db resume --db "$DB"
