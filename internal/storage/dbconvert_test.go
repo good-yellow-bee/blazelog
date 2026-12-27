@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2731,5 +2732,149 @@ func TestInitHoldsTheMaintenanceLock(t *testing.T) {
 	defer again.Close()
 	if err := again.Open(); err != nil {
 		t.Fatalf("the new database is gone or incomplete: %v", err)
+	}
+}
+
+func TestBackupDirectorySync(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "a")
+	child := filepath.Join(parent, "b")
+	leaf := filepath.Join(child, "backup")
+	var got []string
+	err := ensureDirSynced(leaf, 0o700, func(dir string) error {
+		got = append(got, dir)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{leaf, child, parent, root}; !slices.Equal(got, want) {
+		t.Fatalf("synced %v, want %v", got, want)
+	}
+}
+
+func TestDBConvertCancelAcrossSwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("offline conversion is refused on Windows")
+	}
+	for _, step := range []DBOperationStep{StepLocked, StepSwapPrepared, StepSwapped} {
+		t.Run(string(step), func(t *testing.T) {
+			root := t.TempDir()
+			dbPath := filepath.Join(root, "db", "test.db")
+			if err := os.Mkdir(filepath.Dir(dbPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			createRichPlainDB(t, dbPath, len(migrations), true)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			work := filepath.Join(root, "work")
+			res, err := ConvertDatabase(ctx, &ConvertOptions{
+				DBPath: dbPath, BackupDir: filepath.Join(root, "backup"), WorkDir: work,
+				KeyID: "v1", NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+				hooks: &convertHooks{beforeStep: func(s DBOperationStep) error {
+					if s == StepLocked && step == StepLocked {
+						cancel()
+					}
+					return nil
+				}, afterStep: func(s DBOperationStep) error {
+					if s == step {
+						cancel()
+					}
+					return nil
+				}},
+			})
+			if ctx.Err() == nil {
+				t.Fatalf("did not reach %s: %v", step, err)
+			}
+			if entries, readErr := os.ReadDir(work); readErr != nil || len(entries) != 0 {
+				t.Errorf("work directory after cancellation: %v, %v", entries, readErr)
+			}
+			if step == StepLocked {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected cancellation, got %v", err)
+				}
+				if err := checkOpMarkerAbsent(dbPath); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if step == StepSwapPrepared {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected cancellation, got %v", err)
+				}
+				rec, loadErr := loadOpRecord(dbPath, "")
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				if rec.Step != StepSwapPrepared {
+					t.Fatalf("expected prepared swap, got %s", rec.Step)
+				}
+				if err := verifyFileMatchesClean(dbPath, rec.SourceCleanSHA256); err != nil {
+					t.Fatal(err)
+				}
+				res, err = ResumeDatabaseOperation(context.Background(), &ResumeOptions{
+					DBPath: dbPath, NewDBKey: []byte(testKeyV1), BackupKey: []byte(testBackupKey), MasterKey: []byte(testMasterKey),
+				})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.TableCounts["users"] != 3 {
+				t.Fatal("missing users after conversion")
+			}
+		})
+	}
+}
+
+func TestBackupDirectorySyncRetry(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "parent", "backup")
+	injected := errors.New("sync failed")
+	var attempts int
+	sync := func(path string) error {
+		if path == root {
+			attempts++
+			if attempts == 1 {
+				return injected
+			}
+		}
+		return nil
+	}
+	if err := ensureDirSynced(dir, 0o700, sync); !errors.Is(err, injected) {
+		t.Fatalf("expected sync failure, got %v", err)
+	}
+	if err := ensureDirSynced(dir, 0o700, sync); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Fatalf("synced existing ancestor %d times, want 2", attempts)
+	}
+}
+
+func TestBackupDirectorySyncPreservesReplacement(t *testing.T) {
+	for _, kind := range []string{"file", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "backup")
+			injected := errors.New("sync failed")
+			err := ensureDirSynced(dir, 0o700, func(path string) error {
+				if err := os.Rename(path, path+".moved"); err != nil {
+					t.Fatal(err)
+				}
+				if kind == "directory" {
+					if err := os.Mkdir(path, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return injected
+			})
+			if !errors.Is(err, injected) {
+				t.Fatalf("expected sync failure, got %v", err)
+			}
+			if _, err := os.Lstat(dir); err != nil {
+				t.Fatalf("replacement removed during cleanup: %v", err)
+			}
+		})
 	}
 }

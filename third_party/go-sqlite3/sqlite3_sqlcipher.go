@@ -12,7 +12,8 @@ package sqlite3
 #cgo CFLAGS: -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown
 #cgo darwin,arm64 CFLAGS: -I/opt/homebrew/opt/openssl@3/include
 #cgo darwin,arm64 LDFLAGS: -L/opt/homebrew/opt/openssl@3/lib -lcrypto
-#cgo darwin,amd64 LDFLAGS: -lcrypto
+#cgo darwin,amd64 CFLAGS: -I/usr/local/opt/openssl@3/include
+#cgo darwin,amd64 LDFLAGS: -L/usr/local/opt/openssl@3/lib -lcrypto
 #cgo linux LDFLAGS: -lcrypto
 #cgo windows LDFLAGS: -lcrypto -lws2_32 -lcrypt32 -lbcrypt
 

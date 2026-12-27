@@ -124,3 +124,9 @@ func TestDBInitAndSharedOpeningPath(t *testing.T) {
 	}
 	_ = s.Close()
 }
+
+func TestDBInitRejectsArgs(t *testing.T) {
+	if err := dbInitCmd.ValidateArgs([]string{"extra"}); err == nil {
+		t.Fatal("db init accepted an argument")
+	}
+}
