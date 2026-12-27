@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -696,18 +697,42 @@ func ensureEmptyOrNewDir(dir string, perm os.FileMode) error {
 	return ensureDirSynced(dir, perm, syncDir)
 }
 
-func ensureDirSynced(dir string, perm os.FileMode, syncDir func(string) error) error {
+func ensureDirSynced(dir string, perm os.FileMode, syncDir func(string) error) (err error) {
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		ancestor := existingAncestorDir(filepath.Dir(dir))
-		if err := os.MkdirAll(dir, perm); err != nil {
-			return fmt.Errorf("create directory %s: %w", dir, err)
+		var missing []string
+		for current := filepath.Clean(dir); current != ancestor; current = filepath.Dir(current) {
+			missing = append(missing, current)
+		}
+		// Remove only empty directories we created, so a retry repeats any failed sync.
+		for i := len(missing) - 1; i >= 0; i-- {
+			if err := os.Mkdir(missing[i], perm); err != nil {
+				return fmt.Errorf("create directory %s: %w", missing[i], err)
+			}
+			created, statErr := os.Lstat(missing[i])
+			if statErr != nil {
+				return statErr
+			}
+			defer func(path string) {
+				if err == nil {
+					return
+				}
+				current, statErr := os.Lstat(path)
+				if statErr != nil || !os.SameFile(created, current) {
+					err = errors.Join(err, statErr)
+					return
+				}
+				if removeErr := syscall.Rmdir(path); removeErr != nil {
+					err = errors.Join(err, fmt.Errorf("remove directory %s: %w", path, removeErr))
+				}
+			}(missing[i])
 		}
 		if err := os.Chmod(dir, perm); err != nil {
 			return fmt.Errorf("chmod directory %s: %w", dir, err)
 		}
-		for current := filepath.Clean(dir); current != ancestor; current = filepath.Dir(current) {
-			if err := syncDir(current); err != nil {
+		for _, path := range missing {
+			if err := syncDir(path); err != nil {
 				return err
 			}
 		}
@@ -1099,7 +1124,7 @@ func loadAndVerifyBackupManifest(backupDir string, backupKey []byte, allowUnencr
 	return &m, manifestSHA, nil
 }
 
-func restoreBackupSet(backupDir, dstDir string, m *BackupManifest, backupKey []byte) error {
+func restoreBackupSet(ctx context.Context, backupDir, dstDir string, m *BackupManifest, backupKey []byte) error {
 	if err := os.MkdirAll(dstDir, 0o700); err != nil {
 		return fmt.Errorf("create restore directory %s: %w", dstDir, err)
 	}
@@ -1107,6 +1132,9 @@ func restoreBackupSet(backupDir, dstDir string, m *BackupManifest, backupKey []b
 		return fmt.Errorf("chmod restore directory %s: %w", dstDir, err)
 	}
 	for _, fe := range m.Files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !isSafeBaseName(fe.Name) || !isSafeBaseName(fe.StoredName) {
 			return fmt.Errorf("invalid file name in backup manifest: %q / %q", fe.Name, fe.StoredName)
 		}
@@ -1147,11 +1175,14 @@ func restoreBackupSet(backupDir, dstDir string, m *BackupManifest, backupKey []b
 	return syncDir(dstDir)
 }
 
-func writeColdCopy(absDBPath, backupDir string, rec *OperationRecord, sourceFiles []string, backupKey []byte) error {
+func writeColdCopy(ctx context.Context, absDBPath, backupDir string, rec *OperationRecord, sourceFiles []string, backupKey []byte) error {
 	var manifestFiles []BackupFileEntry
 	var recSourceFiles []SourceFileHash
 
 	for _, srcPath := range sourceFiles {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		baseName := filepath.Base(srcPath)
 		info, err := os.Lstat(srcPath)
 		if err != nil {
@@ -1577,7 +1608,7 @@ func ensureRestoredWorkCopy(ctx context.Context, rec *OperationRecord, oldDBKey,
 	if err := os.MkdirAll(rec.WorkDir, 0o700); err != nil {
 		return "", fmt.Errorf("create work directory %s: %w", rec.WorkDir, err)
 	}
-	if err := restoreBackupSet(rec.BackupDir, restoredDir, manifest, backupKey); err != nil {
+	if err := restoreBackupSet(ctx, rec.BackupDir, restoredDir, manifest, backupKey); err != nil {
 		return "", fmt.Errorf("restore backup into work directory: %w", err)
 	}
 
@@ -1641,7 +1672,7 @@ func executeFromRecord(
 		if err := hooks.runBefore(StepColdCopyVerified); err != nil {
 			return nil, cleanOnErr(err)
 		}
-		if err := writeColdCopy(rec.DBPath, rec.BackupDir, rec, sourceFiles, backupKey); err != nil {
+		if err := writeColdCopy(ctx, rec.DBPath, rec.BackupDir, rec, sourceFiles, backupKey); err != nil {
 			return nil, cleanOnErr(err)
 		}
 		rec.Step = StepColdCopyVerified
@@ -1655,6 +1686,9 @@ func executeFromRecord(
 
 	// Step 4: Trial restore into private <work-dir>/blazelog-dbop-<op_id>/restored/ + full validation.
 	if rec.Step == StepColdCopyVerified {
+		if err := ctx.Err(); err != nil {
+			return nil, cleanOnErr(err)
+		}
 		if err := hooks.runBefore(StepTrialRestoreVerified); err != nil {
 			return nil, cleanOnErr(err)
 		}
@@ -1672,7 +1706,7 @@ func executeFromRecord(
 		if err := os.MkdirAll(rec.WorkDir, 0o700); err != nil {
 			return nil, cleanOnErr(fmt.Errorf("create work directory %s: %w", rec.WorkDir, err))
 		}
-		if err := restoreBackupSet(rec.BackupDir, restoredDir, manifest, backupKey); err != nil {
+		if err := restoreBackupSet(ctx, rec.BackupDir, restoredDir, manifest, backupKey); err != nil {
 			_ = safeRemoveWorkDir(rec.WorkDir)
 			return nil, cleanOnErr(err)
 		}
@@ -2299,6 +2333,9 @@ func ConvertDatabase(ctx context.Context, opts *ConvertOptions) (*OperationResul
 			return nil, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := ensureEmptyOrNewDir(absBackup, 0o700); err != nil {
 		return nil, fmt.Errorf("prepare --backup-dir: %w", err)
 	}
@@ -2339,6 +2376,9 @@ func ConvertDatabase(ctx context.Context, opts *ConvertOptions) (*OperationResul
 
 	if err := opts.hooks.runBefore(StepLocked); err != nil {
 		return nil, sanitizeKeyError(err, allKeys...)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if err := saveOpRecord(rec); err != nil {
 		return nil, sanitizeKeyError(err, allKeys...)
@@ -2429,6 +2469,9 @@ func RotateDatabaseKey(ctx context.Context, opts *RotateKeyOptions) (*OperationR
 			return nil, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := ensureEmptyOrNewDir(absBackup, 0o700); err != nil {
 		return nil, fmt.Errorf("prepare --backup-dir: %w", err)
 	}
@@ -2473,6 +2516,9 @@ func RotateDatabaseKey(ctx context.Context, opts *RotateKeyOptions) (*OperationR
 
 	if err := opts.hooks.runBefore(StepLocked); err != nil {
 		return nil, sanitizeKeyError(err, allKeys...)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if err := saveOpRecord(rec); err != nil {
 		return nil, sanitizeKeyError(err, allKeys...)
@@ -2872,7 +2918,7 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 	if manifest.Operation == OpConvert {
 		warnOut(opts.Warnf, "using temporary directory %s to verify plaintext old generation during rollback; ensure it is on an encrypted filesystem", probeDir)
 	}
-	if err := restoreBackupSet(absBackup, probeDir, manifest, opts.BackupKey); err != nil {
+	if err := restoreBackupSet(ctx, absBackup, probeDir, manifest, opts.BackupKey); err != nil {
 		return nil, sanitizeKeyError(fmt.Errorf("restore backup into verification probe: %w", err), allKeys...)
 	}
 
@@ -3002,7 +3048,7 @@ func RollbackDatabase(ctx context.Context, opts *RollbackOptions) (*OperationRes
 			_ = os.Remove(filepath.Join(absTarget, fe.Name))
 		}
 	}
-	if err := restoreBackupSet(absBackup, absTarget, manifest, opts.BackupKey); err != nil {
+	if err := restoreBackupSet(context.WithoutCancel(ctx), absBackup, absTarget, manifest, opts.BackupKey); err != nil {
 		cleanupTarget()
 		return nil, sanitizeKeyError(fmt.Errorf("restore old generation to %s: %w", absTarget, err), allKeys...)
 	}
