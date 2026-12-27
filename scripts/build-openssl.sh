@@ -112,11 +112,11 @@ case "${GOOS}/${GOARCH}" in
         "$MAKE_BIN" -j"$JOBS" build_libs
         ;;
     darwin/arm64)
-        "$PERL_BIN" ./Configure darwin64-arm64-cc "${COMMON_FLAGS[@]}" CFLAGS="-arch arm64"
+        "$PERL_BIN" ./Configure darwin64-arm64-cc "${COMMON_FLAGS[@]}"
         "$MAKE_BIN" -j"$JOBS" build_libs
         ;;
     darwin/amd64)
-        "$PERL_BIN" ./Configure darwin64-x86_64-cc "${COMMON_FLAGS[@]}" CFLAGS="-arch x86_64"
+        "$PERL_BIN" ./Configure darwin64-x86_64-cc "${COMMON_FLAGS[@]}"
         "$MAKE_BIN" -j"$JOBS" build_libs
         ;;
     windows/amd64)

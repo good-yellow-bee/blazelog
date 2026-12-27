@@ -28,7 +28,7 @@ OSSL_PATH="$OPENSSL_DIR"
 if [ "$GOOS" = "windows" ] && command -v cygpath >/dev/null 2>&1; then
     OSSL_PATH="$(cygpath -m "$OPENSSL_DIR")"
 fi
-export CGO_CFLAGS="-I${OSSL_PATH}/include"
+export CGO_CFLAGS="-O2 -g -I${OSSL_PATH}/include"
 export CGO_LDFLAGS="-L${OSSL_PATH}/lib"
 
 case "$GOOS" in

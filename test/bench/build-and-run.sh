@@ -4,7 +4,7 @@ set -euo pipefail
 
 OSSL_DIR="/root/.cache/go-build/openssl-$(go env GOOS)-$(go env GOARCH)"
 /repo/scripts/build-openssl.sh "$OSSL_DIR"
-export CGO_CFLAGS="-I${OSSL_DIR}/include"
+export CGO_CFLAGS="-O2 -g -I${OSSL_DIR}/include"
 export CGO_LDFLAGS="-L${OSSL_DIR}/lib"
 
 CGO_ENABLED=1 go build -o /tmp/bin/server ./cmd/server

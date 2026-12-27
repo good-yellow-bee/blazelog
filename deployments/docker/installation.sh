@@ -9,13 +9,14 @@ fi
 : "${BLAZELOG_BACKUP_KEY:?Set BLAZELOG_BACKUP_KEY from your password manager}"
 action=$1
 archive=$2
-[[ $archive = /* && -d $archive && ! -L $archive ]]
+[[ $archive = /* && -d $archive && ! -L $archive ]] || { echo "Give the absolute path of an existing archive directory" >&2; exit 1; }
 setting() { docker compose config --format json | jq -er "$1"; }
 project=$(setting '.name')
 image=$(setting '.services.server.image')
-[[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]]
-[[ $(setting '.volumes.data.name') = "$project-data" ]]
-[[ $(setting '.volumes["clickhouse-data"].name') = "$project-clickhouse-data" ]]
+[[ $project =~ ^[a-z0-9][a-z0-9_-]*$ && $(setting '.volumes.data.name') = "$project-data" &&
+    $(setting '.volumes["clickhouse-data"].name') = "$project-clickhouse-data" ]] || {
+    echo "Expected the standard Compose volumes $project-data and $project-clickhouse-data" >&2; exit 1
+}
 docker image inspect "$image" >/dev/null 2>&1 || { echo "Load or build $image first" >&2; exit 1; }
 running=$(docker compose --profile agent ps -q)
 if [[ -n $running ]]; then echo "Stop the project first" >&2; exit 1; fi
@@ -39,8 +40,9 @@ if [[ $action = restore ]]; then
     docker volume create "$project-clickhouse-data" >/dev/null
 fi
 owner=$(id -u):$(id -g)
-BLAZELOG_DB_KEY=$(setting '.services.server.environment.BLAZELOG_DB_KEY')
-BLAZELOG_MASTER_KEY=$(setting '.services.server.environment.BLAZELOG_MASTER_KEY')
+# Compose prints each $ in a value as $$.
+BLAZELOG_DB_KEY=$(setting '.services.server.environment.BLAZELOG_DB_KEY | gsub("[$][$]"; "$")')
+BLAZELOG_MASTER_KEY=$(setting '.services.server.environment.BLAZELOG_MASTER_KEY | gsub("[$][$]"; "$")')
 export BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY
 docker run --rm --pull never --name "$project-offline" --user 0 --network none --memory 1g \
     -e BLAZELOG_DB_KEY -e BLAZELOG_MASTER_KEY -e BLAZELOG_BACKUP_KEY -e "OWNER=$owner" \

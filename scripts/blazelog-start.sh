@@ -67,8 +67,11 @@ if [ "$mode" = --install ]; then
 else
     ./build/blazelog-server db verify -c "$SERVER_CONFIG"
     if [ "$START_AGENT" = true ] && [ "$AGENT_CONFIG" = configs/agent-local.yaml ] && [ ! -s data/agent-key ]; then
-        echo "Restore data/agent-key before starting the agent." >&2
-        exit 1
+        agents=$(./build/blazelog agent list --db "$DB_PATH")
+        if grep -qw dev <<< "$agents"; then
+            echo "Restore data/agent-key before starting the agent." >&2
+            exit 1
+        fi
     fi
 fi
 

@@ -40,5 +40,5 @@ runs:
         if [ "$GOOS" = "windows" ] && command -v cygpath >/dev/null 2>&1; then
           OSSL_DIR="$(cygpath -m "$OSSL_DIR")"
         fi
-        echo "CGO_CFLAGS=-I${OSSL_DIR}/include" >> "$GITHUB_ENV"
+        echo "CGO_CFLAGS=-O2 -g -I${OSSL_DIR}/include" >> "$GITHUB_ENV"
         echo "CGO_LDFLAGS=-L${OSSL_DIR}/lib" >> "$GITHUB_ENV"

@@ -336,10 +336,28 @@ exit 0
 	})
 }
 
+func TestSetupRefusesOtherSecretInShell(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+	write(t, filepath.Join(dir, "docker"), "#!/bin/sh\ntouch called\n")
+	for _, name := range []string{"", "BLAZELOG_DB_KEY=in-file\n"} {
+		write(t, filepath.Join(dir, ".env"), name)
+		out, err := run(dir, []string{withPath(dir), "BLAZELOG_DB_KEY=in-shell"}, "bash", "setup.sh")
+		if err == nil || !strings.Contains(out, "unset BLAZELOG_DB_KEY") {
+			t.Errorf(".env %q: %v: %s", name, err, out)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "called")); !os.IsNotExist(err) {
+			t.Error("ran docker with a key that is not in .env")
+		}
+	}
+}
+
 func TestSetupExistingModesNeverInitialize(t *testing.T) {
 	for _, mode := range []string{"--restore", "--update"} {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, "setup.sh"), read(t, "../deployments/docker/setup.sh"))
+		write(t, filepath.Join(dir, "config", "server.yaml"), "")
+		write(t, filepath.Join(dir, "config", "agent.yaml"), "")
 		write(t, filepath.Join(dir, "bin", "docker"), `#!/bin/sh
 case "$1 $2" in
 "compose config") echo '{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"}}}' ;;
@@ -356,6 +374,25 @@ esac
 	}
 }
 
+// A first start that stopped before the agent was registered can be continued with --update.
+func TestLocalStartNeedsOnlyTheKeyOfARegisteredAgent(t *testing.T) {
+	for agents, refused := range map[string]bool{"No agents": false, "id-1  dev  (created 2026-12-27 10:00)": true} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "scripts", "start.sh"), read(t, "blazelog-start.sh"))
+		write(t, filepath.Join(dir, "configs", "server-local.yaml"), "")
+		write(t, filepath.Join(dir, "configs", "agent-local.yaml"), "")
+		write(t, filepath.Join(dir, "build", "blazelog"), "#!/bin/sh\necho '"+agents+"'\n")
+		// The server ends at once, so the script stops there at the latest.
+		write(t, filepath.Join(dir, "build", "blazelog-server"), "#!/bin/sh\n")
+		write(t, filepath.Join(dir, "bin", "sleep"), "#!/bin/sh\n")
+		out, _ := run(dir, []string{withPath(filepath.Join(dir, "bin")), "BLAZELOG_MASTER_KEY=x", "BLAZELOG_DB_KEY=x", "BLAZELOG_JWT_SECRET=x", "BLAZELOG_CSRF_SECRET=x", "CLICKHOUSE_PASSWORD=x"},
+			"bash", "scripts/start.sh", "--update")
+		if strings.Contains(out, "Restore data/agent-key") != refused || strings.Contains(out, "Starting server") == refused {
+			t.Errorf("with %q registered: %s", agents, out)
+		}
+	}
+}
+
 // The backup commands of the guide archive the volumes of the project in use.
 func TestBackupCommandsUseProjectName(t *testing.T) {
 	dir := t.TempDir()
@@ -365,8 +402,8 @@ func TestBackupCommandsUseProjectName(t *testing.T) {
 echo "$1 $2 $3" >> `+log+`-calls
 case "$1 $2" in
 "image inspect") [ -z "$NO_IMAGE" ] ;;
-"compose config") echo '{"name":"shop","services":{"server":{"image":"test","environment":{"BLAZELOG_MASTER_KEY":"test-master","BLAZELOG_DB_KEY":"test-db"}}},"volumes":{"data":{"name":"shop-data"},"clickhouse-data":{"name":"shop-clickhouse-data"}}}' ;;
-"run --rm") echo "$*" >> `+log+` ;;
+"compose config") echo '{"name":"shop","services":{"server":{"image":"test","environment":{"BLAZELOG_MASTER_KEY":"test-master","BLAZELOG_DB_KEY":"test-$$db"}}},"volumes":{"data":{"name":"'"${DATA:-shop-data}"'"},"clickhouse-data":{"name":"shop-clickhouse-data"}}}' ;;
+"run --rm") echo "$*" >> `+log+`; echo "$BLAZELOG_DB_KEY" > `+log+`-key ;;
 esac
 `)
 	env := []string{withPath(dir), "BLAZELOG_BACKUP_KEY=test-archive"}
@@ -374,6 +411,18 @@ esac
 		t.Fatalf("%v: %s", err, out)
 	}
 	args := read(t, log)
+	if key := read(t, log+"-key"); key != "test-$db\n" { // docker compose config doubles each $
+		t.Errorf("wrong database key %q", key)
+	}
+	for _, bad := range []struct{ name, archive, data, message string }{
+		{"relative archive", "archive", "", "absolute path"},
+		{"other volume", t.TempDir(), "elsewhere", "standard Compose volumes"},
+	} {
+		out, err := run(dir, append(env, "DATA="+bad.data), "/bin/bash", "installation.sh", "backup", bad.archive, "1", "1", "1")
+		if err == nil || !strings.Contains(out, bad.message) || read(t, log) != args {
+			t.Errorf("%s: %v: %s", bad.name, err, out)
+		}
+	}
 	for _, binding := range []string{"shop-data:/sqlite:ro", "shop-clickhouse-data:/var/lib/clickhouse:ro", "/certs:ro", "--network none"} {
 		if !strings.Contains(args, binding) {
 			t.Errorf("missing %s", binding)
@@ -554,6 +603,12 @@ case "$1 $2" in
 esac
 `)
 	model := `{"name":"blazelog","volumes":{"data":{"name":"blazelog-data"},"clickhouse-data":{"name":"blazelog-clickhouse-data"},"clickhouse-logs":{"name":"blazelog-clickhouse-logs"}},"networks":{"database":{"name":"blazelog-database","internal":true},"blazelog":{"name":"blazelog","internal":true}},"services":{"server":{"networks":{"blazelog":{},"database":null},"volumes":[{"type":"volume","source":"data","target":"/data"},{"type":"bind","source":"ROOT/certs/server","target":"/etc/blazelog/certs","read_only":true},{"type":"bind","source":"ROOT/config/server.yaml","target":"/etc/blazelog/server.yaml","read_only":true}]},"clickhouse":{"networks":{"database":null},"volumes":[{"type":"volume","source":"clickhouse-data","target":"/var/lib/clickhouse"},{"type":"volume","source":"clickhouse-logs","target":"/var/log/clickhouse-server"}]}}}`
+	for _, file := range []string{"server.yaml", "agent.yaml"} {
+		write(t, filepath.Join(dir, "config", file), "")
+		if err := os.Chmod(filepath.Join(dir, "config", file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
@@ -614,5 +669,19 @@ esac
 				}
 			}
 		}
+	}
+	if info, err := os.Stat(filepath.Join(dir, "config/server.yaml")); err != nil || info.Mode().Perm() != 0644 {
+		t.Error("the server cannot read its configuration")
+	}
+	env := []string{withPath(dir), "LOG_STATE=clickhouse"}
+	write(t, filepath.Join(dir, ".env"), strings.Replace(read(t, filepath.Join(dir, ".env")), "BLAZELOG_CSRF_SECRET=fixture", "BLAZELOG_WEB_UI_ENABLED=false", 1))
+	if out, err := run(dir, env, "bash", "setup.sh", "--update"); err != nil {
+		t.Errorf("API without web UI: %v: %s", err, out)
+	}
+	if err := os.Remove(filepath.Join(dir, "certs/server/web.key")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(dir, env, "bash", "setup.sh", "--update"); err == nil || !strings.Contains(out, "server/web.key") {
+		t.Errorf("missing certificate key: %v: %s", err, out)
 	}
 }

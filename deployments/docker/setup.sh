@@ -80,6 +80,13 @@ for host in "$@"; do
     [[ "$host" =~ ^[A-Za-z0-9:][A-Za-z0-9.:-]*$ ]] || { echo "Invalid host" >&2; exit 1; }
 done
 
+for secret in BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD BLAZELOG_BOOTSTRAP_ADMIN_PASSWORD; do
+    if [ -n "${!secret:-}" ] && ! grep -Fxqs -e "$secret=${!secret}" .env; then
+        echo "This shell has another $secret than .env, and Compose would use it. Run: unset $secret" >&2; exit 1
+    fi
+done
+find config/server.yaml config/agent.yaml ! -perm -004 -exec chmod 644 {} + # read by the users of the images
+
 # Resolve the same project and YAML as the server before writing secrets.
 prepare() (
     if [ "$mode" != restore ]; then
@@ -165,19 +172,25 @@ if [ "$mode" = auto ]; then
     if $existing; then mode=update; else mode=install; fi
 fi
 if [ "$mode" != install ]; then
+    [ $# = 0 ] || echo "Existing certificates are kept, names and addresses are ignored: $*" >&2
     for secret in BLAZELOG_DB_KEY BLAZELOG_MASTER_KEY BLAZELOG_JWT_SECRET BLAZELOG_CSRF_SECRET CLICKHOUSE_PASSWORD; do
+        if [ $secret = BLAZELOG_CSRF_SECRET ] && grep -Eq "^(export )?BLAZELOG_WEB_UI_ENABLED=[\"']?false" .env; then continue; fi
         if ! grep -Eq "^(export )?$secret=[\"']?[^\"'[:space:]]" .env; then
             echo "$secret is missing. Restore the matching secret from your password manager." >&2; exit 1
         fi
     done
-    $logs_exist || { echo "Expected existing ClickHouse tables" >&2; exit 1; }
-    $db_exists || { echo "Expected an existing database at $db" >&2; exit 1; }
+    if ! $logs_exist || ! $db_exists; then
+        $logs_exist || echo "Expected existing ClickHouse tables in $project-clickhouse-data" >&2
+        $db_exists || echo "Expected an existing database at $db in $project-data" >&2
+        echo "If this server has never run, see docs/TROUBLESHOOTING.md. Otherwise check the project name and the volumes." >&2
+        exit 1
+    fi
     in_server_image '
         for file in ca/ca server/server server/web agent/agent; do
-            test -s "$file.key" && test -s "$file.crt" || exit 1
+            test -s "$file.key" && test -s "$file.crt" || { echo "certs/$file.key or .crt is missing" >&2; exit 1; }
             chmod 600 "$file.key"
         done
-        test -s server/ca.crt && test -s agent/ca.crt || exit 1
+        test -s server/ca.crt && test -s agent/ca.crt || { echo "certs/server/ca.crt or certs/agent/ca.crt is missing" >&2; exit 1; }
         chown 65532 server/*.key
         chown 1000 agent/*.key
         if [ -f agent/blazelog-key ]; then
@@ -219,7 +232,6 @@ mv "$env_file" .env
 umask 022
 mkdir -p certs/server certs/agent logs
 touch logs/access.log
-chmod 644 config/server.yaml config/agent.yaml # read by the users of the images
 HOSTS=$(IFS=,; echo "$*")
 in_server_image '
     issue() { # kind, folder, name, further options

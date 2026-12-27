@@ -307,7 +307,7 @@ install-systemd:
 	sudo cp deployments/systemd/blazelog-server.service /etc/systemd/system/
 	sudo cp deployments/systemd/blazelog-agent.service /etc/systemd/system/
 	sudo systemctl daemon-reload
-	@echo "Done! Configure /etc/blazelog/server.env with secrets, then:"
+	@echo "Done! Configure /etc/blazelog/server.env with secrets, create the database as described in docs/DEPLOYMENT.md#systemd, then:"
 	@echo "  sudo systemctl enable --now blazelog-server"
 
 # Benchmark targets

@@ -49,7 +49,7 @@ ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
 # Build server binary
 RUN CGO_ENABLED=1 \
-    CGO_CFLAGS="-I/opt/openssl/include" \
+    CGO_CFLAGS="-O2 -g -I/opt/openssl/include" \
     CGO_LDFLAGS="-L/opt/openssl/lib -lcrypto" \
     xx-go build \
     -tags "sqlite_omit_load_extension netgo osusergo" \
@@ -63,7 +63,7 @@ RUN CGO_ENABLED=1 \
 
 # Build CLI binary (for user management)
 RUN CGO_ENABLED=1 \
-    CGO_CFLAGS="-I/opt/openssl/include" \
+    CGO_CFLAGS="-O2 -g -I/opt/openssl/include" \
     CGO_LDFLAGS="-L/opt/openssl/lib -lcrypto" \
     xx-go build \
     -tags "sqlite_omit_load_extension netgo osusergo" \
