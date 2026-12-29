@@ -31,10 +31,11 @@ const (
 
 // joiner turns the lines of one source into entries. Lines of different files never mix.
 type joiner struct {
-	parser parser.Parser
-	multi  parser.MultiLineParser // nil when each line is an entry
-	masker *privacy.Masker        // nil when masking is disabled for this source
-	open   map[position.FileID]*openEntry
+	parser   parser.Parser
+	multi    parser.MultiLineParser // nil when each line is an entry
+	masker   *privacy.Masker        // nil when masking is disabled for this source
+	hasNamed bool                   // true when masking is on and a regex format has named values
+	open     map[position.FileID]*openEntry
 	// half tracks unfinished lines until a newline or file retirement.
 	half map[position.FileID]partialLine
 }
@@ -47,12 +48,14 @@ type partialLine struct {
 type openEntry struct {
 	hideAll bool
 	// origin sees every line, also those left out of lines.
-	origin parser.Origin
-	lines  []string
-	whole  string // the first line as it was read, if it was cut
-	bytes  int
-	cut    int64
-	last   tailer.Line
+	origin     parser.Origin
+	lines      []string
+	whole      string // the first line as it was read, if it was cut
+	cutLine    string // a later line as it was read, if line.Cut > 0
+	cutLineIdx int    // index of cutLine in lines (0-based; always >= 1)
+	bytes      int
+	cut        int64
+	last       tailer.Line
 	// starts tells whether a line begins the next entry; set with the second line.
 	starts func(line string) bool
 }
@@ -66,7 +69,14 @@ type joined struct {
 
 func newJoiner(p parser.Parser, m *privacy.Masker) *joiner {
 	multi, _ := p.(parser.MultiLineParser)
-	return &joiner{parser: p, multi: multi, masker: m, open: make(map[position.FileID]*openEntry), half: make(map[position.FileID]partialLine)}
+	return &joiner{
+		parser:   p,
+		multi:    multi,
+		masker:   m,
+		hasNamed: m != nil && parser.HasNamedGroups(p),
+		open:     make(map[position.FileID]*openEntry),
+		half:     make(map[position.FileID]partialLine),
+	}
 }
 
 // add takes the next line and returns the entry it completes, if any.
@@ -96,7 +106,7 @@ func (j *joiner) add(line *tailer.Line) []joined {
 			return nil
 		}
 		single := &openEntry{hideAll: hideAll}
-		single.add(text, line)
+		single.add(text, line, false)
 		return []joined{j.entry(single)}
 	}
 
@@ -106,7 +116,7 @@ func (j *joiner) add(line *tailer.Line) []joined {
 		open = &openEntry{}
 		j.open[id] = open
 	}
-	open.add(text, line)
+	open.add(text, line, j.hasNamed)
 	open.hideAll = open.hideAll || hideAll
 	return done
 }
@@ -148,7 +158,7 @@ func (j *joiner) startsEntry(open *openEntry, text string) bool {
 }
 
 // add appends a line, as long as the entry has room.
-func (o *openEntry) add(text string, line *tailer.Line) {
+func (o *openEntry) add(text string, line *tailer.Line, keepCutLine bool) {
 	o.last = *line
 	o.cut += line.Cut
 	o.origin.Add(text, line.Cut > 0)
@@ -156,8 +166,17 @@ func (o *openEntry) add(text string, line *tailer.Line) {
 		o.cut += int64(len(text)) + 1
 		return
 	}
-	if len(o.lines) == 0 && line.Cut > 0 {
-		o.whole = validText(line.Text)
+	if line.Cut > 0 {
+		if len(o.lines) == 0 {
+			o.whole = validText(line.Text)
+		} else if keepCutLine && text != "" {
+			if o.cutLine != "" {
+				o.hideAll = true
+			} else {
+				o.cutLine = validText(line.Text)
+				o.cutLineIdx = len(o.lines)
+			}
+		}
 	}
 	o.lines = append(o.lines, text)
 	o.bytes += len(text) + 1
@@ -182,6 +201,7 @@ func (j *joiner) closeAll() []joined {
 
 func (j *joiner) entry(open *openEntry) joined {
 	text := strings.TrimRight(strings.Join(open.lines, "\n"), "\n")
+	full := text
 	left := open.cut
 	whole := open.whole
 	if whole == "" {
@@ -220,7 +240,11 @@ func (j *joiner) entry(open *openEntry) joined {
 		// Only the format knows where in its lines the sign-in name stands.
 		var named *parser.NamedValues
 		if own, ok := j.parser.(parser.SignInMasker); ok {
-			named = own.MaskSignIn(entry, text, whole)
+			var cutLines []parser.CutLine
+			if j.hasNamed && (open.cutLine != "" || len(text) < len(full)) {
+				cutLines = laterCutLines(full, text, open.cutLine, open.cutLineIdx)
+			}
+			named = own.MaskSignIn(entry, text, whole, cutLines...)
 		}
 		wasCut = maskEntry(j.masker, entry, left) || wasCut
 		named.Hide(j.masker, entry, MaxEntryBytes)
@@ -232,6 +256,27 @@ func (j *joiner) entry(open *openEntry) joined {
 	pos := open.last.Position
 	entry.Position = &pos
 	return joined{entry: entry, unparsed: err != nil, why: err, cut: wasCut}
+}
+
+// laterCutLines returns the uncut text of any continuation line in text that was cut
+// either when read (cutLine at 0-based line index cutLineIdx) or when full was shortened to text.
+func laterCutLines(full, text, cutLine string, cutLineIdx int) []parser.CutLine {
+	lastNL := strings.LastIndexByte(text, '\n')
+	if lastNL < 0 {
+		return nil
+	}
+	lastIdx := strings.Count(text[:lastNL+1], "\n")
+	var out []parser.CutLine
+	if cutLine != "" && cutLineIdx > 0 && cutLineIdx <= lastIdx {
+		out = append(out, parser.CutLine{Index: cutLineIdx, Text: cutLine})
+	}
+	if len(text) < len(full) && full[len(text)] != '\n' && lastNL+1 < len(text) {
+		if cutLine == "" || lastIdx != cutLineIdx {
+			wholeLast, _, _ := strings.Cut(full[lastNL+1:], "\n")
+			out = append(out, parser.CutLine{Index: lastIdx, Text: wholeLast})
+		}
+	}
+	return out
 }
 
 // maskEntry masks every text that came from the log, but not the mark on cut text.

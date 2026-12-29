@@ -3,6 +3,7 @@ package parser
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"maps"
 	"regexp"
 	"slices"
@@ -14,6 +15,27 @@ import (
 	"github.com/good-yellow-bee/blazelog/internal/models"
 	"github.com/good-yellow-bee/blazelog/internal/privacy"
 )
+
+// CutLine is the uncut text of a continuation line at 0-based line Index in an entry (always >= 1).
+type CutLine struct {
+	Index int
+	Text  string
+}
+
+// HasNamedGroups reports whether p has any regex format with named values to hide.
+func HasNamedGroups(p Parser) bool {
+	switch p := p.(type) {
+	case *CustomParser:
+		return !p.config.JSONMode && len(p.named) > 0
+	case *autoParser:
+		for _, member := range p.parsers {
+			if c, ok := member.(*CustomParser); ok && !c.config.JSONMode && len(c.named) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // NamedValues are the values in an entry that the user's formats name as a sign-in name,
 // a secret or customer data.
@@ -93,7 +115,7 @@ func placeholderOf(name string) string {
 // findNamed looks for the values of every format in the entry as it was read, so that no
 // format changes what another one finds. text is the entry without the mark on cut text,
 // whole its first line before it was cut.
-func findNamed(entry *models.LogEntry, text, whole string, formats []match, multiline []*CustomParser) *NamedValues {
+func findNamed(entry *models.LogEntry, text, whole string, formats []match, multiline []*CustomParser, cutLines []CutLine) *NamedValues {
 	first, _, _ := strings.Cut(entry.Raw, "\n")
 	end := min(len(first), len(text))
 	var groups []privacy.Span
@@ -111,7 +133,7 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 	}
 	var extra []privacy.Span
 	if len(multiline) > 0 && len(first) < len(text) {
-		extra = appendLineNamed(nil, text, len(first)+1, multiline)
+		extra = appendLineNamed(nil, text, len(first)+1, multiline, cutLines)
 	}
 
 	found := &NamedValues{}
@@ -131,22 +153,71 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 		}
 	}
 	msgPlaced := false
+	msgStart, msgEnd := -1, -1
 	if len(extra) > 0 {
 		mark := entry.Raw[len(text):]
-		if trace, ok := entry.Fields["stack_trace"].(string); ok {
-			traceBody := strings.TrimSuffix(trace, mark)
-			if len(traceBody) > 0 && strings.HasSuffix(text, "\n"+traceBody) {
-				found.addField("stack_trace", trace, clipSpans(extra, len(text)-len(traceBody), len(text)))
-			} else if len(traceBody) > 0 {
-				found.addField("stack_trace", trace, appendLineNamed(nil, traceBody, 0, multiline))
-			}
-		}
 		if strings.Contains(entry.Message, "\n") {
 			msgBody := strings.TrimSuffix(entry.Message, mark)
 			if at := strings.Index(text, msgBody); at >= 0 {
-				message = append(message, clipSpans(groups, at, at+len(msgBody))...)
-				message = append(message, clipSpans(extra, at, at+len(msgBody))...)
+				msgStart, msgEnd = at, at+len(msgBody)
+				message = append(message, clipSpans(groups, msgStart, msgEnd)...)
+				message = append(message, clipSpans(extra, msgStart, msgEnd)...)
 				msgPlaced = true
+			}
+		}
+		if trace, ok := entry.Fields["stack_trace"].(string); ok {
+			traceBody := strings.TrimSuffix(trace, mark)
+			if len(traceBody) > 0 {
+				tail := text[len(first)+1:]
+				if strings.HasSuffix(text, "\n"+traceBody) {
+					found.addField("stack_trace", trace, clipSpans(extra, len(text)-len(traceBody), len(text)))
+				} else if at := strings.Index(text, "\n"+traceBody); at >= 0 {
+					found.addField("stack_trace", trace, clipSpans(extra, at+1, at+1+len(traceBody)))
+				} else if strings.HasSuffix(traceBody, "\n"+tail) {
+					prefixLen := len(traceBody) - len(tail)
+					traceSpans := appendLineNamed(nil, traceBody[:prefixLen-1], 0, multiline, nil)
+					shift := prefixLen - (len(first) + 1)
+					for _, s := range extra {
+						traceSpans = append(traceSpans, privacy.Span{From: s.From + shift, To: s.To + shift, With: s.With})
+					}
+					found.addField("stack_trace", trace, traceSpans)
+				} else {
+					traceSpans := appendLineNamed(nil, traceBody, 0, multiline, nil)
+					type traceKey struct {
+						val, with      string
+						inStart, inEnd bool
+					}
+					rewritten := !strings.Contains(text, traceBody)
+					seen := make(map[traceKey]struct{})
+					for _, s := range extra {
+						if msgStart >= 0 && s.From >= msgStart && s.To <= msgEnd {
+							continue
+						}
+						rawVal := text[s.From:s.To]
+						if rewritten {
+							key := traceKey{rawVal, s.With, inWord(text, s.From), inWord(text, s.To)}
+							if _, dup := seen[key]; dup {
+								continue
+							}
+							seen[key] = struct{}{}
+						}
+						if placed := (namedText{text, []privacy.Span{s}}).locate(traceBody); len(placed) > 0 {
+							traceSpans = append(traceSpans, placed...)
+							continue
+						}
+						if unescaped := html.UnescapeString(rawVal); unescaped != rawVal {
+							if placed := locateValue(traceBody, unescaped, text, s); len(placed) > 0 {
+								traceSpans = append(traceSpans, placed...)
+								continue
+							}
+						}
+						if len(cutLines) > 0 {
+							traceSpans = []privacy.Span{{From: 0, To: len(traceBody), With: privacy.Secret}}
+							break
+						}
+					}
+					found.addField("stack_trace", trace, traceSpans)
+				}
 			}
 		}
 	}
@@ -204,17 +275,30 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 }
 
 // appendLineNamed matches parsers against each line in text starting at byte offset start.
-func appendLineNamed(spans []privacy.Span, text string, start int, parsers []*CustomParser) []privacy.Span {
-	for offset := start; offset < len(text); {
+func appendLineNamed(spans []privacy.Span, text string, start int, parsers []*CustomParser, cutLines []CutLine) []privacy.Span {
+	lineIdx := 1
+	for offset := start; offset < len(text); lineIdx++ {
 		line, _, more := strings.Cut(text[offset:], "\n")
+		var whole string
+		for _, c := range cutLines {
+			if c.Index == lineIdx {
+				whole = c.Text
+				break
+			}
+		}
 		for _, p := range parsers {
+			before := len(spans)
 			if loc := p.regex.FindStringSubmatchIndex(line); loc != nil {
-				before := len(spans)
 				spans = p.appendNamed(spans, line, loc, len(line))
-				for i := before; i < len(spans); i++ {
-					spans[i].From += offset
-					spans[i].To += offset
+			}
+			if whole != "" && whole != line {
+				if loc := p.regex.FindStringSubmatchIndex(whole); loc != nil {
+					spans = p.appendNamed(spans, whole, loc, len(line))
 				}
+			}
+			for i := before; i < len(spans); i++ {
+				spans[i].From += offset
+				spans[i].To += offset
 			}
 		}
 		if !more {
@@ -517,18 +601,27 @@ func (t namedText) locate(part string) []privacy.Span {
 		value := jsonText(raw)
 		// A text that is not in the line was decoded or put together.
 		if strings.Contains(part, value) && (value != raw || !strings.Contains(t.text, part)) {
-			for at := 0; ; at += len(value) {
-				i := strings.Index(part[at:], value)
-				if i < 0 {
-					break
-				}
-				at += i
-				if inWord(part, at) && !inWord(t.text, s.From) || inWord(part, at+len(value)) && !inWord(t.text, s.To) {
-					continue
-				}
-				spans = append(spans, privacy.Span{From: at, To: at + len(value), With: s.With})
-			}
+			spans = append(spans, locateValue(part, value, t.text, s)...)
 		}
+	}
+	return spans
+}
+
+func locateValue(part, value, orig string, s privacy.Span) []privacy.Span {
+	if value == "" {
+		return nil
+	}
+	var spans []privacy.Span
+	for at := 0; ; at += len(value) {
+		i := strings.Index(part[at:], value)
+		if i < 0 {
+			break
+		}
+		at += i
+		if inWord(part, at) && !inWord(orig, s.From) || inWord(part, at+len(value)) && !inWord(orig, s.To) {
+			continue
+		}
+		spans = append(spans, privacy.Span{From: at, To: at + len(value), With: s.With})
 	}
 	return spans
 }

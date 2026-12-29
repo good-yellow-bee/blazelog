@@ -443,3 +443,240 @@ func TestNamedValuesInBuiltInParserFieldsAndKeys(t *testing.T) {
 		}
 	})
 }
+
+func TestMaskSignInWithCutContinuationLine(t *testing.T) {
+	p, err := NewCustomParser(&CustomParserConfig{
+		Name:    "own",
+		Pattern: `^user=(?P<remote_user>\S+) tail$`,
+	}, DefaultParserOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "header\nuser=jsm"
+	raw := text + " [cut by blazelog: 8 bytes left out]"
+	entry := &models.LogEntry{
+		Raw:     raw,
+		Message: "header",
+		Fields:  map[string]any{"stack_trace": "user=jsm [cut by blazelog: 8 bytes left out]"},
+	}
+	m := privacy.Default()
+	named := p.MaskSignIn(entry, text, "header", CutLine{Index: 1, Text: "user=jsmith tail"})
+	entry.Raw = m.MaskText(entry.Raw)
+	entry.Message = m.MaskText(entry.Message)
+	entry.Fields = m.MaskFields(entry.Fields)
+	named.Hide(m, entry, 64*1024)
+
+	wantRaw := "header\nuser=[name] [cut by blazelog: 8 bytes left out]"
+	wantTrace := "user=[name] [cut by blazelog: 8 bytes left out]"
+	if entry.Raw != wantRaw {
+		t.Errorf("Raw = %q, want %q", entry.Raw, wantRaw)
+	}
+	if got := fmt.Sprint(entry.Fields["stack_trace"]); got != wantTrace {
+		t.Errorf("stack_trace = %q, want %q", got, wantTrace)
+	}
+
+	t.Run("prepended inline trace", func(t *testing.T) {
+		e := &models.LogEntry{
+			Raw:     raw,
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "user=alice tail\nuser=jsm [cut by blazelog: 8 bytes left out]"},
+		}
+		n := p.MaskSignIn(e, text, "header", CutLine{Index: 1, Text: "user=jsmith tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		want := "user=[name] tail\nuser=[name] [cut by blazelog: 8 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
+			t.Errorf("stack_trace = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("trace without trailing line", func(t *testing.T) {
+		fullText := "header\nuser=jsm\nfooter"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "user=jsm"},
+		}
+		n := p.MaskSignIn(e, fullText, "header", CutLine{Index: 1, Text: "user=jsmith tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != "user=[name]" {
+			t.Errorf("stack_trace = %q, want %q", got, "user=[name]")
+		}
+	})
+
+	t.Run("rewritten trace places value", func(t *testing.T) {
+		fullText := "header\nline &oacute;\nuser=jsm"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "line ó\nuser=jsm [cut by blazelog: 8 bytes left out]"},
+		}
+		n := p.MaskSignIn(e, fullText, "header", CutLine{Index: 2, Text: "user=jsmith tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		want := "line ó\nuser=[name] [cut by blazelog: 8 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
+			t.Errorf("stack_trace = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("rewritten trace unescaped value placed", func(t *testing.T) {
+		fullText := "header\nuser=O&#39;N"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "user=O'N [cut by blazelog: 8 bytes left out]"},
+		}
+		n := p.MaskSignIn(e, fullText, "header", CutLine{Index: 1, Text: "user=O&#39;Neil tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		want := "user=[name] [cut by blazelog: 8 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
+			t.Errorf("stack_trace = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("rewritten trace unplaceable value fails closed", func(t *testing.T) {
+		fullText := "header\nuser=jsm"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "rewritten-trace [cut by blazelog: 8 bytes left out]"},
+		}
+		n := p.MaskSignIn(e, fullText, "header", CutLine{Index: 1, Text: "user=jsmith tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		want := "[secret] [cut by blazelog: 8 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
+			t.Errorf("stack_trace = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("rewritten trace skips message-only continuation span", func(t *testing.T) {
+		fullText := "header\nuser=bob tail\nline &oacute;\nuser=jsm"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
+			Message: "header\nuser=bob tail",
+			Fields:  map[string]any{"stack_trace": "line ó\nuser=jsm [cut by blazelog: 8 bytes left out]"},
+		}
+		n := p.MaskSignIn(e, fullText, "header", CutLine{Index: 3, Text: "user=jsmith tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		wantTrace := "line ó\nuser=[name] [cut by blazelog: 8 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != wantTrace {
+			t.Errorf("stack_trace = %q, want %q", got, wantTrace)
+		}
+		if e.Message != "header\nuser=[name] tail" {
+			t.Errorf("Message = %q", e.Message)
+		}
+	})
+
+	t.Run("rewritten trace deduplicates repeated values", func(t *testing.T) {
+		pRep, err := NewCustomParser(&CustomParserConfig{
+			Name:    "rep",
+			Pattern: `user=(?P<remote_user>\w+)`,
+		}, DefaultParserOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		repeated := strings.Repeat("\nuser=a", 4000)
+		fullText := "header\nline &oacute;" + repeated
+		trace := "line ó" + repeated
+		e := &models.LogEntry{
+			Raw:     fullText,
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": trace},
+		}
+		n := pRep.MaskSignIn(e, fullText, "header")
+		if nt, ok := n.fields["stack_trace"].(namedText); !ok || len(nt.spans) > 8000 {
+			t.Fatalf("expected deduplicated spans <= 8000, got %d", len(nt.spans))
+		}
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		got := fmt.Sprint(e.Fields["stack_trace"])
+		if strings.Contains(got, "user=a") {
+			t.Errorf("repeated value left readable in stack_trace")
+		}
+	})
+
+	t.Run("mid-line substring trace keeps equal values at distinct offsets", func(t *testing.T) {
+		pFPM, err := NewCustomParser(&CustomParserConfig{
+			Name:    "fpm",
+			Pattern: `stderr: "pw=(?P<password>\w+) token=(?P<token>\w+)`,
+		}, DefaultParserOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fullText := "header\n[pool www] child 7 said into stderr: \"pw=abc token=abc"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 5 bytes left out]",
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "pw=abc token=abc [cut by blazelog: 5 bytes left out]"},
+		}
+		n := pFPM.MaskSignIn(e, fullText, "header", CutLine{Index: 1, Text: "[pool www] child 7 said into stderr: \"pw=abc token=abc\" end"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		want := "pw=[secret] token=[secret] [cut by blazelog: 5 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
+			t.Errorf("stack_trace = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestHasNamedGroups(t *testing.T) {
+	namedCfg := CustomParserConfig{Name: "pin", Pattern: `pin (?P<password>\w+)`}
+	plainCfg := CustomParserConfig{Name: "plain", Pattern: `msg=(?P<msg>\w+)`}
+	jsonCfg := CustomParserConfig{Name: "json", JSONMode: true}
+
+	pNamed, _ := NewCustomParser(&namedCfg, DefaultParserOptions())
+	pPlain, _ := NewCustomParser(&plainCfg, DefaultParserOptions())
+	pJSON, _ := NewCustomParser(&jsonCfg, DefaultParserOptions())
+
+	if !HasNamedGroups(pNamed) {
+		t.Error("expected HasNamedGroups=true for regex parser with named value")
+	}
+	if HasNamedGroups(pPlain) {
+		t.Error("expected HasNamedGroups=false for regex parser without named value")
+	}
+	if HasNamedGroups(pJSON) {
+		t.Error("expected HasNamedGroups=false for JSON parser")
+	}
+	if HasNamedGroups(NewNginxAccessParser(nil)) {
+		t.Error("expected HasNamedGroups=false for built-in parser")
+	}
+
+	reg := DefaultRegistry
+	DefaultRegistry = NewRegistry()
+	defer func() { DefaultRegistry = reg }()
+	if err := RegisterCustomParsers(DefaultRegistry, []CustomParserConfig{jsonCfg, plainCfg}); err != nil {
+		t.Fatal(err)
+	}
+	autoNo, _ := New("auto", DefaultParserOptions())
+	if HasNamedGroups(autoNo) {
+		t.Error("expected HasNamedGroups=false for auto without named regex formats")
+	}
+	if err := RegisterCustomParsers(DefaultRegistry, []CustomParserConfig{namedCfg}); err != nil {
+		t.Fatal(err)
+	}
+	autoYes, _ := New("auto", DefaultParserOptions())
+	if !HasNamedGroups(autoYes) {
+		t.Error("expected HasNamedGroups=true for auto with named regex format")
+	}
+}
