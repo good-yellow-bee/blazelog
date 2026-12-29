@@ -130,6 +130,7 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 			found.addField("stack_trace", trace, signInSpans(strings.TrimSuffix(trace, mark)))
 		}
 	}
+	msgPlaced := false
 	if len(extra) > 0 {
 		mark := entry.Raw[len(text):]
 		if trace, ok := entry.Fields["stack_trace"].(string); ok {
@@ -143,7 +144,9 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 		if strings.Contains(entry.Message, "\n") {
 			msgBody := strings.TrimSuffix(entry.Message, mark)
 			if at := strings.Index(text, msgBody); at >= 0 {
+				message = append(message, clipSpans(groups, at, at+len(msgBody))...)
 				message = append(message, clipSpans(extra, at, at+len(msgBody))...)
+				msgPlaced = true
 			}
 		}
 	}
@@ -167,7 +170,7 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 			if p != nil && len(groups) > 0 {
 				places = line.jsonPlaces()
 			}
-			if len(extra) > 0 && strings.Contains(entry.Message, "\n") {
+			if msgPlaced {
 				placed = true
 			}
 			if places != nil {
@@ -440,7 +443,7 @@ func (t namedText) places(value any) any {
 		places := map[string]any{}
 		var keys map[string]namedText
 		for key, item := range v {
-			if spans := t.locate(key); len(spans) > 0 {
+			if spans := t.locateKey(key); len(spans) > 0 {
 				if keys == nil {
 					keys = map[string]namedText{}
 				}
@@ -465,6 +468,26 @@ func (t namedText) places(value any) any {
 		}
 	}
 	return nil
+}
+
+// locateKey locates spans targeting a map key, skipping spans that strictly enclose
+// the quoted key (such as a span covering an outer JSON object).
+func (t namedText) locateKey(key string) []privacy.Span {
+	if key == "" {
+		return nil
+	}
+	quoted := `"` + key + `"`
+	var spans []privacy.Span
+	for _, s := range t.spans {
+		if s.To-s.From > len(quoted) && strings.Contains(t.text[s.From+1:s.To-1], quoted) {
+			continue
+		}
+		spans = append(spans, s)
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	return (namedText{t.text, spans}).locate(key)
 }
 
 // locate returns the parts of the spans in part, a text that was taken from t.

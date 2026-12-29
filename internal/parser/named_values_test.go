@@ -381,4 +381,65 @@ func TestNamedValuesInBuiltInParserFieldsAndKeys(t *testing.T) {
 			t.Errorf("context = %v, want pin [secret]:ok", ctx)
 		}
 	})
+
+	t.Run("monolog multiline message with first-line and continuation matches", func(t *testing.T) {
+		reg := DefaultRegistry
+		DefaultRegistry = NewRegistry()
+		defer func() { DefaultRegistry = reg }()
+		Register(NewMagentoParser(nil))
+		if err := RegisterCustomParsers(DefaultRegistry, []CustomParserConfig{
+			{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		p, _ := New("auto", DefaultParserOptions())
+		raw := "[2026-01-24 10:00:00] app.ERROR: failed pin violet\npin amber\n#0 {main}"
+		entry, err := p.(MultiLineParser).ParseMultiLine(strings.Split(raw, "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry.Raw = raw
+		m := privacy.Default()
+		named := p.(SignInMasker).MaskSignIn(entry, raw, "[2026-01-24 10:00:00] app.ERROR: failed pin violet")
+		entry.Raw = m.MaskText(entry.Raw)
+		entry.Message = m.MaskText(entry.Message)
+		entry.Fields = m.MaskFields(entry.Fields)
+		named.Hide(m, entry, 64*1024)
+
+		got := fmt.Sprint(entry.Raw, entry.Message, entry.Fields)
+		if strings.Contains(got, "violet") || strings.Contains(got, "amber") {
+			t.Errorf("leaked value: raw=%q msg=%q fields=%v", entry.Raw, entry.Message, entry.Fields)
+		}
+	})
+
+	t.Run("monolog context enclosing span keeps inner structural keys", func(t *testing.T) {
+		reg := DefaultRegistry
+		DefaultRegistry = NewRegistry()
+		defer func() { DefaultRegistry = reg }()
+		Register(NewMagentoParser(nil))
+		if err := RegisterCustomParsers(DefaultRegistry, []CustomParserConfig{
+			{Name: "ship", Pattern: `"ship":(?P<shipping_address>\{.*?\})`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		p, _ := New("auto", DefaultParserOptions())
+		raw := `[2026-01-24 10:00:00] app.ERROR: failed {"ship":{"street":"x","city":"y"}} []`
+		entry, err := p.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry.Raw = raw
+		m := privacy.Default()
+		named := p.(SignInMasker).MaskSignIn(entry, raw, raw)
+		entry.Raw = m.MaskText(entry.Raw)
+		entry.Message = m.MaskText(entry.Message)
+		entry.Fields = m.MaskFields(entry.Fields)
+		named.Hide(m, entry, 64*1024)
+
+		ctx, _ := entry.Fields["context"].(map[string]any)
+		ship, _ := ctx["ship"].(map[string]any)
+		if ship["street"] != privacy.Address || ship["city"] != privacy.Address {
+			t.Errorf("ship = %v, want street:[address] city:[address]", ship)
+		}
+	})
 }
