@@ -527,7 +527,7 @@ func TestMaskSignInWithCutContinuationLine(t *testing.T) {
 		}
 	})
 
-	t.Run("rewritten trace unplaceable value fails closed", func(t *testing.T) {
+	t.Run("rewritten trace unescaped value placed", func(t *testing.T) {
 		fullText := "header\nuser=O&#39;N"
 		e := &models.LogEntry{
 			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
@@ -539,9 +539,48 @@ func TestMaskSignInWithCutContinuationLine(t *testing.T) {
 		e.Message = m.MaskText(e.Message)
 		e.Fields = m.MaskFields(e.Fields)
 		n.Hide(m, e, 64*1024)
+		want := "user=[name] [cut by blazelog: 8 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
+			t.Errorf("stack_trace = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("rewritten trace unplaceable value fails closed", func(t *testing.T) {
+		fullText := "header\nuser=jsm"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "rewritten-trace [cut by blazelog: 8 bytes left out]"},
+		}
+		n := p.MaskSignIn(e, fullText, "header", CutLine{Index: 1, Text: "user=jsmith tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
 		want := "[secret] [cut by blazelog: 8 bytes left out]"
 		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
 			t.Errorf("stack_trace = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("rewritten trace skips message-only continuation span", func(t *testing.T) {
+		fullText := "header\nuser=bob tail\nline &oacute;\nuser=jsm"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
+			Message: "header\nuser=bob tail",
+			Fields:  map[string]any{"stack_trace": "line ó\nuser=jsm [cut by blazelog: 8 bytes left out]"},
+		}
+		n := p.MaskSignIn(e, fullText, "header", CutLine{Index: 3, Text: "user=jsmith tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		wantTrace := "line ó\nuser=[name] [cut by blazelog: 8 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != wantTrace {
+			t.Errorf("stack_trace = %q, want %q", got, wantTrace)
+		}
+		if e.Message != "header\nuser=[name] tail" {
+			t.Errorf("Message = %q", e.Message)
 		}
 	})
 }
