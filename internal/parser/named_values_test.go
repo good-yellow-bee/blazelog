@@ -1,0 +1,320 @@
+package parser
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/good-yellow-bee/blazelog/internal/models"
+	"github.com/good-yellow-bee/blazelog/internal/privacy"
+)
+
+func maskCustomEntry(t *testing.T, m *privacy.Masker, raw, text, whole string, cfgs ...CustomParserConfig) *models.LogEntry {
+	t.Helper()
+	reg := DefaultRegistry
+	DefaultRegistry = NewRegistry()
+	defer func() { DefaultRegistry = reg }()
+	if err := RegisterCustomParsers(DefaultRegistry, cfgs); err != nil {
+		t.Fatal(err)
+	}
+	name := "auto"
+	if len(cfgs) == 1 {
+		name = cfgs[0].Name
+	}
+	p, ok := New(name, DefaultParserOptions())
+	if !ok {
+		t.Fatalf("parser %q not found", name)
+	}
+	lines := strings.Split(raw, "\n")
+	var entry *models.LogEntry
+	var err error
+	if mp, ok := p.(MultiLineParser); len(lines) > 1 && ok {
+		entry, err = mp.ParseMultiLine(lines)
+	} else {
+		entry, err = p.Parse(raw)
+	}
+	if err != nil {
+		entry = models.NewLogEntry()
+		entry.Type = p.Type()
+		entry.Message = lines[0]
+		if len(lines) > 1 {
+			entry.SetField("stack_trace", strings.Join(lines[1:], "\n"))
+			entry.SetField("multiline", true)
+		}
+	}
+	entry.Raw = raw
+	var named *NamedValues
+	if sm, ok := p.(SignInMasker); ok {
+		named = sm.MaskSignIn(entry, text, whole)
+	}
+	privacy.MaskRemoteUser(entry.Fields, &entry.Raw, &entry.Message)
+	entry.Raw = m.MaskText(entry.Raw)
+	entry.Message = m.MaskText(entry.Message)
+	entry.Fields = m.MaskFields(entry.Fields)
+	named.Hide(m, entry, 64*1024)
+	return entry
+}
+
+func TestNamedValuesInJSONKeys(t *testing.T) {
+	tests := []struct {
+		name       string
+		formats    []CustomParserConfig
+		line       string
+		wantRaw    string
+		wantFields map[string]string
+		absentKeys []string
+	}{
+		{
+			name: "top-level key",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+			},
+			line:       `{"pin violet":"ok"}`,
+			wantRaw:    `{"pin [secret]":"ok"}`,
+			wantFields: map[string]string{"pin [secret]": "ok"},
+			absentKeys: []string{"pin violet"},
+		},
+		{
+			name: "whole key is named value",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `"(?P<password>violet)"`},
+			},
+			line:       `{"violet":"ok"}`,
+			wantRaw:    `{"[secret]":"ok"}`,
+			wantFields: map[string]string{"[secret]": "ok"},
+			absentKeys: []string{"violet"},
+		},
+		{
+			name: "nested object and array keys",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+			},
+			line:    `{"a":{"pin violet":"ok"},"b":[{"pin amber":"v"}]}`,
+			wantRaw: `{"a":{"pin [secret]":"ok"},"b":[{"pin amber":"v"}]}`,
+			wantFields: map[string]string{
+				"a": "map[pin [secret]:ok]",
+			},
+		},
+		{
+			name: "nested key with second pattern",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin1", Pattern: `pin1 (?P<password>\w+)`},
+				{Name: "pin2", Pattern: `pin2 (?P<password>\w+)`},
+			},
+			line:    `{"a":{"pin1 violet":"ok"},"b":[{"pin2 amber":"v"}]}`,
+			wantRaw: `{"a":{"pin1 [secret]":"ok"},"b":[{"pin2 [secret]":"v"}]}`,
+			wantFields: map[string]string{
+				"a": "map[pin1 [secret]:ok]",
+				"b": "[map[pin2 [secret]:v]]",
+			},
+		},
+		{
+			name: "key and value both masked",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin1", Pattern: `k=(?P<password>\w+)`},
+				{Name: "pin2", Pattern: `v=(?P<remote_user>\w+)`},
+			},
+			line:       `{"k=violet":"v=jsmith"}`,
+			wantRaw:    `{"k=[secret]":"v=[name]"}`,
+			wantFields: map[string]string{"k=[secret]": "v=[name]"},
+			absentKeys: []string{"k=violet"},
+		},
+		{
+			name: "escaped JSON key",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `pin (?P<password>[^"]+)`},
+			},
+			line:       `{"pin a\/b":"ok"}`,
+			wantRaw:    `{"pin [secret]":"ok"}`,
+			wantFields: map[string]string{"pin [secret]": "ok"},
+			absentKeys: []string{"pin a/b"},
+		},
+		{
+			name: "key also masked by built-in rule",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+			},
+			line:       `{"jan@example.com pin violet":"ok"}`,
+			wantRaw:    `{"[email] pin [secret]":"ok"}`,
+			wantFields: map[string]string{"[email] pin [secret]": "ok"},
+			absentKeys: []string{"jan@example.com pin violet", "[email] pin violet"},
+		},
+		{
+			name: "two keys colliding after masking",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "p1", Pattern: `"(?P<password>violet)"`},
+				{Name: "p2", Pattern: `"(?P<password>amber)"`},
+			},
+			line:       `{"violet":"v1","amber":"v2"}`,
+			wantRaw:    `{"[secret]":"v1","[secret]":"v2"}`,
+			wantFields: map[string]string{"[secret]": "v1"},
+			absentKeys: []string{"violet", "amber"},
+		},
+		{
+			name: "unicode escape in JSON key",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `pin (?P<password>\\u[0-9a-fA-F]{4}\w+)`},
+			},
+			line:       `{"pin \u017cab":"ok"}`,
+			wantRaw:    `{"pin [secret]":"ok"}`,
+			wantFields: map[string]string{"pin [secret]": "ok"},
+			absentKeys: []string{"pin \u017cab"},
+		},
+		{
+			name: "enclosing span keeps inner structural key",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "ship", Pattern: `"ship":(?P<shipping_address>.*\]),`},
+			},
+			line:       `{"ship":[{"no":4711}],"ok":true}`,
+			wantRaw:    `{"ship":[address],"ok":true}`,
+			wantFields: map[string]string{"ship": "[map[no:[address]]]", "ok": "true"},
+		},
+		{
+			name: "renamed key colliding with existing key",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "pin", Pattern: `"(?P<password>violet)"`},
+			},
+			line:       `{"violet":"v1","[secret]":"v2"}`,
+			wantRaw:    `{"[secret]":"v1","[secret]":"v2"}`,
+			wantFields: map[string]string{"[secret]": "v1"},
+			absentKeys: []string{"violet"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := maskCustomEntry(t, privacy.Default(), tt.line, tt.line, tt.line, tt.formats...)
+			if e.Raw != tt.wantRaw {
+				t.Errorf("Raw = %q, want %q", e.Raw, tt.wantRaw)
+			}
+			for k, want := range tt.wantFields {
+				if got := fmt.Sprint(e.Fields[k]); got != want {
+					t.Errorf("Fields[%q] = %q, want %q (all fields: %v)", k, got, want, e.Fields)
+				}
+			}
+			for _, k := range tt.absentKeys {
+				if _, ok := e.Fields[k]; ok {
+					t.Errorf("Fields[%q] should have been renamed, got %v", k, e.Fields)
+				}
+			}
+		})
+	}
+}
+
+func TestNamedValuesOnContinuationLines(t *testing.T) {
+	tests := []struct {
+		name      string
+		formats   []CustomParserConfig
+		raw       string
+		text      string
+		wantRaw   string
+		wantTrace string
+	}{
+		{
+			name: "single custom parser with continuation match",
+			formats: []CustomParserConfig{
+				{Name: "own", Pattern: `user=(?P<remote_user>\w+)`, StartPattern: `^\d{4}-\d{2}-\d{2}`},
+			},
+			raw:       "2026-12-26 ERROR failed\n  user=jsmith\n  done",
+			text:      "2026-12-26 ERROR failed\n  user=jsmith\n  done",
+			wantRaw:   "2026-12-26 ERROR failed\n  user=[name]\n  done",
+			wantTrace: "  user=[name]\n  done",
+		},
+		{
+			name: "auto parser with pattern matching only continuation lines",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true, MessageField: "msg"},
+				{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+				{Name: "for", Pattern: `for (?P<remote_user>\w+)`},
+			},
+			raw:       "{\"msg\":\"err\"}\n  at pin violet\n  for alice",
+			text:      "{\"msg\":\"err\"}\n  at pin violet\n  for alice",
+			wantRaw:   "{\"msg\":\"err\"}\n  at pin [secret]\n  for [name]",
+			wantTrace: "  at pin [secret]\n  for [name]",
+		},
+		{
+			name: "pretty-printed JSON with regex format",
+			formats: []CustomParserConfig{
+				{Name: "json", JSONMode: true},
+				{Name: "user", Pattern: `"user":"(?P<remote_user>\w+)"`},
+			},
+			raw:       "{\n\"remote_user\":\"jsmith\",\n\"user\":\"alice\"\n}",
+			text:      "{\n\"remote_user\":\"jsmith\",\n\"user\":\"alice\"\n}",
+			wantRaw:   "{\n\"remote_user\":\"[name]\",\n\"user\":\"[name]\"\n}",
+			wantTrace: "\"remote_user\":\"[name]\",\n\"user\":\"[name]\"\n}",
+		},
+		{
+			name: "both first and continuation lines match",
+			formats: []CustomParserConfig{
+				{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+			},
+			raw:       "pin violet\npin amber",
+			text:      "pin violet\npin amber",
+			wantRaw:   "pin [secret]\npin [secret]",
+			wantTrace: "pin [secret]",
+		},
+		{
+			name: "cut mark on continuation line preserved",
+			formats: []CustomParserConfig{
+				{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+			},
+			raw:       "header\npin violet [cut by blazelog: 10 bytes left out]",
+			text:      "header\npin violet",
+			wantRaw:   "header\npin [secret] [cut by blazelog: 10 bytes left out]",
+			wantTrace: "pin [secret] [cut by blazelog: 10 bytes left out]",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first, _, _ := strings.Cut(tt.text, "\n")
+			e := maskCustomEntry(t, privacy.Default(), tt.raw, tt.text, first, tt.formats...)
+			if e.Raw != tt.wantRaw {
+				t.Errorf("Raw = %q, want %q", e.Raw, tt.wantRaw)
+			}
+			if got := fmt.Sprint(e.Fields["stack_trace"]); got != tt.wantTrace {
+				t.Errorf("stack_trace = %q, want %q", got, tt.wantTrace)
+			}
+		})
+	}
+}
+
+func TestNamedValuesOnContinuationMessageAndCustomTrace(t *testing.T) {
+	p, err := NewCustomParser(&CustomParserConfig{Name: "pin", Pattern: `pin (?P<password>\w+)`}, DefaultParserOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "header\n  at pin violet\n  end"
+	entry := &models.LogEntry{
+		Raw:     raw,
+		Message: "header\n  at pin violet",
+		Fields:  map[string]any{"stack_trace": "frame: pin violet"},
+	}
+	m := privacy.Default()
+	named := p.MaskSignIn(entry, raw, "header")
+	entry.Raw = m.MaskText(entry.Raw)
+	entry.Message = m.MaskText(entry.Message)
+	entry.Fields = m.MaskFields(entry.Fields)
+	named.Hide(m, entry, 64*1024)
+
+	if entry.Raw != "header\n  at pin [secret]\n  end" {
+		t.Errorf("Raw = %q", entry.Raw)
+	}
+	if entry.Message != "header\n  at pin [secret]" {
+		t.Errorf("Message = %q", entry.Message)
+	}
+	if got := fmt.Sprint(entry.Fields["stack_trace"]); got != "frame: pin [secret]" {
+		t.Errorf("stack_trace = %q", got)
+	}
+}

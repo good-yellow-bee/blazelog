@@ -3,6 +3,7 @@ package parser
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,9 +19,15 @@ import (
 // a secret or customer data.
 type NamedValues struct {
 	raw, message namedText
-	// fields has the shape of the fields of the entry, with a namedText for each text and
-	// the placeholder for each number that holds a value.
+	// fields has the shape of the fields of the entry, with a namedText for each text,
+	// a namedMap for each JSON object, and the placeholder for each number that holds a value.
 	fields map[string]any
+	keys   map[string]namedText
+}
+
+type namedMap struct {
+	values map[string]any
+	keys   map[string]namedText
 }
 
 type namedText struct {
@@ -86,7 +93,7 @@ func placeholderOf(name string) string {
 // findNamed looks for the values of every format in the entry as it was read, so that no
 // format changes what another one finds. text is the entry without the mark on cut text,
 // whole its first line before it was cut.
-func findNamed(entry *models.LogEntry, text, whole string, formats []match) *NamedValues {
+func findNamed(entry *models.LogEntry, text, whole string, formats []match, multiline []*CustomParser) *NamedValues {
 	first, _, _ := strings.Cut(entry.Raw, "\n")
 	end := min(len(first), len(text))
 	var groups []privacy.Span
@@ -102,9 +109,16 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match) *Nam
 			groups = p.appendNamed(groups, whole, p.match(whole).loc, end)
 		}
 	}
+	var extra []privacy.Span
+	if len(multiline) > 0 && len(first) < len(text) {
+		extra = appendLineNamed(nil, text, len(first)+1, multiline)
+	}
 
 	found := &NamedValues{}
 	spans := groups
+	if len(extra) > 0 {
+		spans = append(spans, extra...)
+	}
 	var message []privacy.Span
 	// The sign-in names of a whole JSON line are masked already, unless another format took
 	// a part of it.
@@ -114,6 +128,23 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match) *Nam
 		message = signInSpans(strings.TrimSuffix(entry.Message, mark))
 		if trace, ok := entry.Fields["stack_trace"].(string); ok {
 			found.addField("stack_trace", trace, signInSpans(strings.TrimSuffix(trace, mark)))
+		}
+	}
+	if len(extra) > 0 {
+		mark := entry.Raw[len(text):]
+		if trace, ok := entry.Fields["stack_trace"].(string); ok {
+			traceBody := strings.TrimSuffix(trace, mark)
+			if len(traceBody) > 0 && strings.HasSuffix(text, "\n"+traceBody) {
+				found.addField("stack_trace", trace, clipSpans(extra, len(text)-len(traceBody), len(text)))
+			} else if len(traceBody) > 0 {
+				found.addField("stack_trace", trace, appendLineNamed(nil, traceBody, 0, multiline))
+			}
+		}
+		if strings.Contains(entry.Message, "\n") {
+			msgBody := strings.TrimSuffix(entry.Message, mark)
+			if at := strings.Index(text, msgBody); at >= 0 {
+				message = append(message, clipSpans(extra, at, at+len(msgBody))...)
+			}
 		}
 	}
 	if hasJSON {
@@ -131,15 +162,15 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match) *Nam
 		message = append(message, inGroups...)
 		if len(groups) > 0 {
 			line := namedText{first, groups}
-			var places map[string]any
+			var places *namedMap
 			p := jsonReader(entry, first, formats, hasJSON)
 			if p != nil {
 				places = line.jsonPlaces()
 			}
 			if places != nil {
-				found.fromJSON(entry, places)
+				found.fromJSON(entry, *places)
 				placed = true
-				if field, ok := places[p.config.MessageField].(namedText); ok && field.text == entry.Message {
+				if field, ok := places.values[p.config.MessageField].(namedText); ok && field.text == entry.Message {
 					message = append(message, field.spans...)
 				}
 			} else {
@@ -152,10 +183,32 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match) *Nam
 	}
 	found.raw = namedText{entry.Raw, spans}
 	found.message = namedText{entry.Message, message}
-	if len(spans) == 0 && len(message) == 0 && len(found.fields) == 0 {
+	if len(spans) == 0 && len(message) == 0 && len(found.fields) == 0 && len(found.keys) == 0 {
 		return nil
 	}
 	return found
+}
+
+// appendLineNamed matches parsers against each line in text starting at byte offset start.
+func appendLineNamed(spans []privacy.Span, text string, start int, parsers []*CustomParser) []privacy.Span {
+	for offset := start; offset < len(text); {
+		line, _, more := strings.Cut(text[offset:], "\n")
+		for _, p := range parsers {
+			if loc := p.regex.FindStringSubmatchIndex(line); loc != nil {
+				before := len(spans)
+				spans = p.appendNamed(spans, line, loc, len(line))
+				for i := before; i < len(spans); i++ {
+					spans[i].From += offset
+					spans[i].To += offset
+				}
+			}
+		}
+		if !more {
+			break
+		}
+		offset += len(line) + 1
+	}
+	return spans
 }
 
 // fromGroups adds the fields that groups took from the first line, with the parts of the
@@ -203,6 +256,17 @@ func (v *NamedValues) setField(name string, places any) {
 	v.fields[name] = places
 }
 
+func (v *NamedValues) addKey(name string, key namedText) {
+	if len(key.spans) == 0 {
+		return
+	}
+	if v.keys == nil {
+		v.keys = map[string]namedText{}
+	}
+	prev := v.keys[name]
+	v.keys[name] = namedText{key.text, append(prev.spans, key.spans...)}
+}
+
 // jsonReader returns the JSON format that the entry was read by, if one was.
 func jsonReader(entry *models.LogEntry, first string, formats []match, hasJSON bool) *CustomParser {
 	if !hasJSON || entry.Type != models.LogTypeCustom {
@@ -219,10 +283,11 @@ func jsonReader(entry *models.LogEntry, first string, formats []match, hasJSON b
 	return nil
 }
 
-// fromJSON adds the fields of a JSON line, each by its place in it.
-func (v *NamedValues) fromJSON(entry *models.LogEntry, places map[string]any) {
-	for name, inner := range places {
-		if name == "stack_trace" && strings.Contains(entry.Raw, "\n") {
+// fromJSON adds the fields and keys of a JSON line, each by its place in it.
+func (v *NamedValues) fromJSON(entry *models.LogEntry, places namedMap) {
+	multiline := strings.Contains(entry.Raw, "\n")
+	for name, inner := range places.values {
+		if name == "stack_trace" && multiline {
 			continue // the field has the lines after the first
 		}
 		if field, ok := inner.(namedText); ok {
@@ -231,15 +296,24 @@ func (v *NamedValues) fromJSON(entry *models.LogEntry, places map[string]any) {
 			v.setField(name, inner)
 		}
 	}
+	for name, key := range places.keys {
+		if name == "stack_trace" && multiline {
+			continue
+		}
+		v.addKey(name, key)
+	}
 }
 
-// jsonPlaces returns what to hide in the fields of a JSON line.
-func (t namedText) jsonPlaces() map[string]any {
+// jsonPlaces returns what to hide in the fields and keys of a JSON line.
+func (t namedText) jsonPlaces() *namedMap {
 	// As the parser does.
 	from := len(t.text) - len(strings.TrimLeftFunc(t.text, unicode.IsSpace))
 	line := namedText{t.text[from:], clipSpans(t.spans, from, len(t.text))}
-	places, _ := (&jsonReading{json.NewDecoder(strings.NewReader(line.text)), line}).next().(map[string]any)
-	return places
+	places, ok := (&jsonReading{json.NewDecoder(strings.NewReader(line.text)), line}).next().(namedMap)
+	if !ok {
+		return nil
+	}
+	return &places
 }
 
 type jsonReading struct {
@@ -247,15 +321,19 @@ type jsonReading struct {
 	line namedText
 }
 
-// next reads a value and returns what to hide in it, in the shape of NamedValues.fields.
-func (j *jsonReading) next() any {
+func (j *jsonReading) tokenSpan() (json.Token, int, int, error) {
 	from := int(j.InputOffset())
 	from += len(j.line.text[from:]) - len(strings.TrimLeft(j.line.text[from:], " \t\r\n:,"))
 	token, err := j.Token()
+	return token, from, int(j.InputOffset()), err
+}
+
+// next reads a value and returns what to hide in it, in the shape of NamedValues.fields.
+func (j *jsonReading) next() any {
+	token, from, to, err := j.tokenSpan()
 	if err != nil {
 		return nil
 	}
-	to := int(j.InputOffset())
 	switch token := token.(type) {
 	case string:
 		if spans := clipSpans(j.line.spans, from+1, to-1); len(spans) > 0 {
@@ -266,20 +344,33 @@ func (j *jsonReading) next() any {
 			return spans[0].With
 		}
 	case json.Delim:
-		fields, items := map[string]any{}, []any{}
-		for j.More() {
-			if token == '[' {
-				items = append(items, j.next())
-				continue
-			}
-			key, _ := j.Token()
-			fields[fmt.Sprint(key)] = j.next()
-		}
-		_, _ = j.Token() // the closing bracket
 		if token == '[' {
+			items := []any{}
+			for j.More() {
+				items = append(items, j.next())
+			}
+			_, _ = j.Token()
 			return items
 		}
-		return fields
+		fields, keys := map[string]any{}, map[string]namedText{}
+		for j.More() {
+			key, keyFrom, keyTo, err := j.tokenSpan()
+			if err != nil {
+				break
+			}
+			keyStr := fmt.Sprint(key)
+			if spans := keySpans(j.line.spans, keyFrom, keyTo); len(spans) > 0 {
+				prev := keys[keyStr]
+				keys[keyStr] = namedText{keyStr, append(prev.spans, decodedSpans(j.line.text[keyFrom+1:keyTo-1], spans)...)}
+			}
+			if inner := j.next(); inner != nil {
+				if nm, ok := inner.(namedMap); !ok || len(nm.values) > 0 || len(nm.keys) > 0 {
+					fields[keyStr] = inner
+				}
+			}
+		}
+		_, _ = j.Token()
+		return namedMap{values: fields, keys: keys}
 	}
 	return nil
 }
@@ -341,7 +432,7 @@ func (t namedText) places(value any) any {
 			}
 		}
 		if len(places) > 0 {
-			return places
+			return namedMap{values: places}
 		}
 	case []any:
 		places := make([]any, len(v))
@@ -408,7 +499,7 @@ func (v *NamedValues) Hide(m *privacy.Masker, entry *models.LogEntry, limit int)
 	}
 	entry.Raw = v.raw.hide(m, entry.Raw, limit)
 	entry.Message = v.message.hide(m, entry.Message, limit)
-	hidePlaces(m, entry.Fields, v.fields, limit)
+	hidePlaces(m, entry.Fields, namedMap{values: v.fields, keys: v.keys}, limit)
 }
 
 // hidePlaces returns the masked value without what stands in the places.
@@ -422,15 +513,18 @@ func hidePlaces(m *privacy.Masker, value, places any, limit int) any {
 		if _, ok := value.(float64); ok {
 			return p
 		}
-	case map[string]any:
+	case namedMap:
 		fields, _ := value.(map[string]any)
-		for key, inner := range p {
+		for key, inner := range p.values {
 			if _, ok := fields[key]; !ok {
 				key = m.MaskText(key) // as the masker does
 			}
 			if item, ok := fields[key]; ok {
 				fields[key] = hidePlaces(m, item, inner, limit)
 			}
+		}
+		if len(p.keys) > 0 && len(fields) > 0 {
+			renameKeys(m, fields, p.keys, limit)
 		}
 	case []any:
 		items, _ := value.([]any)
@@ -440,6 +534,33 @@ func hidePlaces(m *privacy.Masker, value, places any, limit int) any {
 		}
 	}
 	return value
+}
+
+func renameKeys(m *privacy.Masker, fields map[string]any, keys map[string]namedText, limit int) {
+	renames := make(map[string]string, len(keys))
+	for _, orig := range slices.Sorted(maps.Keys(keys)) {
+		cur := orig
+		if _, ok := fields[cur]; !ok {
+			cur = m.MaskText(orig)
+			if _, ok := fields[cur]; !ok {
+				continue
+			}
+		}
+		if renamed := keys[orig].hide(m, cur, limit); renamed != cur {
+			renames[cur] = renamed
+		}
+	}
+	if len(renames) == 0 {
+		return
+	}
+	moved := make(map[string]any, len(renames))
+	for cur := range renames {
+		moved[cur] = fields[cur]
+		delete(fields, cur)
+	}
+	for _, cur := range slices.Sorted(maps.Keys(renames)) {
+		fields[renames[cur]] = moved[cur]
+	}
 }
 
 func (t namedText) hide(m *privacy.Masker, masked string, limit int) string {
@@ -505,6 +626,21 @@ func clipSpans(spans []privacy.Span, from, to int) []privacy.Span {
 	for _, s := range spans {
 		if start, end := max(s.From, from), min(s.To, to); start < end {
 			clipped = append(clipped, privacy.Span{From: start - from, To: end - from, With: s.With})
+		}
+	}
+	return clipped
+}
+
+// keySpans clips spans that target a JSON key at [from, to], ignoring spans that
+// strictly enclose the whole quoted key (for example a span covering an outer object).
+func keySpans(spans []privacy.Span, from, to int) []privacy.Span {
+	var clipped []privacy.Span
+	for _, s := range spans {
+		if s.From < from && s.To > to {
+			continue
+		}
+		if start, end := max(s.From, from+1), min(s.To, to-1); start < end {
+			clipped = append(clipped, privacy.Span{From: start - (from + 1), To: end - (from + 1), With: s.With})
 		}
 	}
 	return clipped

@@ -55,11 +55,16 @@ func (p *autoParser) ParseWithContext(ctx context.Context, line string) (*models
 func (p *autoParser) MaskSignIn(entry *models.LogEntry, text, whole string) *NamedValues {
 	line := entry.Raw
 	first, _, _ := strings.Cut(line, "\n")
+	hasMore := len(first) < len(text)
 	var matching, naming []match
+	var multiline []*CustomParser
 	for _, member := range p.parsers {
 		custom, ok := member.(*CustomParser)
 		if !ok {
 			continue
+		}
+		if hasMore && !custom.config.JSONMode && len(custom.named) > 0 {
+			multiline = append(multiline, custom)
 		}
 		m := custom.match(first)
 		if m.loc != nil || custom.config.JSONMode && custom.CanParse(first) {
@@ -69,7 +74,7 @@ func (p *autoParser) MaskSignIn(entry *models.LogEntry, text, whole string) *Nam
 			naming = append(naming, m)
 		}
 	}
-	named := findNamed(entry, text, whole, naming)
+	named := findNamed(entry, text, whole, naming, multiline)
 	if len(matching) > 1 {
 		// First the one that reads it: another may match the line and reject its time.
 		for _, m := range matching {
