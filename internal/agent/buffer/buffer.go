@@ -1085,7 +1085,7 @@ func (b *DiskBuffer) shrinkStaged(keptRecs []byte, noteOff int64) (bool, error) 
 		if !spare || dataOff >= end {
 			continue
 		}
-		if !rec.staged {
+		if !rec.staged || b.syncFailed {
 			flag := byte((rec.size-recordHeaderSize)>>24) | stagedFlag>>24
 			if rec.note {
 				flag |= noteFlag >> 24

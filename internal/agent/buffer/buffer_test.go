@@ -1777,3 +1777,39 @@ func TestDiskBuffer_RetryAfterFailedSyncWritesAgain(t *testing.T) {
 		})
 	}
 }
+
+func TestDiskBuffer_RetryAfterFailedSyncMarksRecordsAgain(t *testing.T) {
+	kept := []byte("first|later|" + strings.Repeat("k", 200))
+	b := drained(t, kept, nil, func(b *DiskBuffer) {
+		for range 12 {
+			if err := b.Write([][]byte{[]byte(strings.Repeat("s", 40))}, []byte("later")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	marks, failed := 0, false
+	b.onShrinkWrite = func(_ int64, data []byte) {
+		if len(data) == 1 {
+			marks++
+		}
+	}
+	b.failSync = func() error {
+		if marks > 0 && !failed {
+			failed = true
+			return syscall.EIO
+		}
+		return nil
+	}
+	if err := b.Shrink(); err == nil || !failed {
+		t.Fatalf("Shrink returned %v, failed sync: %v", err, failed)
+	}
+	first := marks
+	marks = 0
+	if err := b.Shrink(); err != nil {
+		t.Fatal(err)
+	}
+	if marks != first {
+		t.Fatalf("the retry marked %d records, want %d again", marks, first)
+	}
+	expectOnlyNote(t, b, kept)
+}
