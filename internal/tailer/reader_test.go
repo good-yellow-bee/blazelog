@@ -1873,3 +1873,67 @@ func TestLateCopyAfterQuietPartial(t *testing.T) {
 		t.Fatalf("copy: %+v, %+v", first, next)
 	}
 }
+
+func TestWildcardWithoutPositionsSkipsFutureDatedArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fromEnd bool
+	}{
+		{name: "fromEnd", fromEnd: true},
+		{name: "fromStart", fromEnd: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newLogDir(t)
+			d.append("future.log.1", "future-old-line\n")
+			futureTime := time.Now().Add(24 * time.Hour)
+			d.must(os.Chtimes(d.file("future.log.1"), futureTime, futureTime))
+
+			// Need an existing match so the initial open succeeds without error.
+			d.append("live.log", "live-initial\n")
+
+			opts := DefaultOptions()
+			opts.Positions = nil
+			mt, err := NewMultiTailer([]string{d.file("*.log")}, opts)
+			d.must(err)
+			mt.lines = make(chan Line, 64)
+			r := &reader{mt: mt, opts: opts, ctx: context.Background(), reported: make(map[string]string), buf: make([]byte, tailLen+chunkLen)}
+			d.must(r.open(tc.fromEnd))
+			defer func() { r.close(); mt.Stop() }()
+
+			drain := func() []string {
+				var out []string
+				for {
+					select {
+					case l := <-mt.lines:
+						if l.Err == nil {
+							out = append(out, l.Text)
+						}
+					default:
+						return out
+					}
+				}
+			}
+
+			// Drain any initial lines from live.log.
+			r.pass()
+			_ = drain()
+
+			// Create future.log and rotate it while tail is running.
+			d.append("future.log", "future-new-line\n")
+			r.pass()
+			d.rename("future.log", "future.log.2")
+			d.append("future.log", "future-after-rotate\n")
+			r.pass()
+
+			got := drain()
+			if slices.Contains(got, "future-old-line") {
+				t.Fatalf("emitted pre-existing future-dated archive line: %q", got)
+			}
+			for _, want := range []string{"future-new-line", "future-after-rotate"} {
+				if !slices.Contains(got, want) {
+					t.Fatalf("missing expected line %q in %q", want, got)
+				}
+			}
+		})
+	}
+}
