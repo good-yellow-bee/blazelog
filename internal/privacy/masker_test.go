@@ -500,8 +500,9 @@ func TestLinearTimeOnHostileInputs(t *testing.T) {
 			start = time.Now()
 			_ = m.MaskText(full)
 			large = min(large, time.Since(start))
-			// Below 20ms a single pause decides the ratio.
-			if large <= 20*time.Millisecond || try >= 3 && large <= small*5/2 {
+			// Below 20ms a single pause decides the ratio; stop retrying a very
+			// slow sample so the test reports it instead of hitting the timeout.
+			if large <= 20*time.Millisecond || large > 5*time.Second || try >= 3 && large <= small*5/2 {
 				break
 			}
 		}
