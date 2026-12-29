@@ -1598,3 +1598,101 @@ func TestDiskBuffer_DamagedStagedNoteDoesNotStopOpening(t *testing.T) {
 	expectBothNotes(t, b, "damaged copy")
 	write(t, b, 1, 3)
 }
+
+// failSyncAt fails the nth sync from now, once.
+func failSyncAt(b *DiskBuffer, n int) (failed *bool) {
+	failed = new(bool)
+	syncs := 0
+	b.failSync = func() error {
+		if syncs++; syncs == n {
+			*failed = true
+			return syscall.EIO
+		}
+		return nil
+	}
+	return failed
+}
+
+// expectWritten writes one more entry and finds it after a reopen, with a note that
+// holds want, the old one or the one kept instead.
+func expectWritten(t *testing.T, b *DiskBuffer, want, when string) {
+	t.Helper()
+	if err := b.Write([][]byte{[]byte("new")}, []byte("newer")); err != nil {
+		t.Fatalf("%s: Write: %v", when, err)
+	}
+	b = reopen(t, b)
+	defer b.Close()
+	batch, err := b.Next(1000, 1<<20)
+	if err != nil {
+		t.Fatalf("%s: Next: %v", when, err)
+	}
+	notes := bytes.Join(b.Notes(), []byte("|"))
+	if len(batch.Entries) == 0 || string(batch.Entries[len(batch.Entries)-1]) != "new" || b.Damaged() != 0 {
+		t.Fatalf("%s: got entries %q and %d damaged, want the new one last", when, batch.Entries, b.Damaged())
+	}
+	if !bytes.Contains(notes, []byte(want)) || !bytes.HasSuffix(notes, []byte("newer")) {
+		t.Fatalf("%s: got notes %q, want %q and then the new one", when, notes, want)
+	}
+}
+
+// shrinkLayouts are drained buffers that shrink in different ways.
+var shrinkLayouts = []struct {
+	name   string
+	needed []bool
+	note   string // a part of the notes that must stay
+	writes func(t *testing.T, b *DiskBuffer)
+}{
+	{"backup past the end", nil, "first", func(*testing.T, *DiskBuffer) {}},
+	{"backup in trailing space", nil, "first", func(t *testing.T, b *DiskBuffer) {
+		for range 30 {
+			if err := b.Write([][]byte{[]byte(strings.Repeat("s", 40))}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}},
+	{"note far from the start", []bool{false, true}, "later", func(t *testing.T, b *DiskBuffer) {
+		if err := b.Write([][]byte{[]byte(strings.Repeat("s", 600))}, []byte("later")); err != nil {
+			t.Fatal(err)
+		}
+	}},
+}
+
+func TestDiskBuffer_WriteAfterFailedShrinkSync(t *testing.T) {
+	kept := []byte("first|later|" + strings.Repeat("k", 200))
+	for _, layout := range shrinkLayouts {
+		t.Run(layout.name, func(t *testing.T) {
+			for n := 1; ; n++ {
+				b := drained(t, kept, layout.needed, func(b *DiskBuffer) { layout.writes(t, b) })
+				b.failShrinkWrite = nil
+				failed := failSyncAt(b, n)
+				err := b.Shrink()
+				if !*failed {
+					if n == 1 || err != nil {
+						t.Fatalf("shrinking synced %d times, err %v", n-1, err)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatalf("sync %d: Shrink hid the error", n)
+				}
+				expectWritten(t, b, layout.note, fmt.Sprintf("sync %d", n))
+			}
+		})
+	}
+}
+
+func TestDiskBuffer_WriteReturnsErrorUntilShrinkIsFinished(t *testing.T) {
+	kept := []byte("first|" + strings.Repeat("k", 200))
+	b := drained(t, kept, nil, func(*DiskBuffer) {})
+	b.failShrinkWrite = nil
+	failSyncAt(b, 3)
+	if err := b.Shrink(); err == nil {
+		t.Fatal("Shrink hid the error")
+	}
+	b.failSync = func() error { return syscall.EIO }
+	if err := b.Write([][]byte{[]byte("new")}, nil); !errors.Is(err, syscall.EIO) || b.Len() != 0 {
+		t.Fatalf("Write returned %v with %d entries, want EIO and none", err, b.Len())
+	}
+	b.failSync = nil
+	expectWritten(t, b, "first", "after the error is gone")
+}
