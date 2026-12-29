@@ -131,7 +131,16 @@ func (r *reader) open(fromEnd bool) error {
 	}
 	r.since = time.Now()
 	r.begin(files, fromEnd)
+	var futureNotes []position.Position
+	if !r.mt.literal {
+		r.archiveSince, futureNotes = r.wildcardCutoff(r.since)
+	}
 	if r.opts.Positions == nil {
+		for i := range futureNotes {
+			if _, known := r.seen[futureNotes[i].Path]; !known {
+				r.seen[futureNotes[i].Path] = futureNotes[i].Seen
+			}
+		}
 		return nil
 	}
 	start := []position.Position{}
@@ -149,8 +158,6 @@ func (r *reader) open(fromEnd bool) error {
 		start = append(start, position.Position{Path: pattern, Seen: r.since})
 	}
 	if !r.mt.literal {
-		cutoff, futureNotes := r.wildcardCutoff(r.since)
-		r.archiveSince = cutoff
 		if len(futureNotes) > 0 {
 			have := make(map[string]bool, len(start))
 			for i := range start {
