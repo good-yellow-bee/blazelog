@@ -1721,3 +1721,59 @@ func TestDiskBuffer_WriteAfterFailedResetTruncate(t *testing.T) {
 	b.failTruncate = nil
 	expectWritten(t, b, "", "after the error is gone")
 }
+
+func TestDiskBuffer_RetryAfterFailedSyncWritesAgain(t *testing.T) {
+	kept := []byte("first|later|" + strings.Repeat("k", 200))
+	for _, tc := range []struct {
+		name string
+		full bool
+		fail func(off int64, data []byte) bool // the last write before the failing sync
+	}{
+		{"staged header", true, func(off int64, data []byte) bool {
+			return off == 0 && binary.BigEndian.Uint64(data[8:])&stagedHeader != 0
+		}},
+		{"shrunk file", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := drained(t, kept, nil, func(b *DiskBuffer) {
+				for range 12 {
+					if err := b.Write([][]byte{[]byte(strings.Repeat("s", 40))}, []byte("later")); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if !tc.full {
+				b.failShrinkWrite = nil
+			}
+			fail, failed := false, false
+			b.onShrinkWrite = func(off int64, data []byte) { fail = tc.fail != nil && tc.fail(off, data) }
+			b.onShrinkTruncate = func(size int64) {
+				fail = tc.fail == nil && size == headerSize+recordHeaderSize+int64(len(kept))
+			}
+			b.failSync = func() error {
+				if fail && !failed {
+					failed = true
+					return syscall.EIO
+				}
+				return nil
+			}
+			if err := b.Shrink(); err == nil || !failed {
+				t.Fatalf("Shrink returned %v, failed sync: %v", err, failed)
+			}
+			writes := 0
+			b.onShrinkWrite = func(off int64, data []byte) {
+				if tc.fail == nil || tc.fail(off, data) {
+					writes++
+				}
+			}
+			b.onShrinkTruncate = nil
+			if err := b.Shrink(); err != nil {
+				t.Fatal(err)
+			}
+			if writes == 0 {
+				t.Fatal("the retry wrote nothing again")
+			}
+			expectOnlyNote(t, b, kept)
+		})
+	}
+}

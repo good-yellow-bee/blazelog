@@ -117,6 +117,9 @@ type DiskBuffer struct {
 	// unfinished is set while the header or the records may not allow a reopen to
 	// find what is written next. Only a drained buffer gets there.
 	unfinished bool
+	// syncFailed is set until the file is rewritten: after a failed sync the system may
+	// hold data in memory that it does not write by itself anymore.
+	syncFailed bool
 
 	// Test hooks for verifying crash recovery across shrinkToNote disk operations.
 	onShrinkWrite    func(off int64, data []byte)
@@ -827,7 +830,8 @@ func (b *DiskBuffer) shrinkWriteAt(data []byte, off int64) error {
 	return nil
 }
 
-func (b *DiskBuffer) sync() error {
+func (b *DiskBuffer) sync() (err error) {
+	defer func() { b.syncFailed = b.syncFailed || err != nil }()
 	if b.failSync != nil {
 		if err := b.failSync(); err != nil {
 			return err
@@ -1030,7 +1034,7 @@ func (b *DiskBuffer) rewriteStart(keptRecs []byte, prevEnd int64) error {
 	if err := b.sync(); err != nil {
 		return fmt.Errorf("sync shrunk buffer: %w", err)
 	}
-	b.unfinished = false
+	b.unfinished, b.syncFailed = false, false
 	return nil
 }
 
@@ -1185,7 +1189,11 @@ func (b *DiskBuffer) readStaged(off int64) ([]byte, error) {
 	return nil, nil
 }
 
+// diskMatches reports whether the file has want at off, and can be trusted to keep it.
 func (b *DiskBuffer) diskMatches(off int64, want []byte) bool {
+	if b.syncFailed {
+		return false
+	}
 	got := make([]byte, len(want))
 	_, err := b.file.ReadAt(got, off)
 	return err == nil && bytes.Equal(got, want)
