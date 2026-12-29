@@ -449,6 +449,172 @@ func TestANameCutOnALaterLineIsHidden(t *testing.T) {
 	}
 }
 
+func TestNamedValueCutOnALaterLineIsHidden(t *testing.T) {
+	const header = "2026-12-26 ERROR failed"
+	const second = "  at step one"
+	prefixLen := len(header) + 1 + len(second) + 1
+	pad := func(before string) string { // the value starts three bytes before the cut
+		return strings.Repeat("x", MaxEntryBytes-cutMarkBytes-prefixLen-3-len(before))
+	}
+	rest := strings.Repeat("y", 200)
+
+	for name, test := range map[string]struct {
+		cfg  parser.CustomParserConfig
+		line string
+		want string // substring that must not remain readable
+	}{
+		"pattern that needs the rest": {
+			cfg:  parser.CustomParserConfig{Pattern: `^x+ user=(?P<remote_user>\S+) end y+$`, StartPattern: `^\d{4}-\d{2}-\d{2}`},
+			line: pad(" user=") + " user=jsmith end " + rest,
+			want: "jsm",
+		},
+		"optional name": {
+			cfg:  parser.CustomParserConfig{Pattern: `^x+(?: user=(?P<remote_user>\S+) end)?.*$`, StartPattern: `^\d{4}-\d{2}-\d{2}`},
+			line: pad(" user=") + " user=jsmith end " + rest,
+			want: "jsm",
+		},
+		"value before cut, end after cut": {
+			cfg:  parser.CustomParserConfig{Pattern: `^pin=(?P<password>\S+) x+ end y+$`, StartPattern: `^\d{4}-\d{2}-\d{2}`},
+			line: "pin=violet " + pad("pin=violet ") + " end " + rest,
+			want: "violet",
+		},
+		"end in cutMargin of cut line": {
+			cfg:  parser.CustomParserConfig{Pattern: `^user=(?P<remote_user>\S+) x+ end y*$`, StartPattern: `^\d{4}-\d{2}-\d{2}`},
+			line: "user=jsmith " + strings.Repeat("x", MaxEntryBytes) + " end ",
+			want: "jsm",
+		},
+	} {
+		test.cfg.Name = "own"
+		tailPad := max(0, maxLineBytes-len(test.line))
+		cut := tailer.Line{Text: test.line + strings.Repeat("y", tailPad), Cut: 5}
+		for kind, later := range map[string]tailer.Line{"whole line": {Text: test.line}, "cut line": cut} {
+			for _, cfgs := range [][]parser.CustomParserConfig{
+				{test.cfg},
+				{{Name: "header", Pattern: `^\d{4}-\d{2}-\d{2} (?P<level>\w+) (?P<msg>.*)$`, StartPattern: `^\d{4}-\d{2}-\d{2}`}, test.cfg},
+			} {
+				j := newJoiner(ownParser(t, cfgs...), privacy.Default())
+				var done []joined
+				done = append(done, j.add(&tailer.Line{Text: header})...)
+				done = append(done, j.add(&tailer.Line{Text: second})...)
+				done = append(done, j.add(&later)...)
+				done = append(done, j.closeAll()...)
+				if len(done) != 1 {
+					t.Fatalf("%s, %s, %d formats: got %d entries, want 1", name, kind, len(cfgs), len(done))
+				}
+				entry := done[0].entry
+				if strings.Contains(fmt.Sprint(entry.Raw, entry.Message, entry.Fields), test.want) {
+					t.Errorf("%s, %s, %d formats: %q is still readable", name, kind, len(cfgs), test.want)
+				}
+				if !strings.HasSuffix(entry.Raw, cutMarkEnd) || len(entry.Raw) > MaxEntryBytes {
+					t.Errorf("%s, %s: %d bytes, ends with %q", name, kind, len(entry.Raw), entry.Raw[max(0, len(entry.Raw)-50):])
+				}
+			}
+		}
+	}
+}
+
+func TestEarlierCutLaterLineBeforeTrailingLineIsHidden(t *testing.T) {
+	// A later line with line.Cut > 0 shrunk by SafeCut in joiner.add leaves room for another line.
+	m, err := privacy.New([]privacy.CustomPattern{{Name: "big", Pattern: `BEGIN.+END`, Replacement: "[secret]"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := parser.CustomParserConfig{
+		Name:         "own",
+		Pattern:      `^user=(?P<remote_user>\S+) BEGIN.+END$`,
+		StartPattern: `^\d{4}-\d{2}-\d{2}`,
+	}
+	j := newJoiner(ownParser(t, cfg), m)
+	cutLine := "user=jsmith BEGIN" + strings.Repeat("x", MaxEntryBytes) + "END"
+	j.add(&tailer.Line{Text: "2026-12-26 ERROR failed"})
+	j.add(&tailer.Line{Text: cutLine, Cut: 5})
+	j.add(&tailer.Line{Text: "  trailing line"})
+	done := j.closeAll()
+	if len(done) != 1 {
+		t.Fatalf("got %d entries, want 1", len(done))
+	}
+	entry := done[0].entry
+	if strings.Contains(fmt.Sprint(entry.Raw, entry.Message, entry.Fields), "jsmith") {
+		t.Errorf("jsmith is still readable: raw=%q fields=%v", entry.Raw, entry.Fields)
+	}
+}
+
+func TestTwoCutLaterLinesFailClosed(t *testing.T) {
+	m, err := privacy.New([]privacy.CustomPattern{{Name: "big", Pattern: `BEGIN.+END`, Replacement: "[secret]"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := parser.CustomParserConfig{
+		Name:         "own",
+		Pattern:      `^user=(?P<remote_user>\S+) BEGIN.+END$`,
+		StartPattern: `^\d{4}-\d{2}-\d{2}`,
+	}
+	j := newJoiner(ownParser(t, cfg), m)
+	cutLine1 := "user=jsmith BEGIN" + strings.Repeat("x", MaxEntryBytes) + "END"
+	cutLine2 := "user=alice BEGIN" + strings.Repeat("x", MaxEntryBytes) + "END"
+	j.add(&tailer.Line{Text: "2026-12-26 ERROR failed"})
+	j.add(&tailer.Line{Text: cutLine1, Cut: 5})
+	j.add(&tailer.Line{Text: cutLine2, Cut: 5})
+	done := j.closeAll()
+	if len(done) != 1 {
+		t.Fatalf("got %d entries, want 1", len(done))
+	}
+	entry := done[0].entry
+	if entry.Raw != privacy.Secret || entry.Message != privacy.Secret || len(entry.Fields) != 0 {
+		t.Errorf("expected whole entry hidden, got raw=%q msg=%q fields=%v", entry.Raw, entry.Message, entry.Fields)
+	}
+}
+
+func TestJoinerKeepsNoCutLineWithoutNamedGroups(t *testing.T) {
+	longLine := strings.Repeat("x", maxLineBytes)
+	tests := []struct {
+		name   string
+		p      parser.Parser
+		masker *privacy.Masker
+		want   bool
+	}{
+		{
+			name:   "json only",
+			p:      ownParser(t, parser.CustomParserConfig{Name: "json", JSONMode: true}),
+			masker: privacy.Default(),
+			want:   false,
+		},
+		{
+			name:   "regex without named groups",
+			p:      ownParser(t, parser.CustomParserConfig{Name: "plain", Pattern: `^msg=(?P<msg>\w+)$`, StartPattern: `^start`}),
+			masker: privacy.Default(),
+			want:   false,
+		},
+		{
+			name:   "masking disabled",
+			p:      ownParser(t, parser.CustomParserConfig{Name: "pin", Pattern: `pin (?P<password>\w+)`, StartPattern: `^start`}),
+			masker: nil,
+			want:   false,
+		},
+		{
+			name:   "regex with named group",
+			p:      ownParser(t, parser.CustomParserConfig{Name: "pin", Pattern: `pin (?P<password>\w+)`, StartPattern: `^start`}),
+			masker: privacy.Default(),
+			want:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			j := newJoiner(tt.p, tt.masker)
+			j.add(&tailer.Line{Text: "start"})
+			j.add(&tailer.Line{Text: longLine, Cut: 10})
+			var kept bool
+			for _, open := range j.open {
+				kept = open.cutLine != ""
+			}
+			if kept != tt.want {
+				t.Errorf("cutLine kept = %v, want %v", kept, tt.want)
+			}
+		})
+	}
+}
+
 func TestHiddenValuesDoNotOutgrowTheLimit(t *testing.T) {
 	line := "pin 1 " + strings.Repeat("x", MaxEntryBytes-len("pin 1 "))
 	entry := ownMasked(t, line, parser.CustomParserConfig{Name: "own", Pattern: `^pin (?P<password>\d) .*$`})

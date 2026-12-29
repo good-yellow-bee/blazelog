@@ -328,14 +328,15 @@ var reJSONSignIn = regexp.MustCompile(`("remote_user"\s*:\s*)(?:"((?:[^"\\]|\\.)
 type SignInMasker interface {
 	// MaskSignIn replaces it in the raw text, message and fields of the entry. It returns all
 	// values that the format names, to hide after the entry is masked. text is the raw text
-	// without the mark on cut text, whole its first line before it was cut.
-	MaskSignIn(entry *models.LogEntry, text, whole string) *NamedValues
+	// without the mark on cut text, whole its first line before it was cut. cutLines holds the
+	// uncut text of any later lines in text that were cut.
+	MaskSignIn(entry *models.LogEntry, text, whole string, cutLines ...CutLine) *NamedValues
 }
 
 func isSignIn(user string) bool { return user != "" && user != "-" && user != `""` }
 
 // MaskSignIn replaces the text of the remote_user group or JSON key.
-func (p *CustomParser) MaskSignIn(entry *models.LogEntry, text, whole string) *NamedValues {
+func (p *CustomParser) MaskSignIn(entry *models.LogEntry, text, whole string, cutLines ...CutLine) *NamedValues {
 	if !p.config.JSONMode && len(p.named) == 0 {
 		return nil
 	}
@@ -345,7 +346,7 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, text, whole string) *N
 	if len(first) < len(text) && !p.config.JSONMode && len(p.named) > 0 {
 		multiline = []*CustomParser{p}
 	}
-	named := findNamed(entry, text, whole, []match{m}, multiline)
+	named := findNamed(entry, text, whole, []match{m}, multiline, cutLines)
 	m.maskSignIn(entry, entry.Raw, privacy.Name)
 	return named
 }
