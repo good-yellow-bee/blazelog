@@ -508,6 +508,42 @@ func TestMaskSignInWithCutContinuationLine(t *testing.T) {
 			t.Errorf("stack_trace = %q, want %q", got, "user=[name]")
 		}
 	})
+
+	t.Run("rewritten trace places value", func(t *testing.T) {
+		fullText := "header\nline &oacute;\nuser=jsm"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "line ó\nuser=jsm [cut by blazelog: 8 bytes left out]"},
+		}
+		n := p.MaskSignIn(e, fullText, "header", CutLine{Index: 2, Text: "user=jsmith tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		want := "line ó\nuser=[name] [cut by blazelog: 8 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
+			t.Errorf("stack_trace = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("rewritten trace unplaceable value fails closed", func(t *testing.T) {
+		fullText := "header\nuser=O&#39;N"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 8 bytes left out]",
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "user=O'N [cut by blazelog: 8 bytes left out]"},
+		}
+		n := p.MaskSignIn(e, fullText, "header", CutLine{Index: 1, Text: "user=O&#39;Neil tail"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		want := "[secret] [cut by blazelog: 8 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
+			t.Errorf("stack_trace = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestHasNamedGroups(t *testing.T) {

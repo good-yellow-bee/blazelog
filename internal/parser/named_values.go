@@ -171,7 +171,18 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 					}
 					found.addField("stack_trace", trace, traceSpans)
 				} else {
-					found.addField("stack_trace", trace, appendLineNamed(nil, traceBody, 0, multiline, nil))
+					traceSpans := appendLineNamed(nil, traceBody, 0, multiline, nil)
+					if len(cutLines) > 0 {
+						for _, s := range extra {
+							if placed := (namedText{text, []privacy.Span{s}}).locate(traceBody); len(placed) > 0 {
+								traceSpans = append(traceSpans, placed...)
+							} else {
+								traceSpans = []privacy.Span{{From: 0, To: len(traceBody), With: privacy.Secret}}
+								break
+							}
+						}
+					}
+					found.addField("stack_trace", trace, traceSpans)
 				}
 			}
 		}
