@@ -123,6 +123,7 @@ type DiskBuffer struct {
 	onShrinkTruncate func(size int64)
 	failShrinkWrite  func(off int64, data []byte) error
 	failSync         func() error
+	failTruncate     func() error
 }
 
 // NewDiskBuffer opens the buffer in cfg.Dir, or creates it. Records damaged by a
@@ -353,10 +354,11 @@ func headerWith(offset uint64) []byte {
 // reset empties the file. If it fails, the records so far stay valid, and at worst
 // acknowledged ones are sent again.
 func (b *DiskBuffer) reset() error {
+	b.unfinished = true
 	if _, err := b.file.WriteAt(header(headerSize), 0); err != nil {
 		return fmt.Errorf("write buffer header: %w", err)
 	}
-	if err := b.file.Truncate(headerSize); err != nil {
+	if err := b.truncate(headerSize); err != nil {
 		return fmt.Errorf("empty buffer file: %w", err)
 	}
 	b.base = max(b.end, headerSize) - headerSize
@@ -842,6 +844,15 @@ func (b *DiskBuffer) shrinkWriteSynced(data []byte, off int64, what string) erro
 		return fmt.Errorf("sync %s: %w", what, err)
 	}
 	return nil
+}
+
+func (b *DiskBuffer) truncate(size int64) error {
+	if b.failTruncate != nil {
+		if err := b.failTruncate(); err != nil {
+			return err
+		}
+	}
+	return b.file.Truncate(size)
 }
 
 func (b *DiskBuffer) shrinkTruncate(size int64) error {

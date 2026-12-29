@@ -1696,3 +1696,28 @@ func TestDiskBuffer_WriteReturnsErrorUntilShrinkIsFinished(t *testing.T) {
 	b.failSync = nil
 	expectWritten(t, b, "first", "after the error is gone")
 }
+
+func TestDiskBuffer_WriteAfterFailedResetTruncate(t *testing.T) {
+	kept := []byte("first|" + strings.Repeat("k", 200))
+	b := drained(t, kept, nil, func(*DiskBuffer) {})
+	// Leaves the backup after a gap of zero bytes, and the start of the file as it was.
+	b.failShrinkWrite = func(off int64, _ []byte) error {
+		if off == headerSize {
+			return syscall.EIO
+		}
+		return nil
+	}
+	if err := b.Shrink(); err == nil {
+		t.Fatal("Shrink hid the error")
+	}
+	b.failShrinkWrite = nil
+	b.failTruncate = func() error { return syscall.EIO }
+	if err := b.ClearKeepNote(); err == nil {
+		t.Fatal("ClearKeepNote hid the error")
+	}
+	if err := b.Write([][]byte{[]byte("new")}, []byte("newer")); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Write returned %v, want EIO", err)
+	}
+	b.failTruncate = nil
+	expectWritten(t, b, "", "after the error is gone")
+}
