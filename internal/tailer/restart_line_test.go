@@ -89,6 +89,11 @@ func TestRestartWithNothingBeforeTheLine(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(d *logDir){
 		"empty file": func(*logDir) {},
+		"empty file with saved position": func(d *logDir) {
+			store, err := position.Open(d.file("positions.json"))
+			d.must(err)
+			d.must(store.Commit(position.Position{Source: "test", Pattern: d.path, Path: d.path}))
+		},
 		"cut to zero while stopped": func(d *logDir) {
 			d.append("app.log", "first\nhalf ")
 			d.commitAll("first", "half ")
