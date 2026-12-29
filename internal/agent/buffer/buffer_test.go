@@ -995,12 +995,16 @@ func TestDiskBuffer_ShrinkToNoteCrashAtEveryStep(t *testing.T) {
 			}
 
 			for b.Len() > 0 {
+				before := b.Len()
 				batch, err := b.Next(100, 1024*1024)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if err := b.Ack(batch); err != nil {
 					t.Fatal(err)
+				}
+				if b.Len() >= before {
+					t.Fatalf("buffer did not drain: Len stayed at %d", b.Len())
 				}
 			}
 			if len(ops) == 0 {
@@ -1229,11 +1233,15 @@ func TestDiskBuffer_KeepNotesRejectsAndPreservesOnOversizedNote(t *testing.T) {
 	b.KeepNote(oversized)
 	var ackErr error
 	for b.Len() > 0 {
+		before := b.Len()
 		batch, err := b.Next(100, 128*1024*1024)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ackErr = b.Ack(batch)
+		if b.Len() >= before {
+			t.Fatalf("buffer did not drain: Len stayed at %d", b.Len())
+		}
 	}
 	if ackErr == nil {
 		t.Fatalf("Ack succeeded with oversized KeepNote, want error")
@@ -1327,12 +1335,16 @@ func TestDiskBuffer_FullDiskShrinkGoesOnAfterCrash(t *testing.T) {
 		b.KeepNote(kept)
 		failGrowth(b, int64(len(raw)))
 		for b.Len() > 0 {
+			before := b.Len()
 			batch, err := b.Next(3, 1024)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := b.Ack(batch); err != nil {
 				t.Fatalf("step %d: %v", i, err)
+			}
+			if b.Len() >= before {
+				t.Fatalf("step %d: buffer did not drain: Len stayed at %d", i, b.Len())
 			}
 		}
 		if err := b.Shrink(); err != nil {
