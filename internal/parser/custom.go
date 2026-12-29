@@ -341,7 +341,11 @@ func (p *CustomParser) MaskSignIn(entry *models.LogEntry, text, whole string) *N
 	}
 	first, _, _ := strings.Cut(entry.Raw, "\n")
 	m := p.match(first)
-	named := findNamed(entry, text, whole, []match{m})
+	var multiline []*CustomParser
+	if len(first) < len(text) && !p.config.JSONMode && len(p.named) > 0 {
+		multiline = []*CustomParser{p}
+	}
+	named := findNamed(entry, text, whole, []match{m}, multiline)
 	m.maskSignIn(entry, entry.Raw, privacy.Name)
 	return named
 }
