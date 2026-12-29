@@ -160,12 +160,15 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 	if len(spans) > 0 {
 		inGroups, placed := found.fromGroups(entry, first, spans, formats)
 		message = append(message, inGroups...)
-		if len(groups) > 0 {
+		if len(groups) > 0 || len(extra) > 0 {
 			line := namedText{first, groups}
 			var places *namedMap
 			p := jsonReader(entry, first, formats, hasJSON)
-			if p != nil {
+			if p != nil && len(groups) > 0 {
 				places = line.jsonPlaces()
+			}
+			if len(extra) > 0 && strings.Contains(entry.Message, "\n") {
+				placed = true
 			}
 			if places != nil {
 				found.fromJSON(entry, *places)
@@ -173,10 +176,18 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 				if field, ok := places.values[p.config.MessageField].(namedText); ok && field.text == entry.Message {
 					message = append(message, field.spans...)
 				}
-			} else {
-				found.fromOthers(entry, line, formats)
+			} else if p == nil {
+				full := line
+				if len(extra) > 0 {
+					full = namedText{text, append(slices.Clone(groups), extra...)}
+				}
+				found.fromOthers(entry, full, first, formats)
+				if !placed {
+					message = append(message, full.locate(entry.Message)...)
+					placed = true
+				}
 			}
-			if !placed {
+			if !placed && len(groups) > 0 {
 				message = append(message, line.locate(entry.Message)...)
 			}
 		}
@@ -398,10 +409,11 @@ func decodedSpans(raw string, spans []privacy.Span) []privacy.Span {
 	return spans
 }
 
-// fromOthers adds the fields that a built-in parser took from the line.
-func (v *NamedValues) fromOthers(entry *models.LogEntry, line namedText, formats []match) {
+// fromOthers adds the fields that a built-in parser took from the entry.
+func (v *NamedValues) fromOthers(entry *models.LogEntry, line namedText, first string, formats []match) {
+	multiline := strings.Contains(entry.Raw, "\n")
 	for name, value := range entry.Fields {
-		if name == "stack_trace" && len(line.text) < len(entry.Raw) || slices.ContainsFunc(formats, func(p match) bool { return p.took(name, value, line.text) }) {
+		if name == "stack_trace" && multiline || slices.ContainsFunc(formats, func(p match) bool { return p.took(name, value, first) }) {
 			continue
 		}
 		if places := line.places(value); places != nil {
@@ -426,13 +438,20 @@ func (t namedText) places(value any) any {
 		}
 	case map[string]any:
 		places := map[string]any{}
+		var keys map[string]namedText
 		for key, item := range v {
+			if spans := t.locate(key); len(spans) > 0 {
+				if keys == nil {
+					keys = map[string]namedText{}
+				}
+				keys[key] = namedText{key, spans}
+			}
 			if inner := t.places(item); inner != nil {
 				places[key] = inner
 			}
 		}
-		if len(places) > 0 {
-			return namedMap{values: places}
+		if len(places) > 0 || len(keys) > 0 {
+			return namedMap{values: places, keys: keys}
 		}
 	case []any:
 		places := make([]any, len(v))

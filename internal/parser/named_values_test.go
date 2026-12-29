@@ -318,3 +318,67 @@ func TestNamedValuesOnContinuationMessageAndCustomTrace(t *testing.T) {
 		t.Errorf("stack_trace = %q", got)
 	}
 }
+
+func TestNamedValuesInBuiltInParserFieldsAndKeys(t *testing.T) {
+	t.Run("woocommerce continuation context field", func(t *testing.T) {
+		reg := DefaultRegistry
+		DefaultRegistry = NewRegistry()
+		defer func() { DefaultRegistry = reg }()
+		Register(NewWooCommerceParser(nil))
+		if err := RegisterCustomParsers(DefaultRegistry, []CustomParserConfig{
+			{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		p, _ := New("auto", DefaultParserOptions())
+		raw := "2026-12-22T19:53:38+00:00 ERROR failed\ndetail CONTEXT: {\"note\":\"pin violet\"}"
+		entry, err := p.(MultiLineParser).ParseMultiLine(strings.Split(raw, "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry.Raw = raw
+		m := privacy.Default()
+		named := p.(SignInMasker).MaskSignIn(entry, raw, "2026-12-22T19:53:38+00:00 ERROR failed")
+		entry.Raw = m.MaskText(entry.Raw)
+		entry.Message = m.MaskText(entry.Message)
+		entry.Fields = m.MaskFields(entry.Fields)
+		named.Hide(m, entry, 64*1024)
+
+		if strings.Contains(fmt.Sprint(entry.Raw, entry.Fields), "violet") {
+			t.Errorf("violet leaked: raw=%q fields=%v", entry.Raw, entry.Fields)
+		}
+	})
+
+	t.Run("monolog context JSON key", func(t *testing.T) {
+		reg := DefaultRegistry
+		DefaultRegistry = NewRegistry()
+		defer func() { DefaultRegistry = reg }()
+		Register(NewMagentoParser(nil))
+		if err := RegisterCustomParsers(DefaultRegistry, []CustomParserConfig{
+			{Name: "pin", Pattern: `pin (?P<password>\w+)`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		p, _ := New("auto", DefaultParserOptions())
+		raw := `[2026-01-24 10:00:00] app.ERROR: failed {"pin violet":"ok"} []`
+		entry, err := p.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry.Raw = raw
+		m := privacy.Default()
+		named := p.(SignInMasker).MaskSignIn(entry, raw, raw)
+		entry.Raw = m.MaskText(entry.Raw)
+		entry.Message = m.MaskText(entry.Message)
+		entry.Fields = m.MaskFields(entry.Fields)
+		named.Hide(m, entry, 64*1024)
+
+		if strings.Contains(fmt.Sprint(entry.Raw, entry.Fields), "violet") {
+			t.Errorf("violet leaked: raw=%q fields=%v", entry.Raw, entry.Fields)
+		}
+		ctx, _ := entry.Fields["context"].(map[string]any)
+		if ctx["pin [secret]"] != "ok" {
+			t.Errorf("context = %v, want pin [secret]:ok", ctx)
+		}
+	})
+}
