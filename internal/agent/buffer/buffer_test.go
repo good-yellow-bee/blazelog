@@ -1813,3 +1813,16 @@ func TestDiskBuffer_RetryAfterFailedSyncMarksRecordsAgain(t *testing.T) {
 	}
 	expectOnlyNote(t, b, kept)
 }
+
+func TestDiskBuffer_WriteAfterFailedBackupCleanup(t *testing.T) {
+	kept := []byte("first|" + strings.Repeat("k", 200))
+	b := drained(t, kept, nil, func(*DiskBuffer) {})
+	b.failShrinkWrite = nil
+	failed := failSyncAt(b, 2) // the backup past the end
+	b.failTruncate = func() error { return syscall.EIO }
+	if err := b.Shrink(); err == nil || !*failed {
+		t.Fatalf("Shrink returned %v, failed sync: %v", err, *failed)
+	}
+	b.failTruncate = nil
+	expectWritten(t, b, "first", "after the leftover backup")
+}

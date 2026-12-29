@@ -860,7 +860,7 @@ func (b *DiskBuffer) truncate(size int64) error {
 }
 
 func (b *DiskBuffer) shrinkTruncate(size int64) error {
-	if err := b.file.Truncate(size); err != nil {
+	if err := b.truncate(size); err != nil {
 		return err
 	}
 	if b.onShrinkTruncate != nil {
@@ -974,7 +974,9 @@ func (b *DiskBuffer) shrinkToNote() error {
 			}
 			if err := b.shrinkWriteSynced(payload, writeOff, "kept note backup"); err != nil {
 				if writeOff == fileEnd {
-					_ = b.shrinkTruncate(fileEnd)
+					if b.shrinkTruncate(fileEnd) != nil {
+						b.unfinished = true // a part of the backup is left after the end
+					}
 					// The disk may be full.
 					ok, stageErr := b.shrinkStaged(keptRecs, noteOff)
 					if stageErr != nil {
