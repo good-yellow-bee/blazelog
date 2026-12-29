@@ -183,15 +183,25 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 					found.addField("stack_trace", trace, traceSpans)
 				} else {
 					traceSpans := appendLineNamed(nil, traceBody, 0, multiline, nil)
+					type traceKey struct {
+						val, with      string
+						inStart, inEnd bool
+					}
+					seen := make(map[traceKey]struct{})
 					for _, s := range extra {
 						if msgStart >= 0 && s.From >= msgStart && s.To <= msgEnd {
 							continue
 						}
+						rawVal := text[s.From:s.To]
+						key := traceKey{rawVal, s.With, inWord(text, s.From), inWord(text, s.To)}
+						if _, dup := seen[key]; dup {
+							continue
+						}
+						seen[key] = struct{}{}
 						if placed := (namedText{text, []privacy.Span{s}}).locate(traceBody); len(placed) > 0 {
 							traceSpans = append(traceSpans, placed...)
 							continue
 						}
-						rawVal := text[s.From:s.To]
 						if unescaped := html.UnescapeString(rawVal); unescaped != rawVal {
 							if placed := locateValue(traceBody, unescaped, text, s); len(placed) > 0 {
 								traceSpans = append(traceSpans, placed...)

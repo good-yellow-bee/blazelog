@@ -583,6 +583,33 @@ func TestMaskSignInWithCutContinuationLine(t *testing.T) {
 			t.Errorf("Message = %q", e.Message)
 		}
 	})
+
+	t.Run("rewritten trace deduplicates repeated values", func(t *testing.T) {
+		pRep, err := NewCustomParser(&CustomParserConfig{
+			Name:    "rep",
+			Pattern: `user=(?P<remote_user>\w+)`,
+		}, DefaultParserOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		repeated := strings.Repeat("\nuser=a", 4000)
+		fullText := "header\nline &oacute;" + repeated
+		trace := "line ó" + repeated
+		e := &models.LogEntry{
+			Raw:     fullText,
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": trace},
+		}
+		n := pRep.MaskSignIn(e, fullText, "header")
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		got := fmt.Sprint(e.Fields["stack_trace"])
+		if strings.Contains(got, "user=a") {
+			t.Errorf("repeated value left readable in stack_trace")
+		}
+	})
 }
 
 func TestHasNamedGroups(t *testing.T) {
