@@ -187,17 +187,20 @@ func findNamed(entry *models.LogEntry, text, whole string, formats []match, mult
 						val, with      string
 						inStart, inEnd bool
 					}
+					rewritten := !strings.Contains(text, traceBody)
 					seen := make(map[traceKey]struct{})
 					for _, s := range extra {
 						if msgStart >= 0 && s.From >= msgStart && s.To <= msgEnd {
 							continue
 						}
 						rawVal := text[s.From:s.To]
-						key := traceKey{rawVal, s.With, inWord(text, s.From), inWord(text, s.To)}
-						if _, dup := seen[key]; dup {
-							continue
+						if rewritten {
+							key := traceKey{rawVal, s.With, inWord(text, s.From), inWord(text, s.To)}
+							if _, dup := seen[key]; dup {
+								continue
+							}
+							seen[key] = struct{}{}
 						}
-						seen[key] = struct{}{}
 						if placed := (namedText{text, []privacy.Span{s}}).locate(traceBody); len(placed) > 0 {
 							traceSpans = append(traceSpans, placed...)
 							continue

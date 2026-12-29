@@ -601,6 +601,9 @@ func TestMaskSignInWithCutContinuationLine(t *testing.T) {
 			Fields:  map[string]any{"stack_trace": trace},
 		}
 		n := pRep.MaskSignIn(e, fullText, "header")
+		if nt, ok := n.fields["stack_trace"].(namedText); !ok || len(nt.spans) > 8000 {
+			t.Fatalf("expected deduplicated spans <= 8000, got %d", len(nt.spans))
+		}
 		e.Raw = m.MaskText(e.Raw)
 		e.Message = m.MaskText(e.Message)
 		e.Fields = m.MaskFields(e.Fields)
@@ -608,6 +611,31 @@ func TestMaskSignInWithCutContinuationLine(t *testing.T) {
 		got := fmt.Sprint(e.Fields["stack_trace"])
 		if strings.Contains(got, "user=a") {
 			t.Errorf("repeated value left readable in stack_trace")
+		}
+	})
+
+	t.Run("mid-line substring trace keeps equal values at distinct offsets", func(t *testing.T) {
+		pFPM, err := NewCustomParser(&CustomParserConfig{
+			Name:    "fpm",
+			Pattern: `stderr: "pw=(?P<password>\w+) token=(?P<token>\w+)`,
+		}, DefaultParserOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fullText := "header\n[pool www] child 7 said into stderr: \"pw=abc token=abc"
+		e := &models.LogEntry{
+			Raw:     fullText + " [cut by blazelog: 5 bytes left out]",
+			Message: "header",
+			Fields:  map[string]any{"stack_trace": "pw=abc token=abc [cut by blazelog: 5 bytes left out]"},
+		}
+		n := pFPM.MaskSignIn(e, fullText, "header", CutLine{Index: 1, Text: "[pool www] child 7 said into stderr: \"pw=abc token=abc\" end"})
+		e.Raw = m.MaskText(e.Raw)
+		e.Message = m.MaskText(e.Message)
+		e.Fields = m.MaskFields(e.Fields)
+		n.Hide(m, e, 64*1024)
+		want := "pw=[secret] token=[secret] [cut by blazelog: 5 bytes left out]"
+		if got := fmt.Sprint(e.Fields["stack_trace"]); got != want {
+			t.Errorf("stack_trace = %q, want %q", got, want)
 		}
 	})
 }
