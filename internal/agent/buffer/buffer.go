@@ -114,11 +114,19 @@ type DiskBuffer struct {
 	staged       []byte         // kept note records that the header may lead to in staged records
 	stagedOff    int64          // file offset of the first of those staged records
 	closed       bool
+	// unfinished is set while the header or the records may not allow a reopen to
+	// find what is written next. Only a drained buffer gets there.
+	unfinished bool
+	// syncFailed is set until the file is rewritten: after a failed sync the system may
+	// hold data in memory that it does not write by itself anymore.
+	syncFailed bool
 
 	// Test hooks for verifying crash recovery across shrinkToNote disk operations.
 	onShrinkWrite    func(off int64, data []byte)
 	onShrinkTruncate func(size int64)
 	failShrinkWrite  func(off int64, data []byte) error
+	failSync         func() error
+	failTruncate     func() error
 }
 
 // NewDiskBuffer opens the buffer in cfg.Dir, or creates it. Records damaged by a
@@ -349,10 +357,11 @@ func headerWith(offset uint64) []byte {
 // reset empties the file. If it fails, the records so far stay valid, and at worst
 // acknowledged ones are sent again.
 func (b *DiskBuffer) reset() error {
+	b.unfinished = true
 	if _, err := b.file.WriteAt(header(headerSize), 0); err != nil {
 		return fmt.Errorf("write buffer header: %w", err)
 	}
-	if err := b.file.Truncate(headerSize); err != nil {
+	if err := b.truncate(headerSize); err != nil {
 		return fmt.Errorf("empty buffer file: %w", err)
 	}
 	b.base = max(b.end, headerSize) - headerSize
@@ -363,6 +372,7 @@ func (b *DiskBuffer) reset() error {
 	b.noteOffsets, b.spareNotes = nil, nil
 	b.staged = nil
 	b.bad = make(map[int64]bool)
+	b.unfinished = false
 	return nil
 }
 
@@ -519,6 +529,11 @@ func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64, checkPh
 			return 0, err
 		}
 	}
+	if b.unfinished {
+		if err := b.finishChange(); err != nil {
+			return 0, fmt.Errorf("finish emptying buffer: %w", err)
+		}
+	}
 	used := b.end - b.acked
 	if used > 0 && used+int64(len(records)) > maxSize {
 		return 0, ErrBufferFull
@@ -554,6 +569,20 @@ func (b *DiskBuffer) write(entries [][]byte, note []byte, maxSize int64, checkPh
 	}
 	b.count += len(entries)
 	return int64(len(records)), nil
+}
+
+// finishChange does again what failed while the drained file was emptied or shrunk.
+func (b *DiskBuffer) finishChange() error {
+	var err error
+	if len(b.keepNotes) == 0 {
+		err = b.reset()
+	} else {
+		err = b.shrinkToNote()
+	}
+	if err == nil {
+		b.unfinished = false
+	}
+	return err
 }
 
 // Release lets Next return everything written so far.
@@ -801,18 +830,37 @@ func (b *DiskBuffer) shrinkWriteAt(data []byte, off int64) error {
 	return nil
 }
 
+func (b *DiskBuffer) sync() (err error) {
+	defer func() { b.syncFailed = b.syncFailed || err != nil }()
+	if b.failSync != nil {
+		if err := b.failSync(); err != nil {
+			return err
+		}
+	}
+	return b.file.Sync()
+}
+
 func (b *DiskBuffer) shrinkWriteSynced(data []byte, off int64, what string) error {
 	if err := b.shrinkWriteAt(data, off); err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	if err := b.file.Sync(); err != nil {
+	if err := b.sync(); err != nil {
 		return fmt.Errorf("sync %s: %w", what, err)
 	}
 	return nil
 }
 
+func (b *DiskBuffer) truncate(size int64) error {
+	if b.failTruncate != nil {
+		if err := b.failTruncate(); err != nil {
+			return err
+		}
+	}
+	return b.file.Truncate(size)
+}
+
 func (b *DiskBuffer) shrinkTruncate(size int64) error {
-	if err := b.file.Truncate(size); err != nil {
+	if err := b.truncate(size); err != nil {
 		return err
 	}
 	if b.onShrinkTruncate != nil {
@@ -867,7 +915,7 @@ func (b *DiskBuffer) shrinkToNote() error {
 				if err := b.shrinkTruncate(keptEnd); err != nil {
 					return fmt.Errorf("shrink buffer to kept note: %w", err)
 				}
-				if err := b.file.Sync(); err != nil {
+				if err := b.sync(); err != nil {
 					return fmt.Errorf("sync shrunk buffer: %w", err)
 				}
 				b.keptOnDisk = true
@@ -921,9 +969,14 @@ func (b *DiskBuffer) shrinkToNote() error {
 			if err := b.shrinkWriteSynced(header(noteOff), 0, "acknowledged position"); err != nil {
 				return err
 			}
+			if writeOff < fileEnd {
+				b.unfinished = true // records before the end are overwritten
+			}
 			if err := b.shrinkWriteSynced(payload, writeOff, "kept note backup"); err != nil {
 				if writeOff == fileEnd {
-					_ = b.shrinkTruncate(fileEnd)
+					if b.shrinkTruncate(fileEnd) != nil {
+						b.unfinished = true // a part of the backup is left after the end
+					}
 					// The disk may be full.
 					ok, stageErr := b.shrinkStaged(keptRecs, noteOff)
 					if stageErr != nil {
@@ -935,6 +988,7 @@ func (b *DiskBuffer) shrinkToNote() error {
 				}
 				return err
 			}
+			b.unfinished = true // the header may lead to the backup while b.end is before it
 			if err := b.shrinkWriteSynced(header(backupOff), 0, "kept note backup header"); err != nil {
 				return err
 			}
@@ -960,6 +1014,7 @@ func (b *DiskBuffer) shrinkToNote() error {
 func (b *DiskBuffer) rewriteStart(keptRecs []byte, prevEnd int64) error {
 	keptEnd := headerSize + int64(len(keptRecs))
 	withStop := append(append([]byte(nil), keptRecs...), 0, 0, 0, 0)
+	b.unfinished = true
 	if err := b.shrinkWriteSynced(withStop, headerSize, "kept note"); err != nil {
 		return err
 	}
@@ -978,9 +1033,10 @@ func (b *DiskBuffer) rewriteStart(keptRecs []byte, prevEnd int64) error {
 	if err := b.shrinkTruncate(keptEnd); err != nil {
 		return fmt.Errorf("shrink buffer to kept note: %w", err)
 	}
-	if err := b.file.Sync(); err != nil {
+	if err := b.sync(); err != nil {
 		return fmt.Errorf("sync shrunk buffer: %w", err)
 	}
+	b.unfinished, b.syncFailed = false, false
 	return nil
 }
 
@@ -1031,7 +1087,7 @@ func (b *DiskBuffer) shrinkStaged(keptRecs []byte, noteOff int64) (bool, error) 
 		if !spare || dataOff >= end {
 			continue
 		}
-		if !rec.staged {
+		if !rec.staged || b.syncFailed {
 			flag := byte((rec.size-recordHeaderSize)>>24) | stagedFlag>>24
 			if rec.note {
 				flag |= noteFlag >> 24
@@ -1054,7 +1110,7 @@ func (b *DiskBuffer) shrinkStaged(keptRecs []byte, noteOff int64) (bool, error) 
 			return false, fmt.Errorf("mark acknowledged record: %w", err)
 		}
 	}
-	if err := b.file.Sync(); err != nil {
+	if err := b.sync(); err != nil {
 		return false, fmt.Errorf("sync marked records: %w", err)
 	}
 	for _, p := range parts {
@@ -1062,7 +1118,7 @@ func (b *DiskBuffer) shrinkStaged(keptRecs []byte, noteOff int64) (bool, error) 
 			return false, fmt.Errorf("stage kept note: %w", err)
 		}
 	}
-	if err := b.file.Sync(); err != nil {
+	if err := b.sync(); err != nil {
 		return false, fmt.Errorf("sync staged note: %w", err)
 	}
 	b.staged, b.stagedOff = keptRecs, start
@@ -1078,7 +1134,7 @@ func (b *DiskBuffer) commitStaged() error {
 			return fmt.Errorf("staged note header: %w", err)
 		}
 	}
-	if err := b.file.Sync(); err != nil {
+	if err := b.sync(); err != nil {
 		return fmt.Errorf("sync staged note header: %w", err)
 	}
 	return b.rewriteStart(b.staged, b.end)
@@ -1135,7 +1191,11 @@ func (b *DiskBuffer) readStaged(off int64) ([]byte, error) {
 	return nil, nil
 }
 
+// diskMatches reports whether the file has want at off, and can be trusted to keep it.
 func (b *DiskBuffer) diskMatches(off int64, want []byte) bool {
+	if b.syncFailed {
+		return false
+	}
 	got := make([]byte, len(want))
 	_, err := b.file.ReadAt(got, off)
 	return err == nil && bytes.Equal(got, want)

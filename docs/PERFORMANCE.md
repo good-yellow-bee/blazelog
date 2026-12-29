@@ -14,7 +14,7 @@ All settings and defaults: [Configuration Reference](CONFIGURATION.md).
 
 Every entry goes to the agent's disk buffer first and leaves it when the server has stored it, so the agent's memory use does not grow while the server is away.
 
-Choose `reliability.buffer_max_size` (default 100MB) for the longest outage you want to bridge. An entry takes more room than its log line, because message, raw text and fields are kept. The size counts for each project of the agent. Plan three times as much free disk for each, at least 50 MB, because the file is rewritten now and then.
+Choose `reliability.buffer_max_size` (default 100MB) for the longest outage you want to bridge. An entry takes more room than its log line, because message, raw text and fields are kept. The size counts for each project of the agent. Plan three times as much free disk for each, at least 50 MB, because the file is rewritten now and then. How the buffer behaves on a full btrfs or ZFS volume is untested.
 
 A full buffer drops nothing, see [Agent Buffer Full](TROUBLESHOOTING.md#agent-buffer-full).
 
