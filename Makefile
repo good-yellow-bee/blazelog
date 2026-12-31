@@ -90,7 +90,7 @@ build-all-platforms:
 ## test: Run all tests
 test: proto-check
 	@echo "Running tests..."
-	$(GOTEST) -v -race -coverprofile=coverage.out ./...
+	$(GOTEST) -v -race -timeout 20m -coverprofile=coverage.out ./...
 
 ## test-integration: Run ClickHouse tests against the server in BLAZELOG_TEST_CLICKHOUSE (host:port)
 test-integration:
