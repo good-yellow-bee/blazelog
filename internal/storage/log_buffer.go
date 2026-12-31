@@ -369,7 +369,7 @@ func (b *LogBuffer) giveBack(failed []*pendingBatch, err error) {
 
 // agentsOf names the agents that sent the batches.
 func agentsOf(batches []*pendingBatch) string {
-	var ids []string
+	ids := make([]string, 0, len(batches))
 	for _, batch := range batches {
 		ids = append(ids, batch.records[0].AgentID) // a batch comes from one agent
 	}
