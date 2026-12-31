@@ -101,6 +101,8 @@ auth:
 
 `clickhouse.retention_days` is the age in days at which logs are deleted, 30 by default. The server applies it to all stored logs, not only new ones, at every start, and logs each change. **A lower value deletes the older logs for good.** Retention is counted in full UTC calendar days, so an entry can be deleted up to a day earlier than its exact timestamp.
 
+The server stores only entries dated within the retention and at most one year ahead. It deletes the others when they arrive and logs one line for each batch that had any, with the agent, the project and the number of entries: many entries refused as too far ahead point to a wrong clock.
+
 **Updating an older install:** its production settings kept logs for 90 days, the ones shipped now keep 30, so the first start of the new version deletes everything older than 30 days. To keep it, set `retention_days: 90` **before** that start.
 
 ClickHouse deletes in the background, so old entries can stay visible for some time.

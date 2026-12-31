@@ -18,7 +18,7 @@ import (
 
 func TestRegisteredAgentsGauge(t *testing.T) {
 	agents := &fakeAgents{agents: map[string]models.Agent{testKey: {ID: "gauge-agent", Name: "gauge"}}}
-	h := NewHandler(NewProcessor(false, nil), agents, false)
+	h := NewHandler(NewProcessor(false, nil, 30), agents, false)
 	defer h.Stop()
 	gauge := func() float64 {
 		var m dto.Metric
@@ -62,7 +62,7 @@ func TestRegisteredAgentsGauge(t *testing.T) {
 
 // A quiet agent does not register again after a server restart, only its heartbeats come.
 func TestHeartbeatOfAnUnregisteredAgentLogsItsProblems(t *testing.T) {
-	h := NewHandler(NewProcessor(false, nil), newFakeAgents("shop-a"), false)
+	h := NewHandler(NewProcessor(false, nil, 30), newFakeAgents("shop-a"), false)
 	defer h.Stop()
 	var logged bytes.Buffer
 	original := log.Writer()

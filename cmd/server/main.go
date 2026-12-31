@@ -309,6 +309,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	// Pass LogBuffer to server if ClickHouse enabled
 	if logBuffer != nil {
 		serverCfg.LogBuffer = &logBufferAdapter{logBuffer}
+		serverCfg.RetentionDays = cfg.ClickHouse.RetentionDays
 	}
 
 	// Configure TLS if enabled

@@ -13,7 +13,7 @@ import (
 // the function that asks it to stop and the channel Run's result arrives on.
 func startServer(t *testing.T, buf LogBuffer) (blazelogv1.LogServiceClient, context.CancelFunc, <-chan error) {
 	t.Helper()
-	addr, cancel, done := runServer(t, &Config{LogBuffer: buf, Agents: newFakeAgents("shop-a")})
+	addr, cancel, done := runServer(t, &Config{LogBuffer: buf, RetentionDays: 30, Agents: newFakeAgents("shop-a")})
 	return dial(t, addr, withKey(testKey)), cancel, done
 }
 

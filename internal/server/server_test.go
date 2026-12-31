@@ -28,10 +28,11 @@ func TestServerIntegration(t *testing.T) {
 
 	// Start server
 	cfg := &Config{
-		GRPCAddress: addr,
-		Agents:      newFakeAgents("shop-a"),
-		LogBuffer:   storingBuffer{},
-		Verbose:     true,
+		GRPCAddress:   addr,
+		Agents:        newFakeAgents("shop-a"),
+		LogBuffer:     storingBuffer{},
+		RetentionDays: 30,
+		Verbose:       true,
 	}
 	srv, err := New(cfg)
 	if err != nil {
@@ -182,7 +183,7 @@ func TestServerIntegration(t *testing.T) {
 }
 
 func TestHandler_RegisterWithoutAgentInfo(t *testing.T) {
-	processor := NewProcessor(false, nil)
+	processor := NewProcessor(false, nil, 30)
 	handler := NewHandler(processor, newFakeAgents("shop-a"), false)
 
 	resp, err := handler.Register(metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", testKey)), &blazelogv1.RegisterRequest{})
@@ -204,7 +205,7 @@ func TestProcessor_DoesNotPrintEntriesToConsole(t *testing.T) {
 	defer log.SetOutput(origOut)
 
 	for _, verbose := range []bool{false, true} {
-		processor := NewProcessor(verbose, nil)
+		processor := NewProcessor(verbose, nil, 30)
 		batch := &blazelogv1.LogBatch{
 			AgentId: "agent-123",
 			Entries: []*blazelogv1.LogEntry{

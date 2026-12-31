@@ -28,17 +28,19 @@ const storageOffNote = "log storage is off (clickhouse.enabled is false): no ent
 
 // Processor handles log processing and output.
 type Processor struct {
-	verbose   bool
-	logBuffer LogBuffer      // nil if ClickHouse disabled
-	offNote   rate.Sometimes // repeats that nothing is stored
+	verbose       bool
+	logBuffer     LogBuffer // nil if ClickHouse disabled
+	retentionDays int
+	offNote       rate.Sometimes // repeats that nothing is stored
 }
 
 // NewProcessor creates a new log processor.
-func NewProcessor(verbose bool, logBuffer LogBuffer) *Processor {
+func NewProcessor(verbose bool, logBuffer LogBuffer, retentionDays int) *Processor {
 	return &Processor{
-		verbose:   verbose,
-		logBuffer: logBuffer,
-		offNote:   rate.Sometimes{Interval: 10 * time.Minute},
+		verbose:       verbose,
+		logBuffer:     logBuffer,
+		retentionDays: retentionDays,
+		offNote:       rate.Sometimes{Interval: 10 * time.Minute},
 	}
 }
 
@@ -53,7 +55,7 @@ func (p *Processor) ProcessBatch(batch *blazelogv1.LogBatch) <-chan error {
 		p.offNote.Do(func() { log.Printf("WARNING: %s", storageOffNote) })
 		return failed(errStorageOff)
 	}
-	return p.logBuffer.AddBatch(p.convertToRecords(batch))
+	return p.logBuffer.AddBatch(p.convertToRecords(batch, time.Now()))
 }
 
 // truncateString cuts a string to at most maxLen bytes, at a character boundary.
@@ -67,24 +69,15 @@ func truncateString(s string, maxLen int) string {
 	return strings.Clone(s[:maxLen])
 }
 
-// The years a stored timestamp may have.
-const (
-	minYear = 1970
-	maxYear = 2105
-)
-
-// recordTime returns the entry's time. A time the database cannot hold is stored
-// as the earliest one, so that a repeated entry gets the same.
-func recordTime(entry *blazelogv1.LogEntry) time.Time {
-	if entry.Timestamp == nil {
-		return time.Now()
+// keptDates returns the dates of the oldest and the latest entry that is stored.
+// ClickHouse would delete an older one at once, and keep a later one for years.
+func keptDates(now time.Time, retentionDays int) (oldest, latest time.Time) {
+	now = now.UTC()
+	oldest, latest = now.AddDate(0, 0, -retentionDays), now.AddDate(1, 0, 0)
+	if first := time.Unix(0, 0).UTC(); oldest.Before(first) {
+		oldest = first // the database holds no earlier dates
 	}
-	ts := entry.Timestamp.AsTime()
-	if ts.Year() < minYear || ts.Year() > maxYear {
-		log.Printf("warning: entry with the time %s is stored as %d", ts.Format(time.RFC3339), minYear)
-		return time.Unix(0, 0).UTC()
-	}
-	return ts
+	return oldest, latest
 }
 
 // storedIDNamespace must never change: an entry sent again must get the same ID.
@@ -100,10 +93,26 @@ func storedID(agentID, projectID, entryID string) string {
 	return uuid.NewSHA1(storedIDNamespace, []byte(agentID+"\x00"+projectID+"\x00"+entryID)).String()
 }
 
-// convertToRecords converts a proto batch to storage records.
-func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch) []*LogRecord {
+// convertToRecords converts a proto batch to storage records, without the entries whose
+// date is not kept. Leaving them out keeps an entry sent again from being stored twice.
+func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch, now time.Time) []*LogRecord {
+	oldest, latest := keptDates(now, p.retentionDays)
+	tooOld, tooFarAhead := 0, 0
 	records := make([]*LogRecord, 0, len(batch.Entries))
 	for _, entry := range batch.Entries {
+		timestamp := now
+		if entry.Timestamp != nil {
+			timestamp = entry.Timestamp.AsTime()
+		}
+		if timestamp.Before(oldest) {
+			tooOld++
+			continue
+		}
+		if timestamp.After(latest) {
+			tooFarAhead++
+			continue
+		}
+
 		// Truncate fields to prevent oversized data
 		message := truncateString(entry.Message, maxMessageLen)
 		raw := truncateString(entry.Raw, maxRawLen)
@@ -113,7 +122,7 @@ func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch) []*LogRecord {
 		record := &LogRecord{
 			ID:         storedID(batch.AgentId, batch.ProjectId, entry.Id),
 			ProjectID:  batch.ProjectId,
-			Timestamp:  recordTime(entry),
+			Timestamp:  timestamp,
 			Level:      levelToString(entry.Level),
 			Message:    message,
 			Source:     source,
@@ -141,6 +150,10 @@ func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch) []*LogRecord {
 		}
 
 		records = append(records, record)
+	}
+	if refused := tooOld + tooFarAhead; refused > 0 {
+		log.Printf("refused %d of %d entries from agent %s in project %s for their date: %d older than %d days, %d more than a year ahead",
+			refused, len(batch.Entries), batch.AgentId, batch.ProjectId, tooOld, p.retentionDays, tooFarAhead)
 	}
 	return records
 }

@@ -162,20 +162,17 @@ func TestStreamLogs_ConfirmsNothingWithoutLogStorage(t *testing.T) {
 }
 
 func TestConvertToRecords(t *testing.T) {
-	at := func(year int) *timestamppb.Timestamp {
-		return timestamppb.New(time.Date(year, 1, 2, 3, 4, 5, 0, time.UTC))
-	}
 	batch := &blazelogv1.LogBatch{AgentId: "agent-1", ProjectId: "shop-a", Entries: []*blazelogv1.LogEntry{
-		{Id: "3d5c1e53-6c1f-4f6e-9d59-3a1c8f2f7e10", Timestamp: at(2026), Message: strings.Repeat("a", maxMessageLen-1) + "żółw"},
-		{Id: "not a UUID", Timestamp: at(1)},
-		{Timestamp: at(9999)},
+		{Id: "3d5c1e53-6c1f-4f6e-9d59-3a1c8f2f7e10", Timestamp: timestamppb.Now(), Message: strings.Repeat("a", maxMessageLen-1) + "żółw"},
+		{Id: "not a UUID", Timestamp: timestamppb.Now()},
+		{Timestamp: timestamppb.Now()},
 	}}
-	p := NewProcessor(false, nil)
-	got, again := p.convertToRecords(batch), p.convertToRecords(batch)
+	p := NewProcessor(false, nil, 30)
+	got, again := p.convertToRecords(batch, time.Now()), p.convertToRecords(batch, time.Now())
 	batch.AgentId = "agent-2"
-	other := p.convertToRecords(batch)
+	other := p.convertToRecords(batch, time.Now())
 	batch.AgentId, batch.ProjectId = "agent-1", "shop-b"
-	moved := p.convertToRecords(batch)
+	moved := p.convertToRecords(batch, time.Now())
 
 	for i := range 2 {
 		if len(got[i].ID) != 36 || got[i].ID != again[i].ID || got[i].ID == other[i].ID || got[i].ID == moved[i].ID {
@@ -191,9 +188,83 @@ func TestConvertToRecords(t *testing.T) {
 	if m := got[0].Message; !utf8.ValidString(m) || len(m) != maxMessageLen-1 {
 		t.Errorf("message cut to %d bytes, valid UTF-8: %v", len(m), utf8.ValidString(m))
 	}
-	for i, year := range []int{2026, 1970, 1970} {
-		if got[i].Timestamp.Year() != year {
-			t.Errorf("entry %d stored at %v, want year %d", i, got[i].Timestamp, year)
+}
+
+func TestKeptDates(t *testing.T) {
+	const second = time.Second
+	date := func(year int, month time.Month, day int) time.Time {
+		return time.Date(year, month, day, 12, 0, 0, 0, time.UTC)
+	}
+	for name, tc := range map[string]struct {
+		now            time.Time
+		retention      int
+		oldest, latest time.Time
+	}{
+		"ordinary day":        {date(2026, 6, 15), 30, date(2026, 5, 16), date(2027, 6, 15)},
+		"change of the year":  {date(2027, 1, 1), 1, date(2026, 12, 31), date(2028, 1, 1)},
+		"last day of a year":  {date(2026, 12, 31), 365, date(2025, 12, 31), date(2027, 12, 31)},
+		"after a leap day":    {date(2028, 3, 1), 1, date(2028, 2, 29), date(2029, 3, 1)},
+		"on a leap day":       {date(2028, 2, 29), 366, date(2027, 2, 28), date(2029, 3, 1)},
+		"retention over 1970": {date(2026, 6, 15), 30000, time.Unix(0, 0), date(2027, 6, 15)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			oldest, latest := keptDates(tc.now, tc.retention)
+			if !oldest.Equal(tc.oldest) || !latest.Equal(tc.latest) {
+				t.Errorf("kept from %v to %v, want %v to %v", oldest, latest, tc.oldest, tc.latest)
+			}
+		})
+	}
+
+	now := date(2026, 6, 15)
+	entries := func(times ...time.Time) *blazelogv1.LogBatch {
+		batch := &blazelogv1.LogBatch{AgentId: "agent-1", ProjectId: "shop-a"}
+		for _, ts := range times {
+			batch.Entries = append(batch.Entries, &blazelogv1.LogEntry{Id: ts.String(), Timestamp: timestamppb.New(ts)})
 		}
+		return batch
+	}
+	oldest, latest := date(2026, 5, 16), date(2027, 6, 15)
+	batch := entries(oldest, oldest.Add(-second), latest, latest.Add(second), now,
+		time.Unix(0, 0), date(1, 1, 1), date(2105, 12, 31), date(9999, 12, 31))
+	batch.Entries = append(batch.Entries, &blazelogv1.LogEntry{}) // no date
+
+	var logged bytes.Buffer
+	original := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(original)
+	got := NewProcessor(false, nil, 30).convertToRecords(batch, now)
+
+	want := []time.Time{oldest, latest, now, now}
+	if len(got) != len(want) {
+		t.Fatalf("%d entries kept, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !got[i].Timestamp.Equal(want[i]) {
+			t.Errorf("entry %d has the date %v, want %v", i, got[i].Timestamp, want[i])
+		}
+	}
+	const line = "refused 6 of 10 entries from agent agent-1 in project shop-a for their date: 3 older than 30 days, 3 more than a year ahead"
+	if n := strings.Count(logged.String(), "\n"); n != 1 || !strings.Contains(logged.String(), line) {
+		t.Errorf("logged %q, want one line: %s", logged.String(), line)
+	}
+}
+
+func TestStreamLogs_AcknowledgesEntriesRefusedForTheirDate(t *testing.T) {
+	buf := &fakeBuffer{added: make(chan addedBatch, 10)}
+	stream := openStream(t, buf)
+	batch := &blazelogv1.LogBatch{Sequence: 1, Entries: []*blazelogv1.LogEntry{
+		{Id: "old", Timestamp: timestamppb.New(time.Now().AddDate(0, 0, -31))},
+		{Id: "new", Timestamp: timestamppb.Now()},
+	}}
+	if err := stream.Send(batch); err != nil {
+		t.Fatal(err)
+	}
+	added := <-buf.added
+	if len(added.records) != 1 || added.records[0].ID != storedID("agent-1", "shop-a", "new") {
+		t.Errorf("handed on for storing: %d entries, want only the new one", len(added.records))
+	}
+	added.result <- nil
+	if resp, err := stream.Recv(); err != nil || resp.AckedSequence != 1 || resp.Error != "" {
+		t.Errorf("response %v, %v", resp, err)
 	}
 }

@@ -67,7 +67,7 @@ func (k keyOnly) GetRequestMetadata(context.Context, ...string) (map[string]stri
 func (keyOnly) RequireTransportSecurity() bool { return false }
 
 func TestAgentsNeedAValidKey(t *testing.T) {
-	handler := NewHandler(NewProcessor(false, nil), newFakeAgents("shop-a"), false)
+	handler := NewHandler(NewProcessor(false, nil, 30), newFakeAgents("shop-a"), false)
 	defer handler.Stop()
 
 	for name, tc := range map[string]struct {
@@ -94,7 +94,7 @@ func TestAgentsNeedAValidKey(t *testing.T) {
 
 func TestStreamLogs_NeedsAValidKey(t *testing.T) {
 	buf := &fakeBuffer{added: make(chan addedBatch, 10)}
-	addr, _, _ := runServer(t, &Config{LogBuffer: buf, Agents: newFakeAgents("shop-a")})
+	addr, _, _ := runServer(t, &Config{LogBuffer: buf, RetentionDays: 30, Agents: newFakeAgents("shop-a")})
 	for name, options := range map[string][]grpc.DialOption{"no key": nil, "wrong key": {withKey("blza_other")}} {
 		stream, err := dial(t, addr, options...).StreamLogs(context.Background())
 		if err != nil {
@@ -111,7 +111,7 @@ func TestStreamLogs_NeedsAValidKey(t *testing.T) {
 }
 
 func TestRegister_NamesTheRefusedSources(t *testing.T) {
-	handler := NewHandler(NewProcessor(false, nil), newFakeAgents("shop-a", "shop-b"), false)
+	handler := NewHandler(NewProcessor(false, nil, 30), newFakeAgents("shop-a", "shop-b"), false)
 	defer handler.Stop()
 	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+testKey))
 	resp, err := handler.Register(ctx, &blazelogv1.RegisterRequest{Agent: &blazelogv1.AgentInfo{Sources: []*blazelogv1.LogSource{
@@ -130,7 +130,7 @@ func TestRegister_NamesTheRefusedSources(t *testing.T) {
 func TestStreamLogs_StoresOnlyInTheAgentsProjects(t *testing.T) {
 	buf := &fakeBuffer{added: make(chan addedBatch, 10)}
 	agents := newFakeAgents("shop-a", "shop-b")
-	addr, _, _ := runServer(t, &Config{LogBuffer: buf, Agents: agents})
+	addr, _, _ := runServer(t, &Config{LogBuffer: buf, RetentionDays: 30, Agents: agents})
 	stream, err := dial(t, addr, withKey(testKey)).StreamLogs(context.Background())
 	if err != nil {
 		t.Fatal(err)
