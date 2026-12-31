@@ -102,6 +102,17 @@ func TestLogBuffer_ResultComesAfterInsert(t *testing.T) {
 	b.Close()
 }
 
+func TestLogBuffer_EmptyBatchIsAnsweredAtOnce(t *testing.T) {
+	repo := &fakeRepo{}
+	b := NewLogBuffer(repo, &LogBufferConfig{BatchSize: 1, FlushInterval: time.Hour})
+	if err := result(t, b.AddBatch(nil)); err != nil {
+		t.Errorf("result = %v, want nil", err)
+	}
+	if err := b.Close(); err != nil || repo.calls != 0 {
+		t.Errorf("Close: %v, %d inserts, want none", err, repo.calls)
+	}
+}
+
 func TestLogBuffer_IntervalStoresSmallBatch(t *testing.T) {
 	repo := &fakeRepo{}
 	b := NewLogBuffer(repo, &LogBufferConfig{FlushInterval: 10 * time.Millisecond})
@@ -219,6 +230,39 @@ func TestLogBuffer_FailedFlushSaysWhetherEntriesAreLost(t *testing.T) {
 	}
 	if got := run([]*LogRecord{{Message: "old agent"}}); strings.Contains(got, "nothing is lost") || strings.Contains(got, "stored again") || !strings.Contains(got, "ERROR: 1 entries") {
 		t.Errorf("entries lost at the stop: %s", got)
+	}
+}
+
+func TestLogBuffer_FailedFlushNamesTheAgentsOfTheInsert(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	repo := &fakeRepo{err: errors.New("database is away"), gate: make(chan struct{})}
+	b := NewLogBuffer(repo, &LogBufferConfig{BatchSize: 4, FlushInterval: time.Hour})
+	from := func(agentID, id string) <-chan error {
+		return b.AddBatch([]*LogRecord{{ID: id, AgentID: agentID}})
+	}
+	from("shop-b", "1")
+	from("shop-a", "2")
+	from("shop-b", "3")
+	from("shop-c", "")
+	for queued := 1; queued > 0; time.Sleep(time.Millisecond) { // until the insert has begun
+		b.mu.Lock()
+		queued = len(b.queue)
+		b.mu.Unlock()
+	}
+	waiting := from("shop-d", "5")
+	repo.gate <- struct{}{}
+	if err := result(t, waiting); !errors.Is(err, ErrStorageFailed) {
+		t.Errorf("result = %v, want ErrStorageFailed", err)
+	}
+	close(repo.gate)
+	_ = b.Close()
+
+	first, _, _ := strings.Cut(logged.String(), "\n")
+	if !strings.Contains(first, "batches of agents shop-a, shop-b, shop-c: database is away") {
+		t.Errorf("logged %q, want the agents of the insert named once each", first)
 	}
 }
 

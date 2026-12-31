@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -361,8 +363,18 @@ func (b *LogBuffer) giveBack(failed []*pendingBatch, err error) {
 	if b.stopped && pending > 0 {
 		outcome, keptAs = "", "not stored while the server stops"
 	}
-	log.Printf("log buffer flush error, %s%d entries given back to their agents to be sent again, %d %s: %v",
-		outcome, returned, pending, keptAs, err)
+	log.Printf("log buffer flush error, %s%d entries given back to their agents to be sent again, %d %s; the insert held batches of %s: %v",
+		outcome, returned, pending, keptAs, agentsOf(failed), err)
+}
+
+// agentsOf names the agents that sent the batches.
+func agentsOf(batches []*pendingBatch) string {
+	ids := make([]string, 0, len(batches))
+	for _, batch := range batches {
+		ids = append(ids, batch.records[0].AgentID) // a batch comes from one agent
+	}
+	slices.Sort(ids)
+	return "agents " + strings.Join(slices.Compact(ids), ", ")
 }
 
 // Close stops the buffer and flushes remaining entries.

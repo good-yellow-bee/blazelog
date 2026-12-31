@@ -25,6 +25,9 @@ type Config struct {
 	TLS         *TLSConfig // nil = insecure mode
 	LogBuffer   LogBuffer  // nil = no ClickHouse storage
 	Agents      AgentStore // the agents that may connect
+
+	// RetentionDays is the age at which logs are deleted, required with a LogBuffer.
+	RetentionDays int
 }
 
 // LogBuffer interface for log buffering (implemented by storage.LogBuffer).
@@ -74,6 +77,9 @@ func New(cfg *Config) (*Server, error) {
 	if cfg.Agents == nil {
 		return nil, errors.New("an agent store is required")
 	}
+	if cfg.LogBuffer != nil && cfg.RetentionDays < 1 {
+		return nil, errors.New("the retention of the log storage is required")
+	}
 
 	// Message size limits to prevent DoS via memory exhaustion
 	const (
@@ -119,7 +125,7 @@ func New(cfg *Config) (*Server, error) {
 		log.Printf("WARNING: %s", storageOffNote)
 	}
 
-	processor := NewProcessor(cfg.Verbose, cfg.LogBuffer)
+	processor := NewProcessor(cfg.Verbose, cfg.LogBuffer, cfg.RetentionDays)
 	handler := NewHandler(processor, cfg.Agents, cfg.Verbose)
 	grpcServer := grpc.NewServer(opts...)
 	blazelogv1.RegisterLogServiceServer(grpcServer, handler)

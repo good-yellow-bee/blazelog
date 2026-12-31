@@ -47,10 +47,11 @@ func startBenchServer(b *testing.B) (string, func()) {
 
 	// Start server
 	cfg := &Config{
-		GRPCAddress: addr,
-		Agents:      newFakeAgents("shop-a"),
-		Verbose:     false,
-		LogBuffer:   storingBuffer{}, // without it every batch is refused
+		GRPCAddress:   addr,
+		Agents:        newFakeAgents("shop-a"),
+		Verbose:       false,
+		LogBuffer:     storingBuffer{}, // without it every batch is refused
+		RetentionDays: 30,
 	}
 	srv, err := New(cfg)
 	if err != nil {
