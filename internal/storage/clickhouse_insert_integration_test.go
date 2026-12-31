@@ -179,6 +179,9 @@ func TestInsertBatch_ManyMonths_Integration(t *testing.T) {
 	if err := insert(); err == nil {
 		t.Fatal("no error although the second part failed")
 	}
+	if store.logs.settled {
+		t.Error("settled after the second part failed")
+	}
 	if rows, _ := rowCount(t, store); rows != 100 {
 		t.Errorf("%d rows after the second part failed, want the 100 of the first", rows)
 	}

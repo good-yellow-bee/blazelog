@@ -70,7 +70,7 @@ func truncateString(s string, maxLen int) string {
 }
 
 // keptDates returns the dates of the oldest and the latest entry that is stored.
-// ClickHouse would delete an older one at once, and keep a later one for years.
+// ClickHouse would delete an older one, by full days, and keep a later one for years.
 func keptDates(now time.Time, retentionDays int) (oldest, latest time.Time) {
 	now = now.UTC()
 	oldest, latest = now.AddDate(0, 0, -retentionDays), now.AddDate(1, 0, 0)
@@ -94,7 +94,7 @@ func storedID(agentID, projectID, entryID string) string {
 }
 
 // convertToRecords converts a proto batch to storage records, without the entries whose
-// date is not kept. Leaving them out keeps an entry sent again from being stored twice.
+// date is not kept.
 func (p *Processor) convertToRecords(batch *blazelogv1.LogBatch, now time.Time) []*LogRecord {
 	oldest, latest := keptDates(now, p.retentionDays)
 	tooOld, tooFarAhead := 0, 0

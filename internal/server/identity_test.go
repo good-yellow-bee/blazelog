@@ -204,6 +204,9 @@ func TestStreamLogs_StoresOnlyInTheAgentsProjects(t *testing.T) {
 }
 
 func TestNew_NeedsAgentStore(t *testing.T) {
+	if _, err := New(&Config{Agents: newFakeAgents("shop-a"), LogBuffer: storingBuffer{}}); err == nil {
+		t.Error("New accepts a log buffer without a retention")
+	}
 	if _, err := New(&Config{}); err == nil {
 		t.Error("a server without an agent store must not start")
 	}

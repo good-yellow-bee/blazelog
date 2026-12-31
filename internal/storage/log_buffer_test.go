@@ -102,6 +102,17 @@ func TestLogBuffer_ResultComesAfterInsert(t *testing.T) {
 	b.Close()
 }
 
+func TestLogBuffer_EmptyBatchIsAnsweredAtOnce(t *testing.T) {
+	repo := &fakeRepo{}
+	b := NewLogBuffer(repo, &LogBufferConfig{BatchSize: 1, FlushInterval: time.Hour})
+	if err := result(t, b.AddBatch(nil)); err != nil {
+		t.Errorf("result = %v, want nil", err)
+	}
+	if err := b.Close(); err != nil || repo.calls != 0 {
+		t.Errorf("Close: %v, %d inserts, want none", err, repo.calls)
+	}
+}
+
 func TestLogBuffer_IntervalStoresSmallBatch(t *testing.T) {
 	repo := &fakeRepo{}
 	b := NewLogBuffer(repo, &LogBufferConfig{FlushInterval: 10 * time.Millisecond})

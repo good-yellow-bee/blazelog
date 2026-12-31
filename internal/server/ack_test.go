@@ -205,6 +205,7 @@ func TestKeptDates(t *testing.T) {
 		"last day of a year":  {date(2026, 12, 31), 365, date(2025, 12, 31), date(2027, 12, 31)},
 		"after a leap day":    {date(2028, 3, 1), 1, date(2028, 2, 29), date(2029, 3, 1)},
 		"on a leap day":       {date(2028, 2, 29), 366, date(2027, 2, 28), date(2029, 3, 1)},
+		"local time zone":     {time.Date(2028, 3, 1, 5, 0, 0, 0, time.FixedZone("", 10*3600)), 1, time.Date(2028, 2, 28, 19, 0, 0, 0, time.UTC), time.Date(2029, 3, 1, 19, 0, 0, 0, time.UTC)},
 		"retention over 1970": {date(2026, 6, 15), 30000, time.Unix(0, 0), date(2027, 6, 15)},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -246,6 +247,12 @@ func TestKeptDates(t *testing.T) {
 	const line = "refused 6 of 10 entries from agent agent-1 in project shop-a for their date: 3 older than 30 days, 3 more than a year ahead"
 	if n := strings.Count(logged.String(), "\n"); n != 1 || !strings.Contains(logged.String(), line) {
 		t.Errorf("logged %q, want one line: %s", logged.String(), line)
+	}
+
+	logged.Reset()
+	NewProcessor(false, nil, 30).convertToRecords(entries(now), now)
+	if logged.Len() > 0 {
+		t.Errorf("logged %q for a batch with nothing refused", logged.String())
 	}
 }
 
