@@ -348,12 +348,38 @@ func (r *clickhouseLogRepo) InsertBatch(ctx context.Context, entries []*LogRecor
 		return nil
 	}
 
-	r.settled = false
-	if err := r.insert(ctx, entries); err != nil {
-		return err
+	// After an error the parts stored before it stay: the repeated batch leaves them out.
+	for _, part := range splitByMonths(entries) {
+		r.settled = false
+		if err := r.insert(ctx, part); err != nil {
+			return err
+		}
+		r.settled = true
 	}
-	r.settled = true
 	return nil
+}
+
+// maxInsertMonths is how many monthly partitions ClickHouse accepts in one insert by default.
+const maxInsertMonths = 100
+
+// splitByMonths splits entries into parts of at most maxInsertMonths different months.
+func splitByMonths(entries []*LogRecord) [][]*LogRecord {
+	var parts [][]*LogRecord
+	partOf := make(map[int]int) // by month
+	for _, entry := range entries {
+		year, month, _ := entry.Timestamp.UTC().Date()
+		key := year*12 + int(month)
+		part, ok := partOf[key]
+		if !ok {
+			part = len(partOf) / maxInsertMonths
+			partOf[key] = part
+		}
+		if part == len(parts) {
+			parts = append(parts, nil)
+		}
+		parts[part] = append(parts[part], entry)
+	}
+	return parts
 }
 
 // insertQueryPrefix starts the query ID of every insert into the logs table.

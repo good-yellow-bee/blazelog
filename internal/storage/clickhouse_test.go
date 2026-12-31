@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -238,6 +239,44 @@ func TestClickHouseBuildAggregationProjectFilter(t *testing.T) {
 			}
 			if len(gotArgs) != tt.wantCount {
 				t.Errorf("buildAggregationProjectFilter args len = %d, want %d", len(gotArgs), tt.wantCount)
+			}
+		})
+	}
+}
+
+func TestSplitByMonths(t *testing.T) {
+	december := time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)
+	monthly := func(n int) []*LogRecord {
+		records := make([]*LogRecord, n)
+		for i := range records {
+			records[i] = &LogRecord{Timestamp: time.Date(2010, time.Month(1+i), 1, 0, 0, 0, 0, time.UTC)}
+		}
+		return records
+	}
+	for name, tc := range map[string]struct {
+		entries []*LogRecord
+		want    []int // entries in each part
+	}{
+		"no entries":                     {nil, nil},
+		"many entries of one month":      {[]*LogRecord{{Timestamp: december}, {Timestamp: december}}, []int{2}},
+		"100 months":                     {monthly(100), []int{100}},
+		"101 months":                     {monthly(101), []int{100, 1}},
+		"250 months, each of them twice": {append(monthly(250), monthly(250)...), []int{200, 200, 100}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []int
+			for _, part := range splitByMonths(tc.entries) {
+				got = append(got, len(part))
+				months := make(map[string]bool)
+				for _, entry := range part {
+					months[entry.Timestamp.Format("2006-01")] = true
+				}
+				if len(months) > maxInsertMonths {
+					t.Errorf("a part has %d months", len(months))
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("parts of %v entries, want %v", got, tc.want)
 			}
 		})
 	}

@@ -161,6 +161,38 @@ func TestInsertBatch_FailedInsertIsNotSettled_Integration(t *testing.T) {
 	}
 }
 
+func TestInsertBatch_ManyMonths_Integration(t *testing.T) {
+	store := openEmptyDatabase(t)
+	store.config.RetentionDays = 10000
+	if err := store.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, store, "ALTER TABLE logs ADD CONSTRAINT only_good CHECK message != 'bad'")
+	records := make([]*LogRecord, 250)
+	thisMonth := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1-time.Now().UTC().Day())
+	for i := range records {
+		records[i] = recordsAt(thisMonth.AddDate(0, -i, 0), 0, 1)[0]
+	}
+	insert := func() error { return store.Logs().InsertBatch(context.Background(), records) }
+
+	records[150].Message = "bad" // in the second part
+	if err := insert(); err == nil {
+		t.Fatal("no error although the second part failed")
+	}
+	if rows, _ := rowCount(t, store); rows != 100 {
+		t.Errorf("%d rows after the second part failed, want the 100 of the first", rows)
+	}
+	records[150].Message = "good"
+	for range 2 {
+		if err := insert(); err != nil {
+			t.Fatal(err)
+		}
+		if rows, ids := rowCount(t, store); rows != 250 || ids != 250 {
+			t.Errorf("%d rows, %d IDs after the batch was sent again, want 250 of each", rows, ids)
+		}
+	}
+}
+
 func TestInsertBatch_DisablesAsyncInsert_Integration(t *testing.T) {
 	store := openEmptyDatabase(t)
 	if err := store.Migrate(); err != nil {
