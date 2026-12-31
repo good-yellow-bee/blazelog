@@ -179,7 +179,23 @@ func (r *clickhouseLogRepo) DeleteByProject(ctx context.Context, projectID strin
 	if projectID == "" {
 		return 0, fmt.Errorf("project_id is required")
 	}
-	return r.deleteAndRebuildSummaries(ctx, "project_id = ?", []any{projectID}, nil)
+	return r.deleteAndRebuildSummaries(ctx, "project_id = ?", []any{projectID}, nil, nil)
+}
+
+func (r *clickhouseLogRepo) DeleteProject(ctx context.Context, projectID string, deleteRecord func() error) (int64, error) {
+	if projectID == "" || deleteRecord == nil {
+		return 0, fmt.Errorf("project_id and record deletion are required")
+	}
+	return r.deleteAndRebuildSummaries(ctx, "project_id = ?", []any{projectID}, nil, func() error {
+		if err := deleteRecord(); err != nil {
+			return err
+		}
+		if r.deletedProjects == nil {
+			r.deletedProjects = make(map[string]bool)
+		}
+		r.deletedProjects[projectID] = true
+		return nil
+	})
 }
 
 // CountByProjectText returns the number of logs in projectID containing text in any text column.
@@ -210,7 +226,7 @@ func (r *clickhouseLogRepo) DeleteByProjectText(ctx context.Context, projectID, 
 		return 0, fmt.Errorf("search text is required")
 	}
 	return r.deleteAndRebuildSummaries(ctx, "project_id = ? AND id IN (SELECT id FROM erasure_ids)", []any{projectID},
-		func(ctx context.Context) error { return r.collectErasureIDs(ctx, projectID, text) })
+		func(ctx context.Context) error { return r.collectErasureIDs(ctx, projectID, text) }, nil)
 }
 
 func (r *clickhouseLogRepo) collectErasureIDs(ctx context.Context, projectID, text string) error {
@@ -289,9 +305,9 @@ func stuckMutationMessage(database, table, id, command, reason string) string {
 }
 
 // deleteAndRebuildSummaries deletes the entries matching where and reports how many. The summaries
-// are recounted without them first, so after an error the entries are still there to find, and
+// are recounted without them first, so after a recount error the entries are still there to find, and
 // repeating the call corrects both.
-func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where string, args []any, prepare func(context.Context) error) (deleted int64, err error) {
+func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where string, args []any, prepare func(context.Context) error, finish func() error) (deleted int64, err error) {
 	ctx, done := r.interruptible(ctx)
 	defer done()
 	defer func() {
@@ -324,6 +340,14 @@ func (r *clickhouseLogRepo) deleteAndRebuildSummaries(ctx context.Context, where
 		}
 	}
 
+	deleted, err = r.deleteMatchingLogs(ctx, where, args)
+	if err == nil && finish != nil {
+		err = finish()
+	}
+	return deleted, err
+}
+
+func (r *clickhouseLogRepo) deleteMatchingLogs(ctx context.Context, where string, args []any) (int64, error) {
 	var count int64
 	if err := r.db.QueryRowContext(ctx, "SELECT count() FROM logs WHERE "+where, args...).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count logs to delete: %w", err)

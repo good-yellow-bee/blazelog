@@ -318,19 +318,26 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	deleteRecord := func() error {
+		return h.storage.Projects().Delete(context.WithoutCancel(ctx), id)
+	}
+	var recordErr error
 	if h.logStorage != nil {
-		deleted, err := h.logStorage.Logs().DeleteByProject(ctx, id)
-		if err != nil {
+		deleted, err := h.logStorage.Logs().DeleteProject(ctx, id, func() error {
+			recordErr = deleteRecord()
+			return recordErr
+		})
+		if err != nil && recordErr == nil {
 			log.Printf("delete logs of project %s error: %v", id, err)
 			deleteLogsError(w, err)
 			return
 		}
 		log.Printf("deleted %d logs for project %s (%s)", deleted, project.Name, project.ID)
+	} else {
+		recordErr = deleteRecord()
 	}
-
-	// The logs are gone: the record follows even if the client has stopped waiting.
-	if err := h.storage.Projects().Delete(context.WithoutCancel(ctx), id); err != nil {
-		log.Printf("delete project error: %v", err)
+	if recordErr != nil {
+		log.Printf("delete project error: %v", recordErr)
 		jsonError(w, http.StatusInternalServerError, errCodeInternalError, "internal server error")
 		return
 	}

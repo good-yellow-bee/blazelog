@@ -77,6 +77,9 @@ type LogRepository interface {
 	// DeleteByProject removes all logs belonging to a project and updates summary tables.
 	DeleteByProject(ctx context.Context, projectID string) (int64, error)
 
+	// DeleteProject removes logs and the record under the insert lock, then skips queued entries for this ID.
+	DeleteProject(ctx context.Context, projectID string, deleteRecord func() error) (int64, error)
+
 	// CountByProjectText returns the number of logs in a project matching text.
 	CountByProjectText(ctx context.Context, projectID, text string) (int64, error)
 
