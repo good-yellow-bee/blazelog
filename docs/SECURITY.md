@@ -32,7 +32,7 @@ Masking is on by default and covers the message, the raw text, the URI, all fiel
 
 In a format of your own, the value of a group with such a name is masked in the raw text and the message too, not only in its field. If a masking pattern of your own moves or removes parts of the same text, so that the value can no longer be found in it, the whole text is masked.
 
-The agent reads at most 66,560 bytes of a line. If a pattern of your own needs text past that point to match, it does not match, so a value in its `remote_user` group stays readable; values that the general rules recognize, such as emails and tokens, are still masked. Write the pattern so that it matches near the start of the line, without needing its end.
+The agent reads at most 66,560 bytes of a line. If the pattern of a format of your own needs text past that point to match, it does not match, so a value known only by the name of its group, such as `remote_user`, stays readable; values that the general rules recognize, such as emails and tokens, are still masked. Write the pattern so that it matches near the start of the line, without needing its end.
 
 **What stays readable:** class names, file paths, line numbers, software versions, SQL error codes, times, the structure of stack traces, and request IDs written as `[request_id:<20 hex digits>]` at the start of a message. A surname alone, a rare first name or a short number such as `sort order 2` is not recognized as personal data.
 
