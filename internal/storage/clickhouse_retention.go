@@ -414,6 +414,8 @@ func (r *clickhouseLogRepo) insertSelect(ctx context.Context, query string, args
 // rebuildSummaryViews recounts the affected buckets of each summary view in one
 // delete and one insert per view across all affected agents, leaving out entries matching where.
 func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, where string, args []any) error {
+	// Recounts only refill existing monthly buckets, which can span the full retention period.
+	insertCtx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"max_partitions_per_insert_block": 0}))
 	without := " AND NOT (" + where + ")"
 	doubleArgs := make([]any, 0, len(args)*2)
 	doubleArgs = append(doubleArgs, args...)
@@ -430,7 +432,7 @@ func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, where strin
 		); err != nil {
 			return fmt.Errorf("delete logs_hourly_errors_mv: %w", err)
 		}
-		if err := r.insertSelect(ctx,
+		if err := r.insertSelect(insertCtx,
 			fmt.Sprintf(`INSERT INTO %s
 				SELECT agent_id, type, level, toStartOfHour(timestamp) AS hour, count() AS count
 				FROM logs
@@ -454,7 +456,7 @@ func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, where strin
 		); err != nil {
 			return fmt.Errorf("delete logs_daily_volume_mv: %w", err)
 		}
-		if err := r.insertSelect(ctx,
+		if err := r.insertSelect(insertCtx,
 			fmt.Sprintf(`INSERT INTO %s
 				SELECT agent_id, type, toDate(timestamp) AS day,
 				       count() AS total_count,
@@ -481,7 +483,7 @@ func (r *clickhouseLogRepo) rebuildSummaryViews(ctx context.Context, where strin
 		); err != nil {
 			return fmt.Errorf("delete logs_http_stats_mv: %w", err)
 		}
-		if err := r.insertSelect(ctx,
+		if err := r.insertSelect(insertCtx,
 			fmt.Sprintf(`INSERT INTO %s
 				SELECT agent_id, toStartOfHour(timestamp) AS hour, http_status, count() AS count
 				FROM logs

@@ -746,3 +746,37 @@ func TestDeleteProjectRetry_Integration(t *testing.T) {
 		t.Fatalf("remaining %d, %v", n, err)
 	}
 }
+
+func TestRebuildSummaryViewsAcrossMonths_Integration(t *testing.T) {
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	const months = 101
+	now := time.Now().UTC()
+	batch := make([]*LogRecord, 0, 2*months)
+	for i := range months {
+		at := time.Date(now.Year(), now.Month()-time.Month(i), 1, 0, 0, 0, 0, time.UTC)
+		pair := recordsAt(at, 0, 2)
+		pair[1].ProjectID = "other"
+		pair[0].HTTPStatus, pair[1].HTTPStatus = 200, 200
+		batch = append(batch, pair...)
+	}
+	if err := s.Logs().InsertBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Logs().DeleteByProject(ctx, "p"); err != nil || n != months {
+		t.Fatalf("deleted %d, %v, want %d", n, err, months)
+	}
+	for _, query := range []string{
+		"SELECT sum(count) FROM logs_hourly_errors_mv",
+		"SELECT sum(total_count) FROM logs_daily_volume_mv",
+		"SELECT sum(count) FROM logs_http_stats_mv",
+	} {
+		var n uint64
+		if err := s.db.QueryRow(query).Scan(&n); err != nil || n != months {
+			t.Errorf("%s = %d, %v, want %d", query, n, err, months)
+		}
+	}
+}
