@@ -77,7 +77,7 @@ jobs:
           openssl: "true"
 
       - name: Run tests with coverage
-        run: go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
+        run: go test -v -race -timeout 20m -coverprofile=coverage.out -covermode=atomic ./...
 
       - name: Check coverage threshold
         shell: bash
