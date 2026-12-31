@@ -85,6 +85,10 @@ func (r *mockLogRepo) DeleteByProject(ctx context.Context, projectID string) (in
 	return 0, nil
 }
 
+func (r *mockLogRepo) DeleteProject(ctx context.Context, projectID string, deleteRecord func() error) (int64, error) {
+	return 0, deleteRecord()
+}
+
 func (r *mockLogRepo) CountByProjectText(ctx context.Context, projectID, text string) (int64, error) {
 	return 0, nil
 }

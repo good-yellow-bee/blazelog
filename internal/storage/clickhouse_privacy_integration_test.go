@@ -672,3 +672,111 @@ func TestRebuildSummaryViews_SingleStatementPerView_Integration(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteProjectQueuedBatches_Integration(t *testing.T) {
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	buffer := NewLogBuffer(s.Logs(), &LogBufferConfig{FlushInterval: time.Hour})
+	defer buffer.Close()
+	batch := recordsAt(time.Now(), time.Millisecond, 3)
+	batch[1].ProjectID = "other"
+	ack := buffer.AddBatch(batch)
+	var waiting chan error
+	n, err := s.logs.DeleteProject(ctx, "p", func() error {
+		if s.logs.insertMu.TryLock() {
+			s.logs.insertMu.Unlock()
+			t.Error("record removal must hold the insert lock")
+		}
+		waiting = make(chan error, 1)
+		entry := recordsAt(time.Now(), 0, 1)
+		started := make(chan struct{})
+		go func() {
+			close(started)
+			waiting <- s.Logs().InsertBatch(ctx, entry)
+		}()
+		<-started
+		pendingResult(t, waiting)
+		return nil
+	})
+	if err != nil || n != 0 {
+		t.Fatalf("deleted %d, %v, want 0", n, err)
+	}
+	if waiting == nil {
+		t.Fatal("project record was not removed")
+	}
+	if err := result(t, waiting); err != nil {
+		t.Fatal(err)
+	}
+	if err := buffer.flush(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := result(t, ack); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]int64{"p": 0, "other": 1} {
+		if got, err := s.Logs().CountByProject(ctx, id); err != nil || got != want {
+			t.Errorf("%s count = %d, %v, want %d", id, got, err, want)
+		}
+	}
+}
+
+func TestDeleteProjectRetry_Integration(t *testing.T) {
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	removeErr := errors.New("record unavailable")
+	for _, failure := range []error{removeErr, nil} {
+		if err := s.Logs().InsertBatch(ctx, recordsAt(time.Now(), 0, 1)); err != nil {
+			t.Fatal(err)
+		}
+		n, err := s.logs.DeleteProject(ctx, "p", func() error { return failure })
+		if n != 1 || !errors.Is(err, failure) {
+			t.Fatalf("deleted %d, %v, want 1, %v", n, err, failure)
+		}
+	}
+	if err := s.Logs().InsertBatch(ctx, recordsAt(time.Now(), 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Logs().CountByProject(ctx, "p"); err != nil || n != 0 {
+		t.Fatalf("remaining %d, %v", n, err)
+	}
+}
+
+func TestRebuildSummaryViewsAcrossMonths_Integration(t *testing.T) {
+	s := openEmptyDatabase(t)
+	if err := s.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	const months = 101
+	now := time.Now().UTC()
+	batch := make([]*LogRecord, 0, 2*months)
+	for i := range months {
+		at := time.Date(now.Year(), now.Month()-time.Month(i), 1, 0, 0, 0, 0, time.UTC)
+		pair := recordsAt(at, 0, 2)
+		pair[1].ProjectID = "other"
+		pair[0].HTTPStatus, pair[1].HTTPStatus = 200, 200
+		batch = append(batch, pair...)
+	}
+	if err := s.Logs().InsertBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Logs().DeleteByProject(ctx, "p"); err != nil || n != months {
+		t.Fatalf("deleted %d, %v, want %d", n, err, months)
+	}
+	for _, query := range []string{
+		"SELECT sum(count) FROM logs_hourly_errors_mv",
+		"SELECT sum(total_count) FROM logs_daily_volume_mv",
+		"SELECT sum(count) FROM logs_http_stats_mv",
+	} {
+		var n uint64
+		if err := s.db.QueryRow(query).Scan(&n); err != nil || n != months {
+			t.Errorf("%s = %d, %v, want %d", query, n, err, months)
+		}
+	}
+}

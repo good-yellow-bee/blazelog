@@ -77,6 +77,10 @@ func (r *webInMemoryLogRepo) DeleteByProject(ctx context.Context, projectID stri
 	return 0, nil
 }
 
+func (r *webInMemoryLogRepo) DeleteProject(ctx context.Context, projectID string, deleteRecord func() error) (int64, error) {
+	return 0, deleteRecord()
+}
+
 func (r *webInMemoryLogRepo) CountByProjectText(ctx context.Context, projectID, text string) (int64, error) {
 	return 0, nil
 }

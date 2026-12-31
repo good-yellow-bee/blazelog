@@ -37,6 +37,14 @@ func (s *stubLogRepo) DeleteByProject(_ context.Context, projectID string) (int6
 	return n, s.deleteProjErr
 }
 
+func (s *stubLogRepo) DeleteProject(ctx context.Context, projectID string, deleteRecord func() error) (int64, error) {
+	n, err := s.DeleteByProject(ctx, projectID)
+	if err != nil {
+		return n, err
+	}
+	return n, deleteRecord()
+}
+
 func (s *stubLogRepo) CountByProjectText(_ context.Context, projectID, text string) (int64, error) {
 	return s.textCounts[projectID+":"+text], nil
 }
@@ -302,5 +310,31 @@ func TestLogCountWithoutANumberIsAnError(t *testing.T) {
 				t.Errorf("status = %d, code = %q, want %d %q", rr.Code, body.Error.Code, tt.status, tt.code)
 			}
 		})
+	}
+}
+
+func TestDeleteProjectRetryAfterRecordError(t *testing.T) {
+	projects := &mockProjectRepository{
+		projects:    []*models.Project{{ID: "proj-1", Name: "shop-a"}},
+		deleteError: errors.New("record unavailable"),
+	}
+	logs := &stubLogRepo{projectCounts: map[string]int64{"proj-1": 1}}
+	h := NewHandlerWithLogStorage(&mockStorage{projectRepo: projects}, &stubLogStorage{repo: logs})
+	route := chi.NewRouteContext()
+	route.URLParams.Add("id", "proj-1")
+	req := httptest.NewRequestWithContext(context.WithValue(t.Context(), chi.RouteCtxKey, route), http.MethodDelete, "/", nil)
+	rr := httptest.NewRecorder()
+	h.Delete(rr, req)
+	if rr.Code != http.StatusInternalServerError || !strings.Contains(rr.Body.String(), "internal server error") {
+		t.Fatalf("record error: %d %s", rr.Code, rr.Body)
+	}
+	if len(projects.projects) != 1 || logs.projectCounts["proj-1"] != 0 {
+		t.Fatal("expected only the project record to remain")
+	}
+	projects.deleteError = nil
+	rr = httptest.NewRecorder()
+	h.Delete(rr, req)
+	if rr.Code != http.StatusNoContent || len(projects.projects) != 0 {
+		t.Fatalf("retry: %d, %d projects left", rr.Code, len(projects.projects))
 	}
 }

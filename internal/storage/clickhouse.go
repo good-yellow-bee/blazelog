@@ -317,8 +317,9 @@ type clickhouseLogRepo struct {
 	db        *sql.DB
 	readSlots chan struct{} // holds one element per running read query
 
-	insertMu sync.Mutex
-	settled  bool // no insert with an unknown outcome is left, under insertMu
+	insertMu        sync.Mutex
+	deletedProjects map[string]bool // protected by insertMu
+	settled         bool            // no insert with an unknown outcome is left, under insertMu
 
 	stopping context.Context // done once deletions are interrupted
 	stop     context.CancelFunc
@@ -334,6 +335,16 @@ func (r *clickhouseLogRepo) InsertBatch(ctx context.Context, entries []*LogRecor
 
 	r.insertMu.Lock()
 	defer r.insertMu.Unlock()
+
+	if len(r.deletedProjects) != 0 {
+		deleted := func(e *LogRecord) bool { return r.deletedProjects[e.ProjectID] }
+		if slices.ContainsFunc(entries, deleted) {
+			entries = slices.DeleteFunc(slices.Clone(entries), deleted)
+		}
+		if len(entries) == 0 {
+			return nil
+		}
+	}
 
 	if !r.settled {
 		if err := r.awaitRunningInserts(ctx); err != nil {

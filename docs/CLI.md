@@ -110,7 +110,9 @@ blazelog project delete --name shop-a --server https://logs.example.com --admin-
 | `--project-id` (`logs erase`), `--id` (`project delete`) | Project ID instead of the name |
 | `--skip-logs` (`project delete`) | Deletes only the project's record, directly in the database file. Until their retention ends, its logs can then be erased only by text, with `logs erase --project-id` |
 
-Entries that an agent or the server still holds and stores later are not covered: run `logs erase` again after a minute, or once an agent that was offline is connected again.
+After `project delete` succeeds without `--skip-logs`, the server also skips entries for the deleted project in batches already accepted or waiting to be written. It stores entries for other projects in the same batch and acknowledges the batch. If removing the project record fails, the project continues to receive entries. Repeat the command to finish deletion.
+
+`logs erase` only covers stored entries. For entries still held by an agent or the server, run `logs erase` again after a minute, or once an agent that was offline is connected again.
 
 ## Reading log files
 
